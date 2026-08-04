@@ -144,6 +144,7 @@ CONFIG_PATH = os.path.join(DATA_DIR, "mdy_config.json")
 JSON_KEY_FILE = os.path.join(BASE_DIR, "call_reminder_auth.json")
 LOG_PATH = os.path.join(DATA_DIR, "mdy_sheets_log.txt")
 RUTA_FUENTE_ICONOS = os.path.join(BASE_DIR, "assets", "tabler-icons.ttf")
+RUTA_CLAVE_CIFRADO = os.path.join(BASE_DIR, "crypto.key")
 
 
 def log_evento(mensaje):
@@ -195,17 +196,35 @@ ROL_EJECUTIVO = "Ejecutivo"
 # =====================================================
 # CIFRADO DE DATOS SENSIBLES (numeros de telefono)
 # =====================================================
-# Clave simetrica fija embebida en la app. El objetivo es que un numero de
-# telefono no quede legible para quien solo tiene acceso de vista a la hoja
-# de Google Sheets (sin pasar por la app) - el mismo nivel de confianza que
-# ya tiene el archivo de credenciales de Google, bundleado con la app desde
-# el inicio. No protege contra alguien con el ejecutable/codigo fuente, eso
-# no es el riesgo que se pidio cubrir.
-_CIFRADO_CLAVE = b"s1rUSsFPHB1zd5M7li6oJl-hIZ5Y_jBy_J9zw6Dw0Fs="
+# La clave simetrica NO va en el codigo fuente (asi no queda visible para
+# quien tenga el repo o pueda extraer texto del .exe compilado). Se lee de
+# un archivo "crypto.key" junto al ejecutable, igual que ya se hace con las
+# credenciales de Google (JSON_KEY_FILE) - ese archivo se genera solo la
+# PRIMERA vez que corre la app en una maquina. Para que dos maquinas puedan
+# descifrar lo que la otra cifro (ej. un supervisor viendo un caso cifrado
+# por otro agente), este mismo archivo crypto.key debe copiarse a todas las
+# instalaciones (igual que call_reminder_auth.json) en vez de dejar que cada
+# una genere el suyo.
+def _cargar_o_crear_clave_cifrado():
+    try:
+        if os.path.exists(RUTA_CLAVE_CIFRADO):
+            with open(RUTA_CLAVE_CIFRADO, "rb") as f:
+                return f.read().strip()
+        from cryptography.fernet import Fernet as _FernetGen
+        clave_nueva = _FernetGen.generate_key()
+        with open(RUTA_CLAVE_CIFRADO, "wb") as f:
+            f.write(clave_nueva)
+        return clave_nueva
+    except Exception as e:
+        log_evento(f"CIFRADO: no se pudo cargar/crear la clave en {RUTA_CLAVE_CIFRADO}: {e}")
+        return None
+
+
 try:
     from cryptography.fernet import Fernet as _Fernet, InvalidToken as _InvalidToken
-    _fernet = _Fernet(_CIFRADO_CLAVE)
-    CIFRADO_DISPONIBLE = True
+    _clave_cifrado = _cargar_o_crear_clave_cifrado()
+    _fernet = _Fernet(_clave_cifrado) if _clave_cifrado else None
+    CIFRADO_DISPONIBLE = _fernet is not None
 except Exception:
     _fernet = None
     _InvalidToken = Exception
@@ -278,9 +297,56 @@ DEFAULT_CONFIG = {
 }
 
 
-def hash_password(texto):
+def hash_password(texto, salt=None):
+    """Hash de contrasena con PBKDF2-HMAC-SHA256 y sal aleatoria por
+    contrasena (formato autodescriptivo 'pbkdf2_sha256$iteraciones$sal$hash'
+    - mismo enfoque que Django, sin depender de librerias externas ya que
+    hashlib/secrets son de la libreria estandar). Reemplaza al viejo SHA-256
+    sin sal (ver verificar_password para la migracion de hashes viejos)."""
     import hashlib
-    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+    import secrets
+    if salt is None:
+        salt = secrets.token_hex(16)
+    iteraciones = 200_000
+    derivado = hashlib.pbkdf2_hmac("sha256", texto.encode("utf-8"), salt.encode("utf-8"), iteraciones)
+    return f"pbkdf2_sha256${iteraciones}${salt}${derivado.hex()}"
+
+
+def verificar_password(texto, hash_guardado):
+    """Compara una contrasena contra un hash guardado. Soporta tanto el
+    formato nuevo (pbkdf2_sha256$iteraciones$sal$hash) como el viejo (SHA-256
+    plano sin sal, 64 caracteres hex) para no invalidar las contrasenas ya
+    guardadas. Devuelve (coincide, necesita_rehash): si coincide y el hash
+    guardado era del formato viejo, el llamador debe guardar un hash nuevo
+    (ver hash_password) para completar la migracion de ese usuario."""
+    import hashlib
+    import hmac
+    hash_guardado = str(hash_guardado or "")
+    if hash_guardado.startswith("pbkdf2_sha256$"):
+        try:
+            _, iteraciones_txt, salt, hash_hex = hash_guardado.split("$", 3)
+            derivado = hashlib.pbkdf2_hmac("sha256", texto.encode("utf-8"), salt.encode("utf-8"),
+                                           int(iteraciones_txt))
+        except (ValueError, TypeError):
+            return False, False
+        return hmac.compare_digest(derivado.hex(), hash_hex), False
+    # Formato viejo (SHA-256 sin sal): si coincide, se marca para re-hashear.
+    coincide = hmac.compare_digest(hashlib.sha256(texto.encode("utf-8")).hexdigest(), hash_guardado)
+    return coincide, coincide
+
+
+def _sanear_celda(texto):
+    """Neutraliza el arranque de formula en Google Sheets/Excel: si el texto
+    (de un campo libre ingresado por el usuario) empieza con '=', '+', '-',
+    '@', tab o retorno de carro, antepone un apostrofo para forzarlo a texto
+    literal. Sin esto, alguien podria escribir una formula (ej. HYPERLINK o
+    IMPORTXML apuntando a un sitio propio) en un campo como Motivo/Detalle, y
+    esa formula se ejecutaria en la sesion de quien despues abra la hoja
+    directamente en Sheets/Excel (ej. un supervisor o administrador)."""
+    texto = str(texto or "")
+    if texto and texto[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + texto
+    return texto
 
 
 def cargar_config():
@@ -330,7 +396,8 @@ def agregar_bloque_bitacora(sn_llamada, customer_id, cliente, motivo, notas, rem
         try:
             worksheet_bitacora.append_row([
                 fecha_hora, fecha_hora, usuario or "", nombre_agente or "",
-                sn_llamada or "", motivo or "", notas or "", remedio or "", customer_id or "",
+                _sanear_celda(sn_llamada), _sanear_celda(motivo), _sanear_celda(notas),
+                _sanear_celda(remedio), _sanear_celda(customer_id),
             ])
         except Exception as e:
             log_evento(f"BITACORA: no se pudo escribir la fila en Google Sheets: {e}")
@@ -1769,7 +1836,7 @@ def crear_recordatorio(worksheet, usuario, nombre_agente, tipo_seguimiento,
                     try:
                         col = _col_agenda(worksheet, nombre_col)
                         if col:
-                            worksheet.update_cell(num_fila, col, valor.strip())
+                            worksheet.update_cell(num_fila, col, _sanear_celda(valor.strip()))
                     except Exception as e:
                         log_evento(f"AGENDA: no se pudo escribir '{nombre_col}' del recordatorio: {e}")
         return True
@@ -1932,7 +1999,8 @@ def agregar_seguimiento(worksheet, fila_agenda, usuario, nombre_agente, comentar
         return False
     try:
         ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        worksheet.append_row([str(fila_agenda), usuario or "", nombre_agente or "", ahora, comentario.strip()])
+        worksheet.append_row([str(fila_agenda), usuario or "", nombre_agente or "", ahora,
+                              _sanear_celda(comentario.strip())])
         return True
     except Exception as e:
         log_evento(f"SEGUIMIENTO: error al agregar: {e}")
@@ -2312,9 +2380,18 @@ class MDYCallReminderApp:
             messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
             return
         fila, registro = buscar_agente(self.worksheet_agentes, usuario)
-        if registro is None or hash_password(password) != str(registro.get("Contrasena", "")):
+        if registro is None:
             messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
             return
+        coincide, necesita_rehash = verificar_password(password, registro.get("Contrasena", ""))
+        if not coincide:
+            messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
+            return
+        if necesita_rehash:
+            # Login correcto con un hash del formato viejo (SHA-256 sin sal):
+            # se aprovecha para migrarlo al formato nuevo con sal, sin que el
+            # agente note nada.
+            actualizar_agente(self.worksheet_agentes, fila, password_plano=password)
         self.usuario = registro.get("Usuario", usuario)
         self.nombre_agente = registro.get("Nombre del Agente", "")
         self.campana = registro.get("Campana", "")
@@ -3415,6 +3492,16 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     # ADMIN
     # -------------------------------------------------
+    def _verificar_password_admin(self, password):
+        """Verifica la contrasena de administrador contra self.cfg, re-
+        hasheando en sitio si el hash guardado todavia esta en el formato
+        viejo (SHA-256 sin sal) y la contrasena es correcta."""
+        coincide, necesita_rehash = verificar_password(password, self.cfg.get("admin_password_hash"))
+        if coincide and necesita_rehash:
+            self.cfg["admin_password_hash"] = hash_password(password)
+            guardar_config(self.cfg)
+        return coincide
+
     def abrir_login_admin(self):
         usuario = simpledialog.askstring("Acceso administrador", "Usuario administrador:")
         if usuario is None:
@@ -3422,7 +3509,7 @@ class MDYCallReminderApp:
         password = simpledialog.askstring("Acceso administrador", "Contrasena:", show="*")
         if password is None:
             return
-        if usuario == self.cfg.get("admin_usuario") and hash_password(password) == self.cfg.get("admin_password_hash"):
+        if usuario == self.cfg.get("admin_usuario") and self._verificar_password_admin(password):
             self._abrir_panel_configuracion()
         else:
             messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
@@ -3437,7 +3524,7 @@ class MDYCallReminderApp:
             show="*", parent=parent or self.root)
         if password is None:
             return False
-        if hash_password(password) != self.cfg.get("admin_password_hash"):
+        if not self._verificar_password_admin(password):
             messagebox.showerror("Acceso denegado", "Contrasena de administrador incorrecta.", parent=parent or self.root)
             return False
         return True
@@ -6172,7 +6259,7 @@ class MDYCallReminderApp:
         password = simpledialog.askstring("Cerrar aplicacion", "Contrasena:", show="*")
         if password is None:
             return
-        if usuario == self.cfg.get("admin_usuario") and hash_password(password) == self.cfg.get("admin_password_hash"):
+        if usuario == self.cfg.get("admin_usuario") and self._verificar_password_admin(password):
             self._cerrar_definitivamente()
         else:
             messagebox.showerror("Acceso denegado", "No tiene permisos para cerrar la aplicacion.")

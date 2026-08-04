@@ -3,6 +3,11 @@
 call_reminder_auth.json
 *.json
 
+# Clave de cifrado de datos sensibles (numeros de telefono) - se genera sola
+# en cada maquina si no existe, o se copia a mano entre instalaciones. Nunca
+# debe versionarse (ver _cargar_o_crear_clave_cifrado en mdy_call_reminder.py)
+crypto.key
+
 # Artefactos de build de PyInstaller
 build/
 dist/
