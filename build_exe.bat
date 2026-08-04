@@ -1,0 +1,36 @@
+@echo off
+REM =====================================================
+REM BUILD MDY CALL REMINDER - genera un .exe unico
+REM =====================================================
+
+REM Se posiciona en la carpeta donde está este .bat, sin importar
+REM desde dónde se haya lanzado (evita el problema de System32)
+cd /d "%~dp0"
+
+echo Carpeta de trabajo: %cd%
+echo.
+echo IMPORTANTE: este script NO debe ejecutarse como administrador.
+echo Si lo abriste con "Ejecutar como administrador", cierralo y
+echo hazle doble clic normal.
+echo.
+echo Instalando dependencias...
+pip install pyinstaller customtkinter gspread google-auth sounddevice numpy pystray pillow pywin32 psutil pycaw comtypes PyAudioWPatch cryptography
+
+echo.
+echo Compilando mdy_call_reminder.py ...
+pyinstaller --noconfirm --onefile --windowed ^
+  --name "MDYCallReminder" ^
+  --add-data "call_reminder_auth.json;." ^
+  --add-data "assets\tabler-icons.ttf;assets" ^
+  --collect-data customtkinter ^
+  mdy_call_reminder.py
+
+echo.
+echo Compilando mdy_watchdog.py ...
+pyinstaller --noconfirm --onefile --windowed ^
+  --name "MDYWatchdog" ^
+  mdy_watchdog.py
+
+echo.
+echo Listo. Los .exe quedaron en la carpeta dist\
+pause

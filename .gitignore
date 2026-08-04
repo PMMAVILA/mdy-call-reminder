@@ -1,0 +1,15 @@
+# Credenciales - NUNCA subir esto al repo (ni ningun otro .json: la app no
+# usa JSON para nada mas que para las credenciales de la cuenta de servicio)
+call_reminder_auth.json
+*.json
+
+# Artefactos de build de PyInstaller
+build/
+dist/
+__pycache__/
+*.pyc
+
+# Datos locales de la app (config, logs)
+mdy_config.json
+mdy_sheets_log.txt
+mdy_close.flag

@@ -1,0 +1,6243 @@
+# =====================================================
+# MDY CALL REMINDER - VERSION COMPLETA v2.2
+# =====================================================
+# Requisitos (instalar con pip):
+# pip install gspread google-auth sounddevice numpy pystray pillow pywin32
+# pip install customtkinter   # interfaz grafica (obligatorio para esta version)
+# pip install pycaw comtypes  # deteccion real de mute/hardware del microfono (Windows)
+# pip install PyAudioWPatch   # captura en loopback del audifono (Windows) - sounddevice no soporta esto
+# Notas de plataforma:
+# - Autoarranque con Windows e icono en bandeja usan APIs de Windows
+# (winreg, pywin32). En otro SO esas partes se omiten automaticamente.
+# - pycaw/comtypes y PyAudioWPatch son opcionales: si faltan, la deteccion de
+# mute y la deteccion de audifono se desactivan solas y el resto de la app
+# sigue funcionando con el control de silencio de siempre.
+# - El watchdog se implementa con un proceso "vigilante" externo
+# (mdy_watchdog.py) que relanza esta app si se cierra sin autorizacion.
+# =====================================================
+import tkinter as tk
+from tkinter import ttk, messagebox, simpledialog, filedialog
+try:
+    import customtkinter as ctk
+    from PIL import Image, ImageDraw, ImageFont
+    UI_MODERNA_DISPONIBLE = True
+except Exception as _e_ui:
+    UI_MODERNA_DISPONIBLE = False
+    _ERROR_UI_MODERNA = str(_e_ui)
+from datetime import datetime, date, timedelta
+import calendar as calendar_mod
+import threading
+
+# Serializa las lecturas a Google Sheets entre hilos. Desde que varias pantallas
+# (supervisor, bitacora, agenda) pueden refrescarse en segundo plano casi al
+# mismo tiempo, dos hilos podian golpear la API de Sheets en simultaneo, lo cual
+# puede colgar la conexion (el cliente de gspread/requests no garantiza ser
+# thread-safe para uso concurrente). Con este candado, solo una lectura a la
+# vez llega a Google, evitando esos "Read timed out" intermitentes.
+_LOCK_SHEETS = threading.Lock()
+
+
+def _leer_con_candado_sheets(func, *args, **kwargs):
+    """Ejecuta una lectura de Sheets protegida por el candado global, pero con
+    un tiempo maximo de espera del candado (30s). Si otro hilo ya esta usando
+    Sheets y no suelta a tiempo (por ejemplo por un timeout de red colgado),
+    esta llamada desiste con un error claro en vez de congelarse para siempre
+    esperando un candado que quiza nunca se libere."""
+    if not _LOCK_SHEETS.acquire(timeout=30):
+        raise TimeoutError("Sheets esta ocupado con otra operacion; se agoto el tiempo de espera.")
+    try:
+        return func(*args, **kwargs)
+    finally:
+        _LOCK_SHEETS.release()
+import time
+import json
+import os
+import sys
+import queue
+import platform
+import numpy as np
+import sounddevice as sd
+import gspread
+from google.oauth2.service_account import Credentials
+
+# Bandeja del sistema (opcional, solo si esta disponible)
+try:
+    import pystray
+    from PIL import Image, ImageDraw
+    TRAY_AVAILABLE = True
+except Exception:
+    TRAY_AVAILABLE = False
+
+IS_WINDOWS = platform.system() == "Windows"
+if IS_WINDOWS:
+    try:
+        import winreg
+    except Exception:
+        IS_WINDOWS = False
+
+try:
+    import psutil  # para listar y detectar procesos en ejecucion
+    PSUTIL_AVAILABLE = True
+except Exception:
+    PSUTIL_AVAILABLE = False
+
+# Control de audio de hardware (Windows Core Audio via COM). Opcional: si no
+# esta instalado, la deteccion de mute/hardware se desactiva sola y el resto
+# de la app sigue funcionando con el control de silencio existente.
+try:
+    import comtypes as _comtypes
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, EDataFlow, ERole, IMMDeviceEnumerator
+    from pycaw.constants import CLSID_MMDeviceEnumerator as _CLSID_MMDeviceEnumerator
+    from comtypes import CLSCTX_ALL
+    from ctypes import cast as _cast_com, POINTER as _POINTER_com
+    PYCAW_AVAILABLE = True
+except Exception:
+    PYCAW_AVAILABLE = False
+
+# Captura en loopback del dispositivo de salida (lo que se oye por el
+# audifono), para detectar si el cliente esta hablando. sounddevice/PortAudio
+# normal NO soporta loopback WASAPI; PyAudioWPatch es un fork de PyAudio
+# hecho especificamente para esto. Opcional: si no esta instalado, esta
+# mejora anti-falsos-positivos se desactiva sola.
+try:
+    import pyaudiowpatch as _pyaudio_wpatch
+    PYAUDIO_WPATCH_AVAILABLE = True
+except Exception:
+    PYAUDIO_WPATCH_AVAILABLE = False
+
+# =====================================================
+# RUTAS Y ARCHIVOS DE CONFIGURACION
+# =====================================================
+if getattr(sys, "frozen", False):
+    # Ejecutandose como .exe compilado con PyInstaller
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    # __file__ puede no existir en ciertos contextos (python -c, REPL, etc.)
+    _file_path = globals().get("__file__")
+    if _file_path:
+        BASE_DIR = os.path.dirname(os.path.abspath(_file_path))
+    else:
+        BASE_DIR = os.getcwd()
+
+# La configuracion y el archivo de credenciales de Google se buscan primero
+# junto al ejecutable (BASE_DIR). Pero como ahi (ej. Program Files) puede no
+# haber permiso de escritura, la config y los logs se GUARDAN en una carpeta
+# de datos del usuario (%APPDATA%) en vez de junto al .exe.
+if IS_WINDOWS:
+    # Proteccion contra APPDATA=None o APPDATA=""
+    _appdata = os.environ.get("APPDATA")
+    if not _appdata:
+        _home = os.path.expanduser("~")
+        if not _home:
+            _home = BASE_DIR
+        _appdata = os.path.join(_home, "AppData", "Roaming")
+    DATA_DIR = os.path.join(_appdata, "MDYCallReminder")
+else:
+    _home = os.path.expanduser("~")
+    if not _home:
+        _home = BASE_DIR
+    DATA_DIR = os.path.join(_home, ".mdy_call_reminder")
+
+os.makedirs(DATA_DIR, exist_ok=True)
+
+CONFIG_PATH = os.path.join(DATA_DIR, "mdy_config.json")
+JSON_KEY_FILE = os.path.join(BASE_DIR, "call_reminder_auth.json")
+LOG_PATH = os.path.join(DATA_DIR, "mdy_sheets_log.txt")
+RUTA_FUENTE_ICONOS = os.path.join(BASE_DIR, "assets", "tabler-icons.ttf")
+
+
+def log_evento(mensaje):
+    """Escribe un renglon con fecha/hora en un archivo de log (LOG_PATH)."""
+    linea = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] {mensaje}"
+    print(linea)
+    try:
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(linea + "\n")
+    except Exception:
+        pass
+
+
+SPREADSHEET_ID = "16JoylekXICMwufUOCd-bXFOX9XwNr3XbdlhTh9-w380"
+APP_NAME = "MDYCallReminder"
+
+
+# Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
+def _ruta_escritorio():
+    try:
+        escritorio = os.path.join(os.path.expanduser("~"), "Desktop")
+        if os.path.isdir(escritorio):
+            return escritorio  # FIX: retorno explícito cuando ya existe
+        alt = os.path.join(os.path.expanduser("~"), "Escritorio")
+        if os.path.isdir(alt):
+            return alt
+        os.makedirs(escritorio, exist_ok=True)
+        return escritorio
+    except Exception:
+        return DATA_DIR
+
+
+BITACORA_PATH = os.path.join(_ruta_escritorio(), "bitacora_de_llamadas.txt")
+
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive",
+]
+
+AGENTS_SPREADSHEET_ID = "1Uupi9Sq0xZckf9wojLUU3vJ3_p-B4X2PwinuYHL8w1I"
+AGENTS_HEADERS = [
+    "Usuario", "Nombre del Agente", "Campana", "Contrasena",
+    "Fecha de Alta", "Debe Cambiar Clave", "Rol",
+]
+ROL_AGENTE = "Agente"
+ROL_SUPERVISOR = "Supervisor"
+ROL_EJECUTIVO = "Ejecutivo"
+
+# =====================================================
+# CIFRADO DE DATOS SENSIBLES (numeros de telefono)
+# =====================================================
+# Clave simetrica fija embebida en la app. El objetivo es que un numero de
+# telefono no quede legible para quien solo tiene acceso de vista a la hoja
+# de Google Sheets (sin pasar por la app) - el mismo nivel de confianza que
+# ya tiene el archivo de credenciales de Google, bundleado con la app desde
+# el inicio. No protege contra alguien con el ejecutable/codigo fuente, eso
+# no es el riesgo que se pidio cubrir.
+_CIFRADO_CLAVE = b"s1rUSsFPHB1zd5M7li6oJl-hIZ5Y_jBy_J9zw6Dw0Fs="
+try:
+    from cryptography.fernet import Fernet as _Fernet, InvalidToken as _InvalidToken
+    _fernet = _Fernet(_CIFRADO_CLAVE)
+    CIFRADO_DISPONIBLE = True
+except Exception:
+    _fernet = None
+    _InvalidToken = Exception
+    CIFRADO_DISPONIBLE = False
+
+
+def cifrar_texto(valor):
+    """Cifra un texto sensible (ej. numero de telefono) antes de guardarlo
+    en Sheets. Si el cifrado no esta disponible en este entorno, devuelve el
+    valor tal cual (no bloquea el guardado, solo se pierde la proteccion)."""
+    valor = (valor or "").strip()
+    if not valor or not CIFRADO_DISPONIBLE:
+        return valor
+    return _fernet.encrypt(valor.encode("utf-8")).decode("ascii")
+
+
+def descifrar_texto(valor):
+    """Descifra un valor guardado con cifrar_texto. Si el valor no es un
+    token valido (ej. una fila historica guardada antes de activar el
+    cifrado, o el cifrado no esta disponible), lo devuelve tal cual para no
+    perder informacion ya guardada."""
+    valor = str(valor or "").strip()
+    if not valor or not CIFRADO_DISPONIBLE:
+        return valor
+    try:
+        return _fernet.decrypt(valor.encode("ascii")).decode("utf-8")
+    except (_InvalidToken, ValueError, Exception):
+        return valor
+
+BITACORA_SPREADSHEET_ID = "1J4k98qmgRAIgfXazveLiK6Y1p6_2pbm3onqR50qc-OY"
+BITACORA_HOJA_NOMBRE = "Bitacora"
+BITACORA_HEADERS = [
+    "Fecha y hora de guardado",
+    "Fecha de ultima modificacion",
+    "Usuario",
+    "Nombre del agente",
+    "SN de llamada",
+    "Motivo de llamada",
+    "Notas de la llamada",
+    "solucion",
+    "Customer ID",
+]
+
+# =====================================================
+# CONFIGURACION POR DEFECTO
+# =====================================================
+DEFAULT_CONFIG = {
+    "primera_alerta_seg": 30,
+    "tiempo_critico_seg": 60,
+    "loop_alerta_critica_seg": 30,
+    "tiempo_espera_inicio_conteo": 10,
+    "popup_activado": True,
+    "sonido_activado": True,
+    "vibracion_activada": True,
+    "proceso_monitoreado": "",
+    "url_permitida": "",
+    "admin_usuario": "admin",
+    "admin_password_hash": None,
+    "umbral_silencio": 0.012,
+    "autoarranque": True,
+    "usar_deteccion_audifono": True,
+    # Nuevos umbrales para el semaforo de pendientes (minutos)
+    "semaforo_verde_min": 30,   # falta mas de esto -> verde
+    "semaforo_amarillo_min": 0, # entre esto y verde -> amarillo; menos -> rojo
+    # Alertas de mute (mismo patron que primera_alerta_seg/tiempo_critico_seg/
+    # loop_alerta_critica_seg, pero para cuando el microfono esta muteado)
+    "mute_primera_alerta_seg": 120,
+    "mute_tiempo_critico_seg": 300,
+    "mute_loop_alerta_critica_seg": 15,
+}
+
+
+def hash_password(texto):
+    import hashlib
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+def cargar_config():
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            cfg = DEFAULT_CONFIG.copy()
+            cfg.update(data)
+            return cfg
+        except Exception:
+            pass
+    cfg = DEFAULT_CONFIG.copy()
+    cfg["admin_password_hash"] = hash_password("admin123")
+    guardar_config(cfg)
+    return cfg
+
+
+def guardar_config(cfg):
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=4, ensure_ascii=False)
+
+
+def agregar_bloque_bitacora(sn_llamada, customer_id, cliente, motivo, notas, remedio,
+                            worksheet_bitacora=None, usuario="", nombre_agente=""):
+    fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    bloque = (
+        f"SN de llamada: {sn_llamada or '(sin dato)'}\n"
+        f"Customer ID: {customer_id or '(sin dato)'}\n"
+        f"Fecha y hora de guardado: {fecha_hora}\n"
+        f"Cliente: {cliente or '(sin dato)'}\n"
+        f"Asunto o motivo de llamada: {motivo or '(sin dato)'}\n"
+        f"Notas de llamada: {notas or '(sin dato)'}\n"
+        f"Remedio o solucion: {remedio or '(sin dato)'}\n"
+        f"{'-' * 48}\n"
+    )
+    ok_local = True
+    try:
+        with open(BITACORA_PATH, "a", encoding="utf-8") as f:
+            f.write(bloque)
+    except Exception as e:
+        log_evento(f"BITACORA: no se pudo escribir en el archivo local: {e}")
+        ok_local = False
+
+    ok_sheets = True
+    if worksheet_bitacora is not None:
+        try:
+            worksheet_bitacora.append_row([
+                fecha_hora, fecha_hora, usuario or "", nombre_agente or "",
+                sn_llamada or "", motivo or "", notas or "", remedio or "", customer_id or "",
+            ])
+        except Exception as e:
+            log_evento(f"BITACORA: no se pudo escribir la fila en Google Sheets: {e}")
+            ok_sheets = False
+    else:
+        log_evento("BITACORA: worksheet_bitacora es None (sin conexion).")
+        ok_sheets = False
+    return ok_local, ok_sheets
+
+
+def listar_bitacora_usuario(worksheet, usuario, fecha=None, sn_llamada=None):
+    if worksheet is None:
+        return []
+    try:
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"BITACORA: error listando registros: {e}")
+        return []
+    usuario_norm = (usuario or "").strip().lower()
+    sn_norm = (sn_llamada or "").strip().lower()
+    resultado = []
+    for i, registro in enumerate(registros):
+        if str(registro.get("Usuario", "")).strip().lower() != usuario_norm:
+            continue
+        if fecha is not None:
+            fecha_guardado_txt = str(registro.get("Fecha y hora de guardado", "")).strip()
+            fecha_registro = None
+            for formato in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+                try:
+                    fecha_registro = datetime.strptime(fecha_guardado_txt[:19], formato).date()
+                    break
+                except Exception:
+                    continue
+            if fecha_registro is None or fecha_registro != fecha:
+                continue
+        if sn_norm and sn_norm not in str(registro.get("SN de llamada", "")).strip().lower():
+            continue
+        registro["_fila"] = i + 2
+        resultado.append(registro)
+    resultado.sort(key=lambda r: str(r.get("Fecha y hora de guardado", "")), reverse=True)
+    return resultado
+
+
+def listar_bitacora_todos(worksheet, fecha=None, usuario=None, sn_llamada=None, usuarios_permitidos=None):
+    """usuarios_permitidos: si se pasa (set/lista de nombres de usuario), solo
+    se devuelven registros de esos usuarios - se usa para limitar la vista de
+    un supervisor a los agentes de su campana (la bitacora no tiene columna
+    propia de campana, asi que se filtra por pertenencia de usuario)."""
+    if worksheet is None:
+        return []
+    try:
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"BITACORA: error listando registros (supervisor): {e}")
+        return []
+    usuario_norm = (usuario or "").strip().lower()
+    sn_norm = (sn_llamada or "").strip().lower()
+    permitidos_norm = ({u.strip().lower() for u in usuarios_permitidos} if usuarios_permitidos is not None else None)
+    resultado = []
+    for i, registro in enumerate(registros):
+        if usuario_norm and str(registro.get("Usuario", "")).strip().lower() != usuario_norm:
+            continue
+        if permitidos_norm is not None and str(registro.get("Usuario", "")).strip().lower() not in permitidos_norm:
+            continue
+        if fecha is not None:
+            fecha_guardado_txt = str(registro.get("Fecha y hora de guardado", "")).strip()
+            fecha_registro = None
+            for formato in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
+                try:
+                    fecha_registro = datetime.strptime(fecha_guardado_txt[:19], formato).date()
+                    break
+                except Exception:
+                    continue
+            if fecha_registro is None or fecha_registro != fecha:
+                continue
+        if sn_norm and sn_norm not in str(registro.get("SN de llamada", "")).strip().lower():
+            continue
+        registro["_fila"] = i + 2
+        resultado.append(registro)
+    resultado.sort(key=lambda r: str(r.get("Fecha y hora de guardado", "")), reverse=True)
+    return resultado
+
+
+def actualizar_registro_bitacora(worksheet, fila, motivo=None, notas=None,
+                                 remedio=None, sn_llamada=None, customer_id=None):
+    if worksheet is None or fila is None:
+        return False
+    try:
+        if sn_llamada is not None:
+            worksheet.update_cell(fila, BITACORA_HEADERS.index("SN de llamada") + 1, sn_llamada.strip())
+        if customer_id is not None:
+            worksheet.update_cell(fila, BITACORA_HEADERS.index("Customer ID") + 1, customer_id.strip())
+        if motivo is not None:
+            worksheet.update_cell(fila, BITACORA_HEADERS.index("Motivo de llamada") + 1, motivo.strip())
+        if notas is not None:
+            worksheet.update_cell(fila, BITACORA_HEADERS.index("Notas de la llamada") + 1, notas.strip())
+        if remedio is not None:
+            worksheet.update_cell(fila, BITACORA_HEADERS.index("solucion") + 1, remedio.strip())
+        fecha_mod = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        worksheet.update_cell(fila, BITACORA_HEADERS.index("Fecha de ultima modificacion") + 1, fecha_mod)
+        return True
+    except Exception as e:
+        log_evento(f"BITACORA: error actualizando el registro (fila {fila}): {e}")
+        return False
+
+# =====================================================
+# CONEXION GOOGLE SHEETS
+# =====================================================
+CALL_LOG_HEADERS = [
+    "Usuario", "Nombre del agente", "Nombre de la campana", "Fecha_Hora",
+    "Status", "Tiempo en espera", "Estado", "Sustento / Evidencia",
+]
+_COL_ESTADO = 7
+_COL_SUSTENTO = 8
+
+_ALIAS_CAMPOS_EVENTO = {
+    "usuario": ["Usuario"],
+    "nombre_agente": ["Nombre del agente", "Nombre del Agente"],
+    "campana": ["Nombre de la campana", "Campana"],
+    "fecha_hora": ["Fecha_Hora", "Fecha y hora"],
+    "status": ["Status", "Tipo de evento"],
+    "tiempo_espera": ["Tiempo en espera", "Duracion (segundos)", "Duracion (segundos)"],
+}
+
+
+def _valor_evento(registro, campo):
+    for clave in _ALIAS_CAMPOS_EVENTO.get(campo, []):
+        if clave in registro and str(registro[clave]).strip() != "":
+            return registro[clave]
+    return ""
+
+
+def conectar_sheets():
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        sheet = gc.open_by_key(SPREADSHEET_ID)
+        worksheet = sheet.get_worksheet(0)
+    except Exception as e:
+        log_evento(f"EVENTOS: error al conectar (ID {SPREADSHEET_ID}): {e}")
+        print("No se pudo conectar a Google Sheets:", e)
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+    except Exception:
+        primera_fila = []
+    try:
+        if not primera_fila:
+            worksheet.insert_row(CALL_LOG_HEADERS, 1)
+        elif primera_fila[0].lower() != "usuario":
+            worksheet.insert_row(CALL_LOG_HEADERS, 1)
+        else:
+            cabecera_actualizada = list(primera_fila)
+            for col_nombre in CALL_LOG_HEADERS:
+                if col_nombre not in cabecera_actualizada:
+                    cabecera_actualizada.append(col_nombre)
+            _alias_inv = {
+                "Tipo de evento": "Status",
+                "Duracion (segundos)": "Tiempo en espera",
+                "Fecha y hora": "Fecha_Hora",
+                "Nombre del Agente": "Nombre del agente",
+                "Campana": "Nombre de la campana",
+            }
+            cabecera_actualizada = [_alias_inv.get(c, c) for c in cabecera_actualizada]
+            if cabecera_actualizada != primera_fila:
+                worksheet.update("A1", [cabecera_actualizada])
+    except Exception as e:
+        log_evento(f"EVENTOS: no se pudo preparar el encabezado: {e}")
+        print("Aviso: no se pudo preparar el encabezado de eventos:", e)
+    return worksheet
+
+
+def listar_eventos(worksheet, fecha=None, usuario=None, status=None, campana=None):
+    if worksheet is None:
+        return []
+    try:
+        registros = worksheet.get_all_records()
+    except Exception as e:
+        log_evento(f"EVENTOS: error al listar registros: {e}")
+        return []
+    resultado = []
+    for r in registros:
+        status_fila = str(_valor_evento(r, "status")).strip()
+        if status and status.strip().lower() not in ("todos", "") and \
+                status_fila.lower() != status.strip().lower():
+            continue
+        if fecha and not str(_valor_evento(r, "fecha_hora")).startswith(fecha):
+            continue
+        if usuario and str(_valor_evento(r, "usuario")).strip().lower() != usuario.strip().lower():
+            continue
+        if campana and str(_valor_evento(r, "campana")).strip().lower() != campana.strip().lower():
+            continue
+        resultado.append(r)
+    return resultado
+
+
+def listar_status_disponibles(worksheet):
+    if worksheet is None:
+        return []
+    try:
+        registros = worksheet.get_all_records()
+    except Exception:
+        return []
+    valores = {str(_valor_evento(r, "status")).strip() for r in registros}
+    valores.discard("")
+    return sorted(valores)
+
+
+def conectar_hoja_bitacora():
+    if not os.path.exists(JSON_KEY_FILE):
+        log_evento(f"BITACORA: no se encontro el archivo de credenciales en: {JSON_KEY_FILE}.")
+        return None
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+    except Exception as e:
+        log_evento(f"BITACORA: error leyendo credenciales: {e}")
+        return None
+    try:
+        gc = gspread.authorize(creds)
+    except Exception as e:
+        log_evento(f"BITACORA: error autorizando: {e}")
+        return None
+    try:
+        sheet = gc.open_by_key(BITACORA_SPREADSHEET_ID)
+    except gspread.exceptions.SpreadsheetNotFound:
+        log_evento(f"BITACORA: spreadsheet no encontrada. ID: {BITACORA_SPREADSHEET_ID}")
+        return None
+    except Exception as e:
+        log_evento(f"BITACORA: error abriendo spreadsheet: {e}")
+        return None
+    try:
+        try:
+            hojas_existentes = {ws.title: ws for ws in sheet.worksheets()}
+        except Exception:
+            hojas_existentes = {}
+        worksheet = hojas_existentes.get(BITACORA_HOJA_NOMBRE)
+        if worksheet is None:
+            try:
+                worksheet = sheet.add_worksheet(
+                    title=BITACORA_HOJA_NOMBRE, rows=1000, cols=len(BITACORA_HEADERS)
+                )
+            except gspread.exceptions.APIError as e:
+                if "already exists" in str(e):
+                    for ws in sheet.worksheets():
+                        if ws.title.strip().lower() == BITACORA_HOJA_NOMBRE.strip().lower():
+                            worksheet = ws
+                            break
+                    if worksheet is None:
+                        raise
+                else:
+                    raise
+        primera_fila = worksheet.row_values(1)
+        if [c.strip() for c in primera_fila] != BITACORA_HEADERS:
+            worksheet.update("A1", [BITACORA_HEADERS])
+        log_evento("BITACORA: conexion establecida correctamente.")
+        return worksheet
+    except Exception as e:
+        log_evento(f"BITACORA: error preparando pestana: {e}")
+        return None
+
+# =====================================================
+# CONEXION Y CRUD: HOJA DE AGENTES
+# =====================================================
+def conectar_hoja_agentes():
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        sheet = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+        worksheet = sheet.get_worksheet(0)
+    except Exception as e:
+        log_evento(f"AGENTES: error al conectar (ID {AGENTS_SPREADSHEET_ID}): {e}")
+        return None
+    try:
+        primera_fila = worksheet.row_values(1)
+        if [c.strip() for c in primera_fila] != AGENTS_HEADERS:
+            if worksheet.col_count < len(AGENTS_HEADERS):
+                worksheet.resize(cols=len(AGENTS_HEADERS))
+            worksheet.update("A1", [AGENTS_HEADERS])
+    except Exception as e:
+        log_evento(f"AGENTES: no se pudo actualizar el encabezado: {e}")
+    return worksheet
+
+
+def listar_agentes(worksheet, campana=None):
+    if worksheet is None:
+        return []
+    try:
+        registros = worksheet.get_all_records()
+    except Exception as e:
+        print("Error al listar agentes:", e)
+        return []
+    if not campana:
+        return registros
+    campana_norm = campana.strip().lower()
+    return [r for r in registros if str(r.get("Campana", "")).strip().lower() == campana_norm]
+
+
+def buscar_agente(worksheet, usuario):
+    if worksheet is None:
+        return None, None
+    try:
+        registros = worksheet.get_all_records()
+    except Exception as e:
+        print("Error al buscar agente:", e)
+        return None, None
+    usuario_norm = usuario.strip().lower()
+    for i, registro in enumerate(registros):
+        if str(registro.get("Usuario", "")).strip().lower() == usuario_norm:
+            return i + 2, registro
+    return None, None
+
+
+def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AGENTE):
+    if worksheet is None:
+        return False
+    fecha_alta = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        worksheet.append_row([
+            usuario.strip(), nombre.strip(), campana.strip(),
+            hash_password(password_plano), fecha_alta, "Si", rol or ROL_AGENTE,
+        ])
+        return True
+    except Exception as e:
+        print("Error al crear agente:", e)
+        return False
+
+
+def rol_de_registro(registro):
+    valor = str(registro.get("Rol", "")).strip().lower()
+    if valor.startswith("ejecut"):
+        return ROL_EJECUTIVO
+    if valor.startswith("super"):
+        return ROL_SUPERVISOR
+    return ROL_AGENTE
+
+
+def actualizar_agente(worksheet, fila, nombre=None, campana=None,
+                      password_plano=None, debe_cambiar=None, rol=None):
+    if worksheet is None or fila is None:
+        return False
+    try:
+        if nombre is not None:
+            worksheet.update_cell(fila, AGENTS_HEADERS.index("Nombre del Agente") + 1, nombre.strip())
+        if campana is not None:
+            worksheet.update_cell(fila, AGENTS_HEADERS.index("Campana") + 1, campana.strip())
+        if password_plano is not None:
+            worksheet.update_cell(fila, AGENTS_HEADERS.index("Contrasena") + 1, hash_password(password_plano))
+        if debe_cambiar is not None:
+            worksheet.update_cell(fila, AGENTS_HEADERS.index("Debe Cambiar Clave") + 1, debe_cambiar)
+        if rol is not None:
+            worksheet.update_cell(fila, AGENTS_HEADERS.index("Rol") + 1, rol)
+        return True
+    except Exception as e:
+        print("Error al actualizar agente:", e)
+        return False
+
+
+def eliminar_agente(worksheet, fila):
+    if worksheet is None or fila is None:
+        return False
+    try:
+        worksheet.delete_rows(fila)
+        return True
+    except Exception as e:
+        print("Error al eliminar agente:", e)
+        return False
+
+
+def clave_pendiente_de_cambio(registro):
+    valor = str(registro.get("Debe Cambiar Clave", "")).strip().lower()
+    return valor in ("si", "yes", "true", "1")
+
+# =====================================================
+# AUTOARRANQUE CON WINDOWS
+# =====================================================
+def configurar_autoarranque(activar: bool):
+    if not IS_WINDOWS:
+        return
+    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    try:
+        reg = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_ALL_ACCESS)
+        if activar:
+            if getattr(sys, "frozen", False):
+                watchdog_exe = os.path.join(BASE_DIR, "MDYWatchdog.exe")
+                exe_path = f'"{watchdog_exe}"'
+            else:
+                watchdog_py = os.path.join(BASE_DIR, "mdy_watchdog.py")
+                exe_path = f'"{sys.executable}" "{watchdog_py}"'
+            winreg.SetValueEx(reg, APP_NAME, 0, winreg.REG_SZ, exe_path)
+        else:
+            try:
+                winreg.DeleteValue(reg, APP_NAME)
+            except FileNotFoundError:
+                pass
+        winreg.CloseKey(reg)
+    except Exception as e:
+        print("No se pudo configurar autoarranque:", e)
+
+# =====================================================
+# VERIFICACION DE PROCESO / URL PERMITIDA
+# =====================================================
+def listar_procesos_activos():
+    nombres = set()
+    if PSUTIL_AVAILABLE:
+        for proc in psutil.process_iter(["name"]):
+            try:
+                nombre = proc.info.get("name")
+                if nombre:
+                    nombres.add(nombre)
+            except Exception:
+                continue
+    return sorted(nombres, key=str.lower)
+
+
+def listar_titulos_ventana():
+    titulos = []
+    if IS_WINDOWS:
+        try:
+            import win32gui
+            def callback(hwnd, lista):
+                if win32gui.IsWindowVisible(hwnd):
+                    titulo = win32gui.GetWindowText(hwnd)
+                    if titulo and titulo.strip():
+                        lista.append(titulo.strip())
+            win32gui.EnumWindows(callback, titulos)
+        except Exception:
+            pass
+    return sorted(set(titulos), key=str.lower)
+
+
+_HILOS_COM_INICIALIZADOS = set()
+
+
+def _asegurar_com_inicializado():
+    """pycaw/comtypes usan COM, que exige inicializarse una vez por hilo
+    (CoInitialize) antes de crear objetos COM en ese hilo. El monitor de
+    audio corre en un hilo de background aparte; sin esto, cada llamada a
+    microfono_esta_muteado() desde ese hilo creaba objetos COM "huerfanos"
+    (sin apartamento inicializado), lo que con el tiempo termina colgando o
+    crasheando el proceso. Se llama una vez por hilo (idempotente)."""
+    if not PYCAW_AVAILABLE:
+        return
+    tid = threading.get_ident()
+    if tid in _HILOS_COM_INICIALIZADOS:
+        return
+    try:
+        _comtypes.CoInitialize()
+    except Exception:
+        pass
+    _HILOS_COM_INICIALIZADOS.add(tid)
+
+
+def _endpoint_volumen_microfono(rol="communications"):
+    """Crea (sin cachear - el llamador decide si cachea) la interfaz
+    IAudioEndpointVolume del microfono por defecto para el rol pedido
+    ('communications' o 'multimedia'). Se consulta 'communications' primero
+    porque es el rol que Windows usa para llamadas/VoIP - algunos audifonos
+    USB (ej. Plantronics/Poly) quedan como default de comunicaciones pero no
+    como default multimedia, y pycaw por defecto solo mira multimedia."""
+    _asegurar_com_inicializado()
+    deviceEnumerator = _comtypes.CoCreateInstance(
+        _CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, _comtypes.CLSCTX_INPROC_SERVER)
+    role_val = ERole.eCommunications.value if rol == "communications" else ERole.eMultimedia.value
+    dispositivo = deviceEnumerator.GetDefaultAudioEndpoint(EDataFlow.eCapture.value, role_val)
+    interface = dispositivo.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+    return _cast_com(interface, _POINTER_com(IAudioEndpointVolume))
+
+
+def microfono_hardware_disponible():
+    """Reemplaza la vieja heuristica de 'un navegador esta usando el
+    microfono' (leia el registro de Windows CapabilityAccessManager
+    adivinando por nombre de proceso, poco confiable y no aplica a
+    softphones que no son navegador) por el estado real de hardware: el
+    microfono por defecto de Windows existe y se puede activar. Devuelve
+    None si no se puede determinar (pycaw no disponible)."""
+    if not (IS_WINDOWS and PYCAW_AVAILABLE):
+        return None
+    try:
+        _asegurar_com_inicializado()
+        mic = AudioUtilities.GetMicrophone()
+        return mic is not None
+    except Exception:
+        return None
+
+
+def microfono_esta_muteado(cache_endpoints=None):
+    """Estado real de mute del microfono por defecto, via la API de Windows
+    Core Audio (IAudioEndpointVolume). Revisa el rol 'communications' Y
+    'multimedia' (ver _endpoint_volumen_microfono) y considera muteado si
+    CUALQUIERA de los dos lo reporta asi, porque el rol que efectivamente usa
+    la llamada depende de cada equipo/audifono. Devuelve None si no se puede
+    determinar (pycaw no disponible o sin microfono).
+
+    cache_endpoints: dict opcional (provisto por el llamador, ej. una
+    instancia de MonitorAudio) donde se guardan las interfaces COM ya
+    resueltas para no crear objetos nuevos en cada chequeo (se llama
+    ~1 vez por segundo mientras dura la llamada). Los objetos COM son de
+    apartamento unico (STA): este cache NUNCA debe compartirse entre hilos
+    distintos - cada hilo que llame a esta funcion debe pasar su propio
+    dict."""
+    if not (IS_WINDOWS and PYCAW_AVAILABLE):
+        return None
+    cache = cache_endpoints if cache_endpoints is not None else {}
+    algun_resultado = False
+    muteado = False
+    for rol in ("communications", "multimedia"):
+        endpoint = cache.get(rol)
+        if endpoint is None:
+            try:
+                endpoint = _endpoint_volumen_microfono(rol)
+                cache[rol] = endpoint
+            except Exception:
+                continue
+        try:
+            if bool(endpoint.GetMute()):
+                muteado = True
+            algun_resultado = True
+        except Exception:
+            # El dispositivo por defecto pudo haber cambiado (headset
+            # desconectado/reconectado) - se descarta del cache para que la
+            # proxima llamada lo vuelva a resolver en vez de seguir fallando.
+            cache.pop(rol, None)
+    return muteado if algun_resultado else None
+
+
+def proceso_objetivo_activo(cfg):
+    nombre_proceso = cfg.get("proceso_monitoreado", "").strip()
+    url_permitida = cfg.get("url_permitida", "").strip()
+    if not nombre_proceso and not url_permitida:
+        return True
+    if nombre_proceso and PSUTIL_AVAILABLE:
+        for proc in psutil.process_iter(["name"]):
+            try:
+                if proc.info["name"] and proc.info["name"].lower() == nombre_proceso.lower():
+                    return True
+            except Exception:
+                continue
+    if url_permitida and IS_WINDOWS:
+        try:
+            import win32gui
+            encontrado = {"ok": False}
+            def callback(hwnd, _):
+                titulo = win32gui.GetWindowText(hwnd)
+                if titulo and url_permitida.lower() in titulo.lower():
+                    encontrado["ok"] = True
+            win32gui.EnumWindows(callback, None)
+            if encontrado["ok"]:
+                return True
+        except Exception:
+            pass
+    return False
+
+# =====================================================
+# PALETA DE DISEÑO - MDY Call Reminder v2.2
+# =====================================================
+COLORS = {
+    "bg":             "#F4F8F5",
+    "bg_panel":       "#F4F8F5",
+    "bg_header":      "#FFFFFF",
+    "card":           "#FFFFFF",
+    "card_alt":       "#EDF3EE",
+    "card_dark":      "#EDF3EE",
+    "card_selected":  "#DCEEE3",
+    "accent":         "#188A5C",
+    "accent_dim":     "#12704A",
+    "accent_dark":    "#DCEEE3",
+    "accent_glow":    "#2FA876",
+    "warning":        "#C6821E",
+    "danger":         "#C0433C",
+    "danger_hover":   "#A83831",
+    "danger_dark":    "#8C2E27",
+    "danger_light":   "#FBE7E5",
+    "warning_light":  "#FBF0DA",
+    "text":           "#16301F",
+    "text_dim":       "#5C8B71",
+    "text_muted":     "#8AA898",
+    "border":         "#DCE7DE",
+    "border_light":   "#C7D6CB",
+    "scrollbar":      "#C7D6CB",
+    "status_bar":     "#EDF3EE",
+    "bg_alt":         "#EDF3EE",
+    "accent_hover":   "#12704A",
+    "grad_top":       "#F4F8F5",
+    "grad_bottom":    "#FFFFFF",
+    "bg_panel_light": "#F4F8F5",
+    "card_light":     "#FFFFFF",
+    "text_on_light":  "#16301F",
+    "text_on_light_dim": "#5C8B71",
+    # Colores del semaforo de pendientes
+    "semaforo_verde":     "#188A5C",
+    "semaforo_amarillo":  "#C6821E",
+    "semaforo_rojo":      "#C0433C",
+    "semaforo_gris":      "#9FB3A6",
+    "bg2":            "#EDF3EE",
+    "card_hover":     "#E4EEE6",
+    "accent2":        "#12704A",
+    "jade":           "#188A5C",
+    "jade_light":     "#2FA876",
+    "jade_dark":      "#0D5A3C",
+    "warning_dim":    "#B5791A",
+    "shadow":         "#E4EEE6",
+    "glass":          "#EDF3EE",
+    "glass_light":    "#F4F8F5",
+    "on_accent":      "#FFFFFF",
+}
+
+FONT_TITLE      = ("Segoe UI", 15, "bold")
+FONT_HEADER     = ("Segoe UI", 12, "bold")
+FONT_SUBTITLE   = ("Segoe UI", 10)
+FONT_LABEL      = ("Segoe UI", 9)
+FONT_LABEL_BOLD = ("Segoe UI", 9, "bold")
+FONT_BIG_TIMER  = ("Segoe UI", 48, "bold")
+FONT_MED_TIMER  = ("Segoe UI", 14, "bold")
+FONT_BUTTON     = ("Segoe UI", 9, "bold")
+FONT_BADGE      = ("Segoe UI", 7, "bold")
+FONT_SMALL      = ("Segoe UI", 8)
+
+
+def aplicar_estilo_ttk(root):
+    style = ttk.Style(root)
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure(
+        "MDY.TCombobox",
+        fieldbackground=COLORS["card"],
+        background=COLORS["card_alt"],
+        foreground=COLORS["text"],
+        arrowcolor=COLORS["text"],
+        bordercolor=COLORS["border"],
+        lightcolor=COLORS["card"],
+        darkcolor=COLORS["card"],
+        padding=6,
+    )
+    style.map(
+        "MDY.TCombobox",
+        fieldbackground=[("readonly", COLORS["card"])],
+        foreground=[("readonly", COLORS["text"])],
+    )
+    style.configure(
+        "MDY.Horizontal.TProgressbar",
+        troughcolor=COLORS["card_dark"],
+        background=COLORS["accent"],
+        bordercolor=COLORS["card_dark"],
+        lightcolor=COLORS["accent_glow"],
+        darkcolor=COLORS["accent_dim"],
+        thickness=6,
+    )
+    return style
+
+
+def _dibujar_rect_redondeado(canvas, x1, y1, x2, y2, radio, **kwargs):
+    puntos = [
+        x1 + radio, y1, x2 - radio, y1, x2, y1, x2, y1 + radio,
+        x2, y2 - radio, x2, y2, x2 - radio, y2, x1 + radio, y2,
+        x1, y2, x1, y2 - radio, x1, y1 + radio, x1, y1,
+    ]
+    return canvas.create_polygon(puntos, smooth=True, **kwargs)
+
+
+_CACHE_ICONOS = {}
+_CACHE_FUENTES_ICONOS = {}
+
+# Glifos de Tabler Icons (MIT, assets/tabler-icons.ttf) por tipo de icono.
+# Codepoints tomados de la hoja de estilos oficial del paquete.
+_GLIFOS_ICONOS = {
+    "check": "", "bell": "", "alert": "", "calendar": "",
+    "phone": "", "settings": "", "chart": "", "user": "",
+    "plus": "", "clock": "", "lock": "", "refresh": "",
+    "expandir": "", "minimize": "",
+}
+
+
+def _fuente_iconos(tam_px):
+    """Carga (con cache) la fuente de iconos Tabler al tamano pedido.
+    Devuelve None si el archivo no esta disponible, para poder caer de
+    vuelta al dibujo a mano con PIL sin romper nada."""
+    if tam_px in _CACHE_FUENTES_ICONOS:
+        return _CACHE_FUENTES_ICONOS[tam_px]
+    try:
+        fuente = ImageFont.truetype(RUTA_FUENTE_ICONOS, tam_px)
+    except Exception:
+        fuente = None
+    _CACHE_FUENTES_ICONOS[tam_px] = fuente
+    return fuente
+
+
+def _icono_pil(tipo, color, tam):
+    """Genera un icono como imagen PIL, dibujado a 4x resolucion y reducido con
+    LANCZOS para lograr antialiasing real (algo que Tkinter Canvas no ofrece).
+    Si esta disponible assets/tabler-icons.ttf, usa el glifo vectorial real de
+    Tabler Icons; si no, cae de vuelta al dibujo a mano con primitivas PIL.
+    Se cachea por (tipo, color, tam) para no regenerar en cada dibujo."""
+    clave = (tipo, color, tam)
+    if clave in _CACHE_ICONOS:
+        return _CACHE_ICONOS[clave]
+    esc = 4
+    S = int(tam * esc)
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    glifo = _GLIFOS_ICONOS.get(tipo)
+    fuente = _fuente_iconos(int(S * 0.86)) if glifo else None
+    if glifo and fuente is not None:
+        d.text((S / 2, S / 2), glifo, font=fuente, fill=color, anchor="mm")
+        img = img.resize((tam, tam), Image.LANCZOS)
+        _CACHE_ICONOS[clave] = img
+        return img
+    cx = cy = S / 2
+    r = S / 2 * 0.78
+    w = max(3, int(S * 0.09))
+    if tipo == "check":
+        d.line([(cx - r * 0.6, cy + r * 0.05), (cx - r * 0.05, cy + r * 0.55),
+               (cx + r * 0.7, cy - r * 0.5)], fill=color, width=w, joint="curve")
+        d.ellipse([cx - r * 0.6 - w/2, cy + r * 0.05 - w/2, cx - r * 0.6 + w/2, cy + r * 0.05 + w/2], fill=color)
+        d.ellipse([cx + r * 0.7 - w/2, cy - r * 0.5 - w/2, cx + r * 0.7 + w/2, cy - r * 0.5 + w/2], fill=color)
+    elif tipo == "bell":
+        d.arc([cx - r * 0.75, cy - r * 0.85, cx + r * 0.75, cy + r * 0.35], 180, 360, fill=color, width=w)
+        d.line([(cx - r * 0.75, cy - r * 0.25), (cx - r * 0.9, cy + r * 0.35), (cx + r * 0.9, cy + r * 0.35),
+               (cx + r * 0.75, cy - r * 0.25)], fill=color, width=w, joint="curve")
+        d.ellipse([cx - r * 0.2, cy + r * 0.42, cx + r * 0.2, cy + r * 0.78], fill=color)
+    elif tipo == "alert":
+        d.line([(cx, cy - r), (cx + r * 0.95, cy + r * 0.75), (cx - r * 0.95, cy + r * 0.75), (cx, cy - r)],
+              fill=color, width=w, joint="curve")
+        d.line([(cx, cy - r * 0.15), (cx, cy + r * 0.25)], fill=color, width=w)
+        d.ellipse([cx - w * 0.6, cy + r * 0.48, cx + w * 0.6, cy + r * 0.62 + w * 0.4], fill=color)
+    elif tipo == "calendar":
+        d.rounded_rectangle([cx - r * 0.9, cy - r * 0.7, cx + r * 0.9, cy + r * 0.9], radius=S*0.04, outline=color, width=w)
+        d.line([(cx - r * 0.9, cy - r * 0.15), (cx + r * 0.9, cy - r * 0.15)], fill=color, width=w)
+        d.line([(cx - r * 0.45, cy - r * 1.0), (cx - r * 0.45, cy - r * 0.5)], fill=color, width=w)
+        d.line([(cx + r * 0.45, cy - r * 1.0), (cx + r * 0.45, cy - r * 0.5)], fill=color, width=w)
+    elif tipo == "phone":
+        d.rounded_rectangle([cx - r * 0.42, cy - r * 0.9, cx + r * 0.42, cy + r * 0.9],
+                            radius=S * 0.035, outline=color, width=w)
+        d.ellipse([cx - r * 0.12, cy + r * 0.6, cx + r * 0.12, cy + r * 0.76], fill=color)
+    elif tipo == "settings":
+        d.ellipse([cx - r * 0.4, cy - r * 0.4, cx + r * 0.4, cy + r * 0.4], outline=color, width=w)
+        import math as _m
+        for ang in range(0, 360, 45):
+            rad = _m.radians(ang)
+            x1, y1 = cx + r * 0.55 * _m.cos(rad), cy + r * 0.55 * _m.sin(rad)
+            x2, y2 = cx + r * 0.95 * _m.cos(rad), cy + r * 0.95 * _m.sin(rad)
+            d.line([(x1, y1), (x2, y2)], fill=color, width=w)
+    elif tipo == "chart":
+        base = cy + r * 0.8
+        d.rounded_rectangle([cx - r * 0.85, base - r * 0.6, cx - r * 0.35, base], radius=S*0.02, fill=color)
+        d.rounded_rectangle([cx - r * 0.2, base - r * 1.2, cx + r * 0.3, base], radius=S*0.02, fill=color)
+        d.rounded_rectangle([cx + r * 0.45, base - r * 0.9, cx + r * 0.95, base], radius=S*0.02, fill=color)
+    elif tipo == "user":
+        d.ellipse([cx - r * 0.4, cy - r * 0.95, cx + r * 0.4, cy - r * 0.2], outline=color, width=w)
+        d.arc([cx - r * 0.85, cy - r * 0.1, cx + r * 0.85, cy + r * 1.4], 180, 360, fill=color, width=w)
+    elif tipo == "plus":
+        d.line([(cx, cy - r * 0.8), (cx, cy + r * 0.8)], fill=color, width=w)
+        d.line([(cx - r * 0.8, cy), (cx + r * 0.8, cy)], fill=color, width=w)
+    elif tipo == "clock":
+        d.ellipse([cx - r * 0.9, cy - r * 0.9, cx + r * 0.9, cy + r * 0.9], outline=color, width=w)
+        d.line([(cx, cy), (cx, cy - r * 0.5)], fill=color, width=w)
+        d.line([(cx, cy), (cx + r * 0.4, cy + r * 0.15)], fill=color, width=w)
+    elif tipo == "lock":
+        d.rounded_rectangle([cx - r * 0.75, cy - r * 0.05, cx + r * 0.75, cy + r * 0.85], radius=S*0.03, outline=color, width=w)
+        d.arc([cx - r * 0.45, cy - r * 0.95, cx + r * 0.45, cy + r * 0.05], 180, 360, fill=color, width=w)
+    elif tipo == "refresh":
+        d.arc([cx - r * 0.8, cy - r * 0.8, cx + r * 0.8, cy + r * 0.8], 30, 300, fill=color, width=w)
+        d.polygon([(cx + r * 0.6, cy - r * 0.78), (cx + r * 1.0, cy - r * 0.4), (cx + r * 0.28, cy - r * 0.42)],
+                 fill=color)
+    elif tipo == "expandir":
+        d.line([(cx - r * 0.9, cy - r * 0.3), (cx - r * 0.9, cy - r * 0.9), (cx - r * 0.3, cy - r * 0.9)],
+              fill=color, width=w, joint="curve")
+        d.line([(cx + r * 0.3, cy - r * 0.9), (cx + r * 0.9, cy - r * 0.9), (cx + r * 0.9, cy - r * 0.3)],
+              fill=color, width=w, joint="curve")
+        d.line([(cx + r * 0.9, cy + r * 0.3), (cx + r * 0.9, cy + r * 0.9), (cx + r * 0.3, cy + r * 0.9)],
+              fill=color, width=w, joint="curve")
+        d.line([(cx - r * 0.3, cy + r * 0.9), (cx - r * 0.9, cy + r * 0.9), (cx - r * 0.9, cy + r * 0.3)],
+              fill=color, width=w, joint="curve")
+    elif tipo == "minimize":
+        d.line([(cx - r * 0.6, cy), (cx + r * 0.6, cy)], fill=color, width=w)
+    else:
+        d.ellipse([cx - r * 0.5, cy - r * 0.5, cx + r * 0.5, cy + r * 0.5], fill=color)
+    img = img.resize((tam, tam), Image.LANCZOS)
+    _CACHE_ICONOS[clave] = img
+    return img
+
+
+_CACHE_ANILLOS = {}
+_CACHE_FUENTE_ANILLO = {}
+
+
+def _fuente_anillo(tam_px):
+    """Fuente en negrita para el porcentaje dentro del anillo, con cache por
+    tamano. Si no se encuentra Segoe UI Bold en el sistema, cae de vuelta a
+    la fuente por defecto de PIL (se sigue viendo, solo mas simple)."""
+    if tam_px in _CACHE_FUENTE_ANILLO:
+        return _CACHE_FUENTE_ANILLO[tam_px]
+    fuente = None
+    for nombre in ("segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"):
+        try:
+            fuente = ImageFont.truetype(nombre, tam_px)
+            break
+        except Exception:
+            continue
+    if fuente is None:
+        try:
+            fuente = ImageFont.load_default(size=tam_px)
+        except Exception:
+            fuente = ImageFont.load_default()
+    _CACHE_FUENTE_ANILLO[tam_px] = fuente
+    return fuente
+
+
+def _anillo_pil(pct, color, tam=76, grosor=7, color_fondo=None, color_texto=None):
+    """Genera un anillo de progreso (0-100%) como imagen PIL antialiased,
+    igual tecnica que los iconos (4x + LANCZOS), con el porcentaje dibujado
+    DENTRO de la misma imagen (no como un Label de Tkinter superpuesto) para
+    que el texto y el anillo siempre compartan exactamente el mismo escalado
+    - un Label aparte podia quedar mas grande que el hueco del anillo en
+    pantallas con escalado de Windows distinto al 100%, haciendo que el
+    porcentaje se superpusiera al trazo del anillo."""
+    pct = max(0, min(100, pct))
+    color_fondo = color_fondo or COLORS["border"]
+    color_texto = color_texto or COLORS["text"]
+    clave = (round(pct, 1), color, tam, grosor, color_fondo, color_texto)
+    if clave in _CACHE_ANILLOS:
+        return _CACHE_ANILLOS[clave]
+    esc = 4
+    S = tam * esc
+    G = grosor * esc
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    box = [G / 2, G / 2, S - G / 2, S - G / 2]
+    d.arc(box, 0, 360, fill=color_fondo, width=G)
+    if pct > 0:
+        d.arc(box, -90, -90 + 360 * (pct / 100.0), fill=color, width=G)
+    texto = f"{int(round(pct))}%"
+    fuente = _fuente_anillo(int(S * 0.2))
+    d.text((S / 2, S / 2), texto, font=fuente, fill=color_texto, anchor="mm")
+    img = img.resize((tam, tam), Image.LANCZOS)
+    _CACHE_ANILLOS[clave] = img
+    return img
+
+
+def anillo_widget(parent, pct, color, tam=76, titulo="", bg=None):
+    """Anillo de progreso con el porcentaje centrado (dibujado dentro de la
+    misma imagen del anillo) y una leyenda debajo, listo para usarse en
+    filas de metricas (diario/semanal/mensual/rango)."""
+    if not isinstance(tam, (int, float)):
+        raise TypeError(
+            f"anillo_widget: 'tam' debe ser un numero (ancho/alto en pixeles), "
+            f"recibio {type(tam).__name__}={tam!r}. "
+            f"Si quisiste pasar un titulo, usa titulo=... por nombre."
+        )
+    tam = int(tam)
+    bg = bg or COLORS["card"]
+    cont = tk.Frame(parent, bg=bg)
+    imagen_pil = _anillo_pil(pct, color, tam=tam, color_texto=COLORS["text"])
+    imagen = ctk.CTkImage(light_image=imagen_pil, dark_image=imagen_pil, size=(tam, tam))
+    base = tk.Frame(cont, bg=bg, width=tam, height=tam)
+    base.pack()
+    base.pack_propagate(False)
+    lbl_img = ctk.CTkLabel(base, image=imagen, text="", fg_color="transparent", bg_color=bg)
+    lbl_img.image = imagen
+    lbl_img.place(relx=0.5, rely=0.5, anchor="center")
+    if titulo:
+        tk.Label(cont, text=titulo, bg=bg, fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(pady=(4, 0))
+    return cont
+
+
+def ctk_icono(tipo, color=None, tam=18):
+    """Devuelve un CTkImage con antialiasing real, listo para usarse en el
+    parametro image= de cualquier widget de CustomTkinter (botones, labels)."""
+    color = color or COLORS["accent"]
+    img = _icono_pil(tipo, color, tam)
+    return ctk.CTkImage(light_image=img, dark_image=img, size=(tam, tam))
+
+
+def insignia_icono(parent, tipo, tam_caja=40, tam_icono=19, bg_caja=None, color_icono=None,
+                   radio=None, bg_exterior=None):
+    """Insignia cuadrada-redondeada con un icono centrado (usada en encabezados
+    de ventana, alertas y tarjetas de configuracion). Se dibuja como una sola
+    imagen PIL antialiased en vez de un Canvas + figuras superpuestas."""
+    bg_caja = bg_caja or COLORS["card"]
+    color_icono = color_icono or COLORS["accent"]
+    radio = radio if radio is not None else int(tam_caja * 0.3)
+    esc = 4
+    S = tam_caja * esc
+    fondo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(fondo).rounded_rectangle([0, 0, S - 1, S - 1], radius=radio * esc, fill=bg_caja)
+    fondo = fondo.resize((tam_caja, tam_caja), Image.LANCZOS)
+    icono_img = _icono_pil(tipo, color_icono, tam_icono)
+    offset = ((tam_caja - tam_icono) // 2, (tam_caja - tam_icono) // 2)
+    fondo.paste(icono_img, offset, icono_img)
+    imagen = ctk.CTkImage(light_image=fondo, dark_image=fondo, size=(tam_caja, tam_caja))
+    lbl = ctk.CTkLabel(parent, image=imagen, text="", fg_color="transparent",
+                       bg_color=(bg_exterior or "transparent"))
+    lbl.image = imagen
+    return lbl
+
+
+def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
+    """Interruptor pill nativo de CustomTkinter (con antialiasing real),
+    vinculado a un tk.BooleanVar existente."""
+    def _cmd():
+        if on_change:
+            on_change(bool(variable.get()))
+    sw = ctk.CTkSwitch(parent, text="", variable=variable, onvalue=True, offvalue=False,
+                       command=_cmd, progress_color=COLORS["accent"],
+                       fg_color=COLORS.get("card_alt", "#1A5C38"), button_color=COLORS["text"],
+                       button_hover_color=COLORS["text"], width=44, height=24,
+                       bg_color=(bg_exterior or "transparent"))
+    return sw
+
+
+def boton_moderno(parent, text, command, primario=True, ancho=24, peligro=False, icono=None):
+    if peligro:
+        bg, bg_hover, fg = COLORS["danger"], COLORS["danger_hover"], "#FFFFFF"
+    elif primario:
+        bg, bg_hover, fg = COLORS["accent"], COLORS.get("accent2", COLORS["accent_hover"]), COLORS["on_accent"]
+    else:
+        bg, bg_hover, fg = COLORS["card_alt"], COLORS.get("card_hover", COLORS["border_light"]), COLORS["text"]
+    ancho_px = max(110, int(ancho) * 8 + 40)
+    imagen = ctk_icono(icono, fg, 16) if icono else None
+    btn = ctk.CTkButton(
+        parent, text=text, command=command, width=ancho_px, height=40, corner_radius=20,
+        fg_color=bg, hover_color=bg_hover, text_color=fg, font=FONT_BUTTON,
+        image=imagen, compound="left", anchor="center",
+        bg_color="transparent",
+    )
+    if imagen:
+        btn.image = imagen
+    return btn
+
+
+def tarjeta_redondeada(parent, bg_exterior, bg_tarjeta, radio=20, borde=None, grosor_borde=1, sombra=True):
+    """Tarjeta con esquinas redondeadas antialiased (nativo de CustomTkinter).
+    Se mantiene la firma (parent, bg_exterior, bg_tarjeta, ...) -> (contenedor, interior)
+    para no tener que tocar los ~30 lugares del codigo que ya la usan."""
+    contenedor = ctk.CTkFrame(parent, corner_radius=radio, fg_color=bg_tarjeta,
+                              border_color=(borde or COLORS["border"]), border_width=grosor_borde,
+                              bg_color=bg_exterior)
+    interior = ctk.CTkFrame(contenedor, corner_radius=0, fg_color="transparent")
+    interior.pack(fill="both", expand=True)
+    return contenedor, interior
+
+
+def fila_borde_solido(parent, fg_color, border_color, border_width=2, bg_exterior=None):
+    """Tarjeta de fila con borde de color solido, usando dos tk.Frame anidados
+    (exterior = color del borde, interior inset = color de fondo) en vez del
+    borde nativo de CTkFrame. Esto es deliberado: en listas que se destruyen
+    y recrean seguido dentro de un CTkScrollableFrame (semaforo de pendientes,
+    tanto en la vista de agente como de supervisor), el borde+esquinas de
+    CTkFrame se corrompia de forma intermitente (el marco se veia bien al
+    cargar y luego se 'rompia' con un parpadeo) por un problema de redibujado
+    de CustomTkinter al recalcular el ancho. Esta alternativa no depende de
+    ningun redibujado con estado cacheado, asi que nunca se rompe - a cambio
+    las esquinas quedan en angulo recto en vez de redondeadas, solo en estas
+    listas puntuales.
+    Devuelve (exterior, interior); empaqueta los hijos dentro de 'interior'."""
+    exterior = tk.Frame(parent, bg=border_color)
+    interior = tk.Frame(exterior, bg=fg_color)
+    interior.pack(fill="both", expand=True, padx=border_width, pady=border_width)
+    return exterior, interior
+
+
+def insignia_pill(parent, text, bg_exterior, bg_pill, fg, borde=None, font=None, ancho=None):
+    """Badge de estado tipo pill, nativo de CustomTkinter (esquinas con
+    antialiasing real). Mantiene .actualizar(texto, color, fg, borde) para no
+    tener que tocar los lugares que ya la usan (ej. status de la llamada)."""
+    fuente = font or FONT_BUTTON
+    frame = ctk.CTkFrame(parent, corner_radius=17, fg_color=bg_pill,
+                        border_color=(borde or bg_pill), border_width=2 if borde else 0,
+                        bg_color=bg_exterior, height=34)
+    if ancho:
+        frame.configure(width=ancho)
+    frame.pack_propagate(False)
+    lbl = ctk.CTkLabel(frame, text=text, text_color=fg, font=fuente, fg_color="transparent")
+    lbl.pack(padx=18, pady=4)
+    def _actualizar(texto, color_pill, color_fg, color_borde=None):
+        frame.configure(fg_color=color_pill, border_color=(color_borde or color_pill),
+                        border_width=2 if color_borde else 0)
+        lbl.configure(text=texto, text_color=color_fg)
+    frame.actualizar = _actualizar
+    return frame
+
+
+def enlace_texto(parent, text, command):
+    lbl = tk.Label(parent, text=text, bg=parent["bg"], fg=COLORS["text_dim"],
+                   font=("Segoe UI", 9, "underline"), cursor="hand2")
+    lbl.bind("<Button-1>", lambda _e: command())
+    lbl.bind("<Enter>", lambda _e: lbl.config(fg=COLORS["accent"]))
+    lbl.bind("<Leave>", lambda _e: lbl.config(fg=COLORS["text_dim"]))
+    return lbl
+
+
+def configurar_ventana(win, ancho, alto, ancho_min=None, alto_min=None,
+                       redimensionable=True, centrar_en=None):
+    win.resizable(redimensionable, redimensionable)
+    win.minsize(ancho_min or int(ancho * 0.8), alto_min or int(alto * 0.8))
+    win.update_idletasks()
+    if centrar_en is not None:
+        try:
+            ref_x = centrar_en.winfo_rootx()
+            ref_y = centrar_en.winfo_rooty()
+            ref_w = centrar_en.winfo_width()
+            ref_h = centrar_en.winfo_height()
+            pos_x = ref_x + (ref_w - ancho) // 2
+            pos_y = ref_y + (ref_h - alto) // 2
+        except Exception:
+            centrar_en = None
+    if centrar_en is None:
+        pantalla_w = win.winfo_screenwidth()
+        pantalla_h = win.winfo_screenheight()
+        pos_x = (pantalla_w - ancho) // 2
+        pos_y = (pantalla_h - alto) // 2
+    pos_x = max(pos_x, 0)
+    pos_y = max(pos_y, 0)
+    win.geometry(f"{ancho}x{alto}+{pos_x}+{pos_y}")
+
+
+def encabezado_ventana(parent, icono, titulo, subtitulo=None, bg=None):
+    """Encabezado estandar para ventanas secundarias: insignia con icono vectorial,
+    titulo centrado y subtitulo centrado (opcional). Unifica el estilo de todas
+    las pantallas (supervisor, admin, agenda, etc.) en un solo punto."""
+    bg = bg or COLORS["bg"]
+    cont = tk.Frame(parent, bg=bg)
+    cont.pack(fill="x", pady=(16, 4 if subtitulo else 10))
+    insignia_icono(cont, icono, tam_caja=40, tam_icono=19, bg_caja=COLORS["card"],
+                  color_icono=COLORS["accent"], bg_exterior=bg).pack()
+    tk.Label(cont, text=titulo, bg=bg, fg=COLORS["text"], font=FONT_TITLE,
+             justify="center").pack(fill="x", padx=18, pady=(6, 0))
+    if subtitulo:
+        tk.Label(cont, text=subtitulo, bg=bg, fg=COLORS["text_dim"], font=FONT_LABEL,
+                 justify="center").pack(fill="x", padx=18, pady=(2, 0))
+    return cont
+
+
+def campo_entry_moderno(parent, ancho=36):
+    ancho_px = max(80, int(ancho) * 7)
+    e = ctk.CTkEntry(parent, width=ancho_px, height=32, corner_radius=10,
+                     fg_color=COLORS["bg_alt"], text_color=COLORS["text"],
+                     border_width=1, border_color=COLORS["border"],
+                     font=FONT_SUBTITLE, bg_color="transparent")
+    return e
+
+
+def campo_entry_transparente(parent, fondo_hex, ancho=30):
+    ancho_px = max(80, int(ancho) * 7)
+    e = ctk.CTkEntry(parent, width=ancho_px, height=32, corner_radius=10,
+                     fg_color=fondo_hex, text_color=COLORS["accent"],
+                     border_width=1, border_color=fondo_hex,
+                     font=FONT_SUBTITLE, bg_color="transparent")
+    return e
+
+
+def campo_texto_transparente(parent, fondo_hex, alto=3, ancho=24):
+    """Caja de texto multilinea con esquinas redondeadas: el tk.Text vive dentro
+    de un CTkFrame redondeado del mismo color, asi que sus bordes rectos quedan
+    ocultos bajo el radio del contenedor. Se sobreescriben grid/pack en la
+    instancia para que sigan posicionando el contenedor (no el Text suelto),
+    manteniendo intacta la firma/uso existente (.bind, .get, .insert, etc)."""
+    try:
+        bg_padre = parent.cget("bg")
+    except Exception:
+        bg_padre = fondo_hex
+    contenedor = ctk.CTkFrame(parent, corner_radius=10, fg_color=fondo_hex,
+                              bg_color=bg_padre, border_width=0)
+    t = tk.Text(contenedor, height=alto, width=ancho, bg=fondo_hex, fg=COLORS["accent"],
+                insertbackground=COLORS["accent"], relief="flat",
+                font=FONT_LABEL, wrap="word", bd=0, highlightthickness=0,
+                padx=6, pady=6)
+    t.pack(fill="both", expand=True, padx=3, pady=3)
+    t.grid = contenedor.grid
+    t.pack = contenedor.pack
+    t.grid_forget = contenedor.grid_forget
+    t.pack_forget = contenedor.pack_forget
+    return t
+
+
+
+# =====================================================
+# MONITOR DE MICROFONO / DETECCION DE SILENCIO
+# =====================================================
+class MonitorAudio:
+    def __init__(self, cfg, on_estado_cambiado, on_tick_silencio,
+                on_mute_cambiado=None, on_mute_tick=None,
+                on_nivel_agente=None, on_nivel_cliente=None):
+        self.cfg = cfg
+        self.on_estado_cambiado = on_estado_cambiado
+        self.on_tick_silencio = on_tick_silencio
+        self.on_mute_cambiado = on_mute_cambiado
+        self.on_mute_tick = on_mute_tick
+        self.on_nivel_agente = on_nivel_agente
+        self.on_nivel_cliente = on_nivel_cliente
+        self._stop = threading.Event()
+        self._pausado = threading.Event()
+        self.segundos_silencio_bruto = 0.0
+        self.en_silencio = False
+        self.contando_activo = False
+        self.en_mute = False
+        self.segundos_mute = 0.0
+        self.thread = None
+        self.thread_audifono = None
+        self._stop_audifono = threading.Event()
+        # Nivel de salida (audifono/cliente) mas reciente, actualizado desde
+        # su propio hilo (ver _loop_audifono) y leido sin bloqueo por _loop.
+        self._ultimo_nivel_cliente = 0.0
+        self._lock_nivel_cliente = threading.Lock()
+        # Cache de interfaces COM del microfono para el chequeo de mute, de
+        # uso EXCLUSIVO del hilo de _loop (los objetos COM no se comparten
+        # entre hilos) - ver microfono_esta_muteado().
+        self._cache_endpoints_mute = {}
+
+    def iniciar(self):
+        self._stop.clear()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+        self._stop_audifono.clear()
+        self.thread_audifono = threading.Thread(target=self._loop_audifono, daemon=True)
+        self.thread_audifono.start()
+
+    def detener(self):
+        self._stop.set()
+        self._stop_audifono.set()
+
+    def pausar(self, valor: bool):
+        if valor:
+            self._pausado.set()
+        else:
+            self._pausado.clear()
+
+    def _nivel_cliente_actual(self):
+        with self._lock_nivel_cliente:
+            return self._ultimo_nivel_cliente
+
+    def _abrir_stream_audifono(self, bloque_seg):
+        """Intenta abrir captura en loopback del dispositivo de salida por
+        defecto (lo que se oye por el audifono), para detectar si el cliente
+        esta hablando y asi evitar alertas de silencio innecesarias. sounddevice
+        no soporta loopback WASAPI, por eso se usa PyAudioWPatch (fork de
+        PyAudio hecho para esto) solo para este stream puntual - el resto del
+        monitor sigue usando sounddevice normalmente. Devuelve None si no se
+        puede (no es un problema - la deteccion de silencio sigue funcionando
+        igual, solo sin esta mejora anti-falsos-positivos)."""
+        if not (self.cfg.get("usar_deteccion_audifono", True) and PYAUDIO_WPATCH_AVAILABLE):
+            return None
+        try:
+            pa = _pyaudio_wpatch.PyAudio()
+            wasapi_info = pa.get_host_api_info_by_type(_pyaudio_wpatch.paWASAPI)
+            salida = pa.get_device_info_by_index(wasapi_info["defaultOutputDevice"])
+            if not salida.get("isLoopbackDevice", False):
+                for loopback in pa.get_loopback_device_info_generator():
+                    if salida["name"] in loopback["name"]:
+                        salida = loopback
+                        break
+                else:
+                    pa.terminate()
+                    return None
+            samplerate = int(salida["defaultSampleRate"] or 48000)
+            blocksize = int(samplerate * bloque_seg)
+            stream = pa.open(format=_pyaudio_wpatch.paInt16, channels=salida["maxInputChannels"],
+                             rate=samplerate, frames_per_buffer=blocksize,
+                             input=True, input_device_index=salida["index"])
+            return (pa, stream, blocksize)
+        except Exception:
+            return None
+
+    def _loop_audifono(self):
+        """Hilo dedicado y totalmente independiente del hilo principal
+        (_loop) para leer el audio de salida (lo que escucha el cliente por
+        el audifono). La primera lectura de un stream de loopback WASAPI
+        puede bloquearse hasta varios segundos (o mas) si el dispositivo de
+        salida esta inactivo (nada sonando en ese instante) - si esa lectura
+        compartiera el hilo del microfono, cualquier bloqueo ahi congelaria
+        TAMBIEN la deteccion de silencio/mute y la onda de voz del agente.
+        Por eso corre aparte y solo publica el ultimo nivel leido via
+        _nivel_cliente_actual(), sin que el hilo principal espere por el."""
+        bloque_seg = 0.1
+        stream_audifono = self._abrir_stream_audifono(bloque_seg)
+        if stream_audifono is None:
+            return
+        _pa_out, stream_out, blocksize_out = stream_audifono
+        try:
+            while not self._stop_audifono.is_set():
+                if self._pausado.is_set():
+                    time.sleep(0.3)
+                    continue
+                try:
+                    data_out = stream_out.read(blocksize_out, exception_on_overflow=False)
+                    muestras_out = np.frombuffer(data_out, dtype=np.int16).astype(np.float32) / 32768.0
+                    nivel_salida = float(np.max(np.abs(muestras_out))) if muestras_out.size else 0.0
+                except Exception:
+                    nivel_salida = 0.0
+                    time.sleep(0.2)
+                with self._lock_nivel_cliente:
+                    self._ultimo_nivel_cliente = nivel_salida
+                if self.on_nivel_cliente:
+                    self.on_nivel_cliente(nivel_salida)
+        finally:
+            try:
+                stream_out.stop_stream()
+                stream_out.close()
+                _pa_out.terminate()
+            except Exception:
+                pass
+
+    def _loop(self):
+        # Bloque chico (0.1s = 10 lecturas/seg) para que el visualizador de
+        # onda del agente se sienta en tiempo real; el chequeo de mute se
+        # sigue limitando a ~1 vez por segundo via pasos_para_chequeo_mute
+        # (no hace falta consultarlo mas seguido, y son llamadas COM mas
+        # pesadas). El nivel de salida (cliente/audifono) NO se lee aqui -
+        # lo publica _loop_audifono en su propio hilo (ver ese metodo) para
+        # que un bloqueo ahi nunca congele este hilo.
+        bloque_seg = 0.1
+        pasos_para_chequeo_mute = 10  # ~1 vez por segundo (bloque_seg * 10)
+        contador_bloques = 0
+        _asegurar_com_inicializado()
+        try:
+            with sd.InputStream(channels=1, samplerate=16000,
+                                blocksize=int(16000 * bloque_seg), callback=None) as stream:
+                while not self._stop.is_set():
+                    if self._pausado.is_set():
+                        time.sleep(0.3)
+                        continue
+                    data, _ = stream.read(int(16000 * bloque_seg))
+                    muestras = data.astype(np.float32)
+                    nivel = float(np.max(np.abs(muestras))) if muestras.size else 0.0
+                    umbral = self.cfg.get("umbral_silencio", 0.012)
+                    gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
+                    if self.on_nivel_agente:
+                        self.on_nivel_agente(nivel)
+
+                    nivel_salida = self._nivel_cliente_actual()
+                    cliente_hablando = nivel_salida >= umbral
+
+                    # Mute y silencio son dos estados excluyentes: un mic
+                    # muteado siempre mide nivel ~0 (silencio de hardware), asi
+                    # que sin este "not self.en_mute" se contarian/alertarian
+                    # ambos a la vez. Mientras dure el mute, el bloque 'else'
+                    # de abajo cierra cualquier conteo de silencio en curso
+                    # (misma ruta que cuando se retoma el habla) y solo corre
+                    # el conteo de mute (mas abajo, independiente).
+                    if not self.en_mute and nivel < umbral and not cliente_hablando:
+                        if not self.en_silencio:
+                            self.en_silencio = True
+                            self.segundos_silencio_bruto = 0.0
+                            self.contando_activo = False
+                        self.segundos_silencio_bruto += bloque_seg
+                        if not self.contando_activo and self.segundos_silencio_bruto >= gracia:
+                            self.contando_activo = True
+                        if self.contando_activo:
+                            tiempo_contado = self.segundos_silencio_bruto - gracia
+                            self.on_tick_silencio(tiempo_contado)
+                    else:
+                        if self.en_silencio:
+                            self.en_silencio = False
+                            tiempo_contado_final = (
+                                max(0.0, self.segundos_silencio_bruto - gracia)
+                                if self.contando_activo else 0.0
+                            )
+                            self.on_estado_cambiado(False, tiempo_contado_final)
+                        self.segundos_silencio_bruto = 0.0
+                        self.contando_activo = False
+
+                    contador_bloques += 1
+                    if contador_bloques % pasos_para_chequeo_mute == 0:
+                        muteado = microfono_esta_muteado(cache_endpoints=self._cache_endpoints_mute)
+                        if muteado is True:
+                            if not self.en_mute:
+                                self.en_mute = True
+                                self.segundos_mute = 0.0
+                                if self.on_mute_cambiado:
+                                    self.on_mute_cambiado(True, 0.0)
+                            self.segundos_mute += bloque_seg * pasos_para_chequeo_mute
+                            if self.on_mute_tick:
+                                self.on_mute_tick(self.segundos_mute)
+                        elif muteado is False and self.en_mute:
+                            self.en_mute = False
+                            if self.on_mute_cambiado:
+                                self.on_mute_cambiado(False, self.segundos_mute)
+                            self.segundos_mute = 0.0
+        except Exception as e:
+            print("Error en monitor de audio:", e)
+        finally:
+            self._cache_endpoints_mute.clear()
+            if PYCAW_AVAILABLE:
+                tid = threading.get_ident()
+                if tid in _HILOS_COM_INICIALIZADOS:
+                    try:
+                        _comtypes.CoUninitialize()
+                    except Exception:
+                        pass
+                    _HILOS_COM_INICIALIZADOS.discard(tid)
+
+# =====================================================
+# AGENDA: CONEXION Y CRUD
+# =====================================================
+AGENDA_HEADERS = [
+    "Usuario", "Nombre del agente", "Tipo de seguimiento",
+    "Fecha y hora del evento", "Notas del evento",
+    "Anticipacion (minutos)", "Fecha de creacion", "Notificado",
+    "Status", "Enlace evidencia", "Titulo",
+    "Customer ID", "Contacto", "Asunto", "Nro de SOT", "Motivo", "Detalle",
+    "Prioridad", "Asignado por",
+]
+
+
+def _col_agenda(worksheet, nombre_columna):
+    """Devuelve el numero de columna real de 'nombre_columna' segun el
+    encabezado real de la hoja (no por posicion fija en AGENDA_HEADERS). Si no
+    existe, la crea al final del encabezado. Esto es necesario porque
+    conectar_hoja_agenda solo agrega columnas nuevas al final sin reordenar
+    las existentes, asi que su posicion real puede no coincidir con
+    AGENDA_HEADERS.index(...)."""
+    try:
+        primera = [c.strip() for c in worksheet.row_values(1)]
+    except Exception:
+        return None
+    if nombre_columna in primera:
+        return primera.index(nombre_columna) + 1
+    try:
+        worksheet.update_cell(1, len(primera) + 1, nombre_columna)
+        return len(primera) + 1
+    except Exception as e:
+        log_evento(f"AGENDA: no se pudo crear la columna '{nombre_columna}': {e}")
+        return None
+
+
+def titulo_evento(r):
+    """Texto para identificar un recordatorio: titulo (si existe) + tipo."""
+    t = str(r.get("Titulo", "") or "").strip()
+    tipo = str(r.get("Tipo de seguimiento", "") or "").strip()
+    return f"{t} ({tipo})" if t else tipo
+
+
+def es_prioritario(r):
+    """True si el pendiente fue agendado por un supervisor como exclusivo
+    para el agente (columna 'Prioridad'), se muestra como 'Priorizado'."""
+    return str(r.get("Prioridad", "")).strip().lower() in ("si", "sí", "yes", "true")
+
+
+def _formatear_detalle_recordatorio(r):
+    """Arma el bloque de detalle de un recordatorio a partir de los campos
+    estructurados por escenario (Customer ID/Contacto/Asunto/Nro de SOT/
+    Motivo/Detalle). Si es una fila historica sin esos campos, cae de vuelta
+    a 'Notas del evento' para no perder informacion ya guardada."""
+    etiquetas = [
+        ("Customer ID", "Customer ID"), ("Contacto", "Contacto"),
+        ("Asunto", "Asunto"), ("Nro de SOT", "Nro de SOT"),
+        ("Motivo", "Motivo"), ("Detalle", "Detalle"),
+    ]
+    lineas = []
+    for clave, etiqueta in etiquetas:
+        valor = str(r.get(clave, "") or "").strip()
+        if not valor:
+            continue
+        if clave == "Contacto":
+            valor = descifrar_texto(valor)  # el numero de telefono se guarda cifrado, ver cifrar_texto()
+        lineas.append(f"{etiqueta}: {valor}")
+    if es_prioritario(r):
+        asignado_por = str(r.get("Asignado por", "") or "").strip()
+        lineas.insert(0, f"★ Priorizado (asignado por {asignado_por})" if asignado_por else "★ Priorizado")
+    if lineas:
+        return "\n".join(lineas)
+    notas = str(r.get("Notas del evento", "") or "").strip()
+    return notas or "(sin datos)"
+
+
+def conectar_hoja_agenda():
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+    except Exception as e:
+        log_evento(f"AGENDA: error al conectar: {e}")
+        return None
+    try:
+        worksheet = libro.worksheet("AGENDA")
+    except gspread.exceptions.WorksheetNotFound:
+        try:
+            worksheet = libro.add_worksheet(title="AGENDA", rows=500, cols=len(AGENDA_HEADERS) + 2)
+        except Exception as e:
+            log_evento(f"AGENDA: no se pudo crear la pestana: {e}")
+            return None
+    except Exception as e:
+        log_evento(f"AGENDA: error al abrir la pestana: {e}")
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+        if not primera_fila:
+            worksheet.update("A1", [AGENDA_HEADERS])
+        elif primera_fila[0].lower() != "usuario":
+            worksheet.insert_row(AGENDA_HEADERS, 1)
+        else:
+            encabezado_act = list(primera_fila)
+            for col_nombre in AGENDA_HEADERS:
+                if col_nombre not in encabezado_act:
+                    encabezado_act.append(col_nombre)
+            if encabezado_act != primera_fila:
+                worksheet.update("A1", [encabezado_act])
+    except Exception as e:
+        log_evento(f"AGENDA: no se pudo preparar el encabezado: {e}")
+    return worksheet
+
+
+def crear_recordatorio(worksheet, usuario, nombre_agente, tipo_seguimiento,
+                       fecha_hora_evento, anticipacion_min, titulo="",
+                       customer_id="", contacto="", asunto="", sot="", motivo="", detalle="",
+                       prioridad="", asignado_por=""):
+    """Crea un recordatorio. Los campos por escenario (customer_id, contacto,
+    asunto, sot, motivo, detalle) se escriben solo si vienen con valor, en la
+    columna real que les corresponda (via _col_agenda); "Notas del evento" ya
+    no se usa para recordatorios nuevos, se reemplazo por estos campos
+    estructurados para no volver a pedir/guardar datos de contacto del
+    cliente sin control. prioridad="Si" y asignado_por=<usuario supervisor>
+    quedan cuando un supervisor agenda un pendiente exclusivo para un agente
+    (se muestra como "Priorizado" en la vista del agente)."""
+    if worksheet is None:
+        return False
+    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        res = worksheet.append_row([
+            usuario.strip(), nombre_agente.strip(), tipo_seguimiento.strip(),
+            fecha_hora_evento.strftime("%Y-%m-%d %H:%M:%S"), "",
+            str(int(anticipacion_min)), ahora, "No", "Pendiente", "",
+        ])
+        rango = (res or {}).get("updates", {}).get("updatedRange", "")
+        num_fila = int("".join(ch for ch in rango.split("!")[-1].split(":")[0] if ch.isdigit()) or 0) or None
+        if num_fila:
+            campos = {
+                "Titulo": titulo, "Customer ID": customer_id,
+                "Contacto": cifrar_texto(contacto),  # numero de telefono: nunca en claro en la hoja
+                "Asunto": asunto, "Nro de SOT": sot, "Motivo": motivo, "Detalle": detalle,
+                "Prioridad": prioridad, "Asignado por": asignado_por,
+            }
+            for nombre_col, valor in campos.items():
+                if (valor or "").strip():
+                    try:
+                        col = _col_agenda(worksheet, nombre_col)
+                        if col:
+                            worksheet.update_cell(num_fila, col, valor.strip())
+                    except Exception as e:
+                        log_evento(f"AGENDA: no se pudo escribir '{nombre_col}' del recordatorio: {e}")
+        return True
+    except Exception as e:
+        log_evento(f"AGENDA: error al crear recordatorio: {e}")
+        return False
+
+
+def listar_recordatorios_usuario(worksheet, usuario):
+    if worksheet is None:
+        return []
+    try:
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"AGENDA: error al listar recordatorios: {e}")
+        return []
+    usuario_norm = usuario.strip().lower()
+    resultado = []
+    for i, r in enumerate(registros):
+        if str(r.get("Usuario", "")).strip().lower() != usuario_norm:
+            continue
+        r["_fila"] = i + 2
+        try:
+            r["_fecha_dt"] = datetime.strptime(
+                str(r.get("Fecha y hora del evento", "")).strip()[:19], "%Y-%m-%d %H:%M:%S"
+            )
+        except Exception:
+            r["_fecha_dt"] = None
+        resultado.append(r)
+    resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max)
+    return resultado
+
+
+def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
+    """Lista recordatorios de TODOS los agentes (para supervisor).
+    usuarios_permitidos: si se pasa (set/lista de nombres de usuario), solo se
+    devuelven recordatorios de esos usuarios - la agenda no tiene columna
+    propia de campana, asi que se filtra por pertenencia de usuario (ver
+    listar_agentes(..., campana=...) para obtener ese conjunto)."""
+    if worksheet is None:
+        return []
+    try:
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"AGENDA: error al listar todos los recordatorios: {e}")
+        return []
+    usuario_norm = (usuario or "").strip().lower()
+    status_norm = (status or "").strip().lower()
+    permitidos_norm = ({u.strip().lower() for u in usuarios_permitidos} if usuarios_permitidos is not None else None)
+    resultado = []
+    for i, r in enumerate(registros):
+        if usuario_norm and str(r.get("Usuario", "")).strip().lower() != usuario_norm:
+            continue
+        if permitidos_norm is not None and str(r.get("Usuario", "")).strip().lower() not in permitidos_norm:
+            continue
+        if status_norm and str(r.get("Status", "")).strip().lower() != status_norm:
+            continue
+        if fecha is not None:
+            try:
+                fdt = datetime.strptime(
+                    str(r.get("Fecha y hora del evento", "")).strip()[:19], "%Y-%m-%d %H:%M:%S"
+                ).date()
+                if fdt != fecha:
+                    continue
+            except Exception:
+                pass
+        r["_fila"] = i + 2
+        try:
+            r["_fecha_dt"] = datetime.strptime(
+                str(r.get("Fecha y hora del evento", "")).strip()[:19], "%Y-%m-%d %H:%M:%S"
+            )
+        except Exception:
+            r["_fecha_dt"] = None
+        resultado.append(r)
+    resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max)
+    return resultado
+
+
+def reasignar_recordatorio(worksheet, fila, nuevo_usuario, nuevo_nombre_agente):
+    """Reasigna un recordatorio a otro agente (supervisor)."""
+    if worksheet is None or fila is None:
+        return False
+    try:
+        worksheet.update_cell(fila, AGENDA_HEADERS.index("Usuario") + 1, nuevo_usuario.strip())
+        worksheet.update_cell(fila, AGENDA_HEADERS.index("Nombre del agente") + 1, nuevo_nombre_agente.strip())
+        worksheet.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "No")
+        worksheet.update_cell(fila, AGENDA_HEADERS.index("Status") + 1, "Pendiente")
+        return True
+    except Exception as e:
+        log_evento(f"AGENDA: error al reasignar: {e}")
+        return False
+
+
+def marcar_recordatorio_notificado(worksheet, fila):
+    if worksheet is None or fila is None:
+        return False
+    try:
+        worksheet.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "Si")
+        return True
+    except Exception as e:
+        log_evento(f"AGENDA: error al marcar notificado: {e}")
+        return False
+
+
+def actualizar_status_agenda(worksheet, fila, status, enlace_evidencia=None):
+    if worksheet is None or fila is None:
+        return False
+    try:
+        col_status = AGENDA_HEADERS.index("Status") + 1
+        worksheet.update_cell(fila, col_status, status)
+        if enlace_evidencia is not None:
+            col_enlace = AGENDA_HEADERS.index("Enlace evidencia") + 1
+            worksheet.update_cell(fila, col_enlace, enlace_evidencia)
+        return True
+    except Exception as e:
+        log_evento(f"AGENDA: error al actualizar status: {e}")
+        return False
+
+
+# =====================================================
+# SEGUIMIENTO DE AGENDA (append-only, no modifica el recordatorio original)
+# =====================================================
+SEGUIMIENTO_HEADERS = ["Fila agenda", "Usuario", "Nombre del agente", "Fecha y hora", "Comentario"]
+
+
+def conectar_hoja_seguimiento():
+    """Pestana 'AGENDA_SEGUIMIENTO' en el mismo libro que AGENDA. Un recordatorio
+    ya guardado no se edita ni se borra; en su lugar se agregan filas de
+    seguimiento (comentarios de avance) que referencian su numero de fila."""
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+    except Exception as e:
+        log_evento(f"SEGUIMIENTO: error al conectar: {e}")
+        return None
+    try:
+        worksheet = libro.worksheet("AGENDA_SEGUIMIENTO")
+    except gspread.exceptions.WorksheetNotFound:
+        try:
+            worksheet = libro.add_worksheet(title="AGENDA_SEGUIMIENTO", rows=1000,
+                                            cols=len(SEGUIMIENTO_HEADERS) + 2)
+        except Exception as e:
+            log_evento(f"SEGUIMIENTO: no se pudo crear la pestana: {e}")
+            return None
+    except Exception as e:
+        log_evento(f"SEGUIMIENTO: error al abrir la pestana: {e}")
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+        if [c for c in primera_fila] != SEGUIMIENTO_HEADERS:
+            worksheet.update("A1", [SEGUIMIENTO_HEADERS])
+    except Exception as e:
+        log_evento(f"SEGUIMIENTO: no se pudo preparar el encabezado: {e}")
+    return worksheet
+
+
+def agregar_seguimiento(worksheet, fila_agenda, usuario, nombre_agente, comentario):
+    if worksheet is None or not (comentario or "").strip():
+        return False
+    try:
+        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        worksheet.append_row([str(fila_agenda), usuario or "", nombre_agente or "", ahora, comentario.strip()])
+        return True
+    except Exception as e:
+        log_evento(f"SEGUIMIENTO: error al agregar: {e}")
+        return False
+
+
+def listar_seguimientos(worksheet, fila_agenda):
+    if worksheet is None:
+        return []
+    try:
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"SEGUIMIENTO: error al listar: {e}")
+        return []
+    fila_norm = str(fila_agenda)
+    resultado = [r for r in registros if str(r.get("Fila agenda", "")).strip() == fila_norm]
+    resultado.sort(key=lambda r: str(r.get("Fecha y hora", "")))
+    return resultado
+
+
+# =====================================================
+# ESTADO EN VIVO (mute en tiempo casi-real, para avisar al supervisor)
+# =====================================================
+ESTADO_EN_VIVO_HEADERS = ["Usuario", "Nombre del agente", "Campana", "En mute",
+                          "Ultima actualizacion", "Ultimo latido"]
+# Umbral de "conectado ahora": si el ultimo latido de un agente es mas viejo
+# que esto, se asume que cerro la app (o crasheo) y se ignora su fila de
+# ESTADO_EN_VIVO aunque diga "En mute=Si" - evita agentes fantasma muteados
+# para siempre por una fila que quedo sin actualizar. 3x el intervalo de
+# latido (ver _latido_estado_en_vivo) para tolerar jitter normal.
+UMBRAL_LATIDO_SEG = 60
+
+
+def conectar_hoja_estado_en_vivo():
+    """Pestana 'ESTADO_EN_VIVO' en el mismo libro que AGENDA. Una fila por
+    agente (upsert por Usuario, no append-only como agenda/seguimiento, ya
+    que es estado efimero que se sobrescribe)."""
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+    except Exception as e:
+        log_evento(f"ESTADO_EN_VIVO: error al conectar: {e}")
+        return None
+    try:
+        worksheet = libro.worksheet("ESTADO_EN_VIVO")
+    except gspread.exceptions.WorksheetNotFound:
+        try:
+            worksheet = libro.add_worksheet(title="ESTADO_EN_VIVO", rows=500,
+                                            cols=len(ESTADO_EN_VIVO_HEADERS) + 2)
+        except Exception as e:
+            log_evento(f"ESTADO_EN_VIVO: no se pudo crear la pestana: {e}")
+            return None
+    except Exception as e:
+        log_evento(f"ESTADO_EN_VIVO: error al abrir la pestana: {e}")
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+        if primera_fila != ESTADO_EN_VIVO_HEADERS:
+            worksheet.update("A1", [ESTADO_EN_VIVO_HEADERS])
+    except Exception as e:
+        log_evento(f"ESTADO_EN_VIVO: no se pudo preparar el encabezado: {e}")
+    return worksheet
+
+
+def actualizar_estado_en_vivo(worksheet, usuario, nombre_agente, campana, en_mute, solo_latido=False):
+    """Upsert por Usuario: si ya existe una fila para ese usuario la
+    actualiza, si no la crea. 'Ultima actualizacion' solo se toca cuando el
+    estado de mute realmente cambia (marca el INICIO del mute actual, se usa
+    para calcular cuanto lleva muteado en el panel del supervisor). Cuando
+    solo_latido=True (llamado periodicamente por _latido_estado_en_vivo
+    mientras el agente sigue conectado, sin que haya cambiado el mute) unicamente
+    se refresca 'Ultimo latido', que es lo que le permite al supervisor
+    distinguir un agente realmente muteado ahora de una fila fantasma que
+    quedo asi porque el agente cerro la app sin volver a des-mutearse."""
+    if worksheet is None:
+        return False
+    try:
+        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        celdas_usuario = worksheet.col_values(1)
+        usuario_norm = (usuario or "").strip().lower()
+        fila_existente = None
+        for i, valor in enumerate(celdas_usuario):
+            if i == 0:
+                continue
+            if str(valor).strip().lower() == usuario_norm:
+                fila_existente = i + 1
+                break
+        if solo_latido and fila_existente:
+            worksheet.update_cell(fila_existente, 6, ahora)
+            return True
+        valores = [usuario or "", nombre_agente or "", campana or "",
+                  "Si" if en_mute else "No", ahora, ahora]
+        if fila_existente:
+            worksheet.update(f"A{fila_existente}:F{fila_existente}", [valores])
+        else:
+            worksheet.append_row(valores)
+        return True
+    except Exception as e:
+        log_evento(f"ESTADO_EN_VIVO: error al actualizar: {e}")
+        return False
+
+
+def listar_estado_en_vivo(worksheet, campana=None):
+    if worksheet is None:
+        return []
+    try:
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"ESTADO_EN_VIVO: error al listar: {e}")
+        return []
+    if not campana:
+        return registros
+    campana_norm = campana.strip().lower()
+    return [r for r in registros if str(r.get("Campana", "")).strip().lower() == campana_norm]
+
+
+# =====================================================
+# GRAFICOS DONUT (Canvas puro, sin dependencias)
+# =====================================================
+def dibujar_donut(canvas, datos, centro_x, centro_y, radio_ext, radio_int,
+                  color_fondo, color_agujero, texto_central="", color_texto="#FFFFFF"):
+    """
+    Dibuja un grafico tipo donut en un Canvas de tkinter.
+    datos = [(valor, color, etiqueta), ...]
+    """
+    canvas.delete("donut")
+    total = sum(v for v, _, _ in datos)
+    canvas.create_oval(
+        centro_x - radio_ext, centro_y - radio_ext,
+        centro_x + radio_ext, centro_y + radio_ext,
+        fill=color_fondo, outline="", tags="donut"
+    )
+    if total == 0:
+        canvas.create_oval(
+            centro_x - radio_int, centro_y - radio_int,
+            centro_x + radio_int, centro_y + radio_int,
+            fill=color_agujero, outline="", tags="donut"
+        )
+        if texto_central:
+            canvas.create_text(centro_x, centro_y, text=texto_central,
+                               fill=color_texto, font=("Segoe UI", 10, "bold"), tags="donut")
+        return
+    angulo_inicio = 90
+    for valor, color, _ in datos:
+        if valor <= 0:
+            continue
+        angulo_extent = (valor / total) * 360
+        if angulo_extent >= 359.99:
+            canvas.create_oval(
+                centro_x - radio_ext, centro_y - radio_ext,
+                centro_x + radio_ext, centro_y + radio_ext,
+                fill=color, outline="", tags="donut"
+            )
+        else:
+            canvas.create_arc(
+                centro_x - radio_ext, centro_y - radio_ext,
+                centro_x + radio_ext, centro_y + radio_ext,
+                start=angulo_inicio, extent=angulo_extent,
+                fill=color, outline="", style="pieslice", tags="donut"
+            )
+        angulo_inicio += angulo_extent
+    canvas.create_oval(
+        centro_x - radio_int, centro_y - radio_int,
+        centro_x + radio_int, centro_y + radio_int,
+        fill=color_agujero, outline="", tags="donut"
+    )
+    if texto_central:
+        canvas.create_text(centro_x, centro_y - 6, text=texto_central,
+                           fill=color_texto, font=("Segoe UI", 11, "bold"), tags="donut")
+
+
+def crear_widget_donut(parent, titulo, ancho=260, alto=220):
+    """Crea un contenedor con titulo + canvas donut + leyenda."""
+    cont = tk.Frame(parent, bg=COLORS["card_dark"])
+    tk.Label(cont, text=titulo, bg=COLORS["card_dark"], fg=COLORS["text_muted"],
+             font=FONT_BADGE).pack(anchor="w", padx=8, pady=(6, 2))
+    canvas = tk.Canvas(cont, width=ancho, height=alto,
+                       bg=COLORS["card_dark"], highlightthickness=0, bd=0)
+    canvas.pack()
+    leyenda = tk.Frame(cont, bg=COLORS["card_dark"])
+    leyenda.pack(fill="x", padx=8, pady=(0, 6))
+
+    def actualizar(datos, texto_central=""):
+        """datos = [(valor, color, etiqueta), ...]"""
+        w = canvas.winfo_width() or ancho
+        h = canvas.winfo_height() or alto
+        cx, cy = w // 2, h // 2
+        radio_ext = min(w, h) // 2 - 4
+        radio_int = int(radio_ext * 0.58)
+        dibujar_donut(canvas, datos, cx, cy, radio_ext, radio_int,
+                      COLORS["card_dark"], COLORS["card_dark"],
+                      texto_central, COLORS["text"])
+        for w_child in leyenda.winfo_children():
+            w_child.destroy()
+        total = sum(v for v, _, _ in datos) or 1
+        for valor, color, etiqueta in datos:
+            fila = tk.Frame(leyenda, bg=COLORS["card_dark"])
+            fila.pack(fill="x", pady=1)
+            marcador = tk.Frame(fila, bg=color, width=8, height=8)
+            marcador.pack(side="left", pady=2)
+            marcador.pack_propagate(False)
+            tk.Label(fila, text=f" {etiqueta}", bg=COLORS["card_dark"],
+                     fg=COLORS["text_dim"], font=FONT_SMALL).pack(side="left")
+            pct = (valor / total) * 100 if total else 0
+            tk.Label(fila, text=f"{int(valor)} ({pct:.0f}%)",
+                     bg=COLORS["card_dark"], fg=COLORS["text"],
+                     font=("Segoe UI", 8, "bold")).pack(side="right")
+
+    return cont, canvas, leyenda, actualizar
+
+
+def clasificar_semaforo(fecha_evento_dt, status, cfg):
+    """Devuelve (color_hex, etiqueta) segun el semaforo de pendientes."""
+    if status and str(status).strip().lower().startswith("atenci"):
+        return COLORS["semaforo_gris"], "Atendido"
+    if fecha_evento_dt is None:
+        return COLORS["semaforo_amarillo"], "Sin fecha"
+    ahora = datetime.now()
+    diff_min = (fecha_evento_dt - ahora).total_seconds() / 60.0
+    verde_min = cfg.get("semaforo_verde_min", 30)
+    amarillo_min = cfg.get("semaforo_amarillo_min", 0)
+    if diff_min > verde_min:
+        return COLORS["semaforo_verde"], f"Faltan {int(diff_min)} min"
+    elif diff_min > amarillo_min:
+        return COLORS["semaforo_amarillo"], f"Faltan {int(diff_min)} min"
+    else:
+        return COLORS["semaforo_rojo"], f"Vencido {-int(diff_min)} min"
+
+
+# =====================================================
+# APLICACION PRINCIPAL
+# =====================================================
+class MDYCallReminderApp:
+    def __init__(self):
+        self.cfg = cargar_config()
+        self.worksheet = None
+        self.worksheet_agentes = None
+        self.worksheet_bitacora = None
+        self.worksheet_agenda = None
+        self.worksheet_seguimiento = None
+        self.worksheet_estado_en_vivo = None
+        self._cache_agenda_todos = {}  # por campana: {clave: {"datos":..., "ts":...}}
+        self._conectando_sheets = True
+        self.usuario = ""
+        self.nombre_agente = ""
+        self.campana = ""
+        self.campana_seleccionada = None
+        self._fila_agente_actual = None
+        self.rol_actual = ROL_AGENTE
+        self.popup_activo = None
+        self.alerta_primaria_disparada = False
+        self.siguiente_umbral_critico = None
+        self.root = tk.Tk()
+        self.root.title("MDY CALL REMINDER")
+        self.root.geometry("480x540")
+        self.root.resizable(False, False)
+        self.root.configure(bg=COLORS["bg"])
+        aplicar_estilo_ttk(self.root)
+        self.pantalla_completa = False
+        self.geometria_mediana = "1200x680"
+        self.root.protocol("WM_DELETE_WINDOW", self.solicitar_cierre)
+        self.monitor = None
+        self._construir_pantalla_login()
+        self._iniciar_conexion_sheets_en_segundo_plano()
+        self.tray_icon = None
+        if TRAY_AVAILABLE and IS_WINDOWS:
+            self._iniciar_bandeja()
+
+    def _iniciar_conexion_sheets_en_segundo_plano(self):
+        self._conectando_sheets = True
+        if hasattr(self, "lbl_estado_conexion") and self.lbl_estado_conexion.winfo_exists():
+            self.lbl_estado_conexion.config(text="Conectando con Google Sheets...", fg=COLORS["text_muted"])
+        if hasattr(self, "enlace_reintentar_conexion") and self.enlace_reintentar_conexion.winfo_exists():
+            self.enlace_reintentar_conexion.pack_forget()
+
+        def trabajo():
+            t0 = time.time()
+            resultados = {}
+            def conectar_y_guardar(nombre, funcion):
+                resultados[nombre] = funcion()
+            hilos = [
+                threading.Thread(target=conectar_y_guardar, args=("ws", conectar_sheets)),
+                threading.Thread(target=conectar_y_guardar, args=("ws_agentes", conectar_hoja_agentes)),
+                threading.Thread(target=conectar_y_guardar, args=("ws_bitacora", conectar_hoja_bitacora)),
+                threading.Thread(target=conectar_y_guardar, args=("ws_agenda", conectar_hoja_agenda)),
+            ]
+            for h in hilos: h.start()
+            for h in hilos: h.join()
+            ws = resultados.get("ws")
+            ws_agentes = resultados.get("ws_agentes")
+            ws_bitacora = resultados.get("ws_bitacora")
+            ws_agenda = resultados.get("ws_agenda")
+            log_evento(f"Conexion a las 4 hojas completada en {time.time() - t0:.1f}s")
+            def aplicar_resultado():
+                self.worksheet = ws
+                self.worksheet_agentes = ws_agentes
+                self.worksheet_bitacora = ws_bitacora
+                self.worksheet_agenda = ws_agenda
+                self._conectando_sheets = False
+                fallidas = []
+                if ws_agentes is None: fallidas.append("agentes")
+                if ws is None: fallidas.append("eventos")
+                if ws_bitacora is None: fallidas.append("bitacora")
+                if ws_agenda is None: fallidas.append("agenda")
+                if hasattr(self, "lbl_estado_conexion") and self.lbl_estado_conexion.winfo_exists():
+                    if fallidas:
+                        self.lbl_estado_conexion.config(
+                            text=f"Falló la conexion con: {', '.join(fallidas)}.",
+                            fg=COLORS["warning"])
+                    else:
+                        self.lbl_estado_conexion.config(text="Conectado", fg=COLORS["accent"])
+                if hasattr(self, "enlace_reintentar_conexion") and self.enlace_reintentar_conexion.winfo_exists():
+                    if fallidas:
+                        self.enlace_reintentar_conexion.pack(pady=(2, 0))
+                    else:
+                        self.enlace_reintentar_conexion.pack_forget()
+            self.root.after(0, aplicar_resultado)
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _reintentar_conexion_sheets(self):
+        self._iniciar_conexion_sheets_en_segundo_plano()
+
+    # -------------------------------------------------
+    # LOGIN
+    # -------------------------------------------------
+    def _construir_pantalla_login(self):
+        for w in self.root.winfo_children():
+            w.destroy()
+        tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
+        insignia_icono(self.root, "phone", tam_caja=56, tam_icono=26, bg_caja=COLORS["card"],
+                      color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(pady=(26, 10))
+        tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
+                 font=("Segoe UI", 24, "bold")).pack()
+        tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
+                 font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
+        tk.Label(self.root, text="Controla tus tiempos de espera en cada llamada",
+                 bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 9),
+                 justify="center").pack(pady=(0, 22))
+        card_ext, card = tarjeta_redondeada(self.root, COLORS["bg"], COLORS["card"], radio=20)
+        card_ext.pack(padx=40, fill="x")
+        card_ext.configure(height=232)
+        interior = tk.Frame(card, bg=COLORS["card"], padx=26, pady=22)
+        interior.pack(fill="both", expand=True)
+        def campo(etiqueta):
+            tk.Label(interior, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(6, 3))
+            e = campo_entry_moderno(interior, ancho=34)
+            e.pack(fill="x", ipady=6)
+            return e
+        self.entry_usuario = campo("Usuario")
+        self.entry_password = campo("Contrasena")
+        self.entry_password.configure(show="*")
+        boton_moderno(interior, "Iniciar sesion", self.iniciar_sesion, primario=True,
+                     ancho=30, icono="check").pack(pady=(18, 2), fill="x")
+        self.lbl_estado_conexion = tk.Label(
+            self.root,
+            text=("Conectando con Google Sheets..." if getattr(self, "_conectando_sheets", True) else "Conectado"),
+            bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 8)
+        )
+        self.lbl_estado_conexion.pack(pady=(10, 0))
+        self.enlace_reintentar_conexion = enlace_texto(self.root, "Reintentar conexion", self._reintentar_conexion_sheets)
+        if not getattr(self, "_conectando_sheets", True):
+            self.enlace_reintentar_conexion.pack(pady=(2, 0))
+        enlace_texto(self.root, "Acceso administrador", self.abrir_login_admin).pack(pady=18)
+
+    def iniciar_sesion(self):
+        usuario = self.entry_usuario.get().strip()
+        password = self.entry_password.get()
+        if not usuario or not password:
+            messagebox.showwarning("Validacion", "Ingrese usuario y contrasena.")
+            return
+        if getattr(self, "_conectando_sheets", False):
+            messagebox.showinfo("Un momento", "Todavia se esta estableciendo la conexion con Google Sheets.")
+            return
+        if self.worksheet_agentes is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
+            return
+        fila, registro = buscar_agente(self.worksheet_agentes, usuario)
+        if registro is None or hash_password(password) != str(registro.get("Contrasena", "")):
+            messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
+            return
+        self.usuario = registro.get("Usuario", usuario)
+        self.nombre_agente = registro.get("Nombre del Agente", "")
+        self.campana = registro.get("Campana", "")
+        self._fila_agente_actual = fila
+        self.rol_actual = rol_de_registro(registro)
+        if clave_pendiente_de_cambio(registro):
+            nueva_clave = self._solicitar_cambio_clave_obligatorio()
+            if not nueva_clave:
+                return
+            actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
+            messagebox.showinfo("Contrasena actualizada", "Tu nueva contrasena fue guardada correctamente.")
+        if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO):
+            self._construir_pantalla_supervisor()
+            return
+        self._registrar_evento("INICIO_SESION", 0)
+        self._construir_pantalla_monitoreo()
+        self._iniciar_monitoreo()
+        self._iniciar_ciclo_agenda()
+
+    def _solicitar_cambio_clave_obligatorio(self):
+        resultado = {"clave": None}
+        ventana = tk.Toplevel(self.root)
+        ventana.title("Cambio de contrasena obligatorio")
+        ventana.configure(bg=COLORS["bg"])
+        configurar_ventana(ventana, 380, 360, centrar_en=self.root)
+        ventana.grab_set()
+        ventana.transient(self.root)
+        encabezado_ventana(ventana, "lock", "Cambio de contrasena obligatorio",
+                          "Es tu primer inicio de sesion. Define una nueva contrasena\npersonal para continuar.")
+        card = tk.Frame(ventana, bg=COLORS["card"], padx=20, pady=18)
+        card.pack(fill="x", padx=24)
+        tk.Label(card, text="Nueva contrasena", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
+        e_nueva = campo_entry_moderno(card, ancho=26)
+        e_nueva.configure(show="*")
+        e_nueva.pack(fill="x", ipady=5, pady=(3, 10))
+        tk.Label(card, text="Confirmar contrasena", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
+        e_confirmar = campo_entry_moderno(card, ancho=26)
+        e_confirmar.configure(show="*")
+        e_confirmar.pack(fill="x", ipady=5, pady=(3, 4))
+        def confirmar():
+            nueva = e_nueva.get().strip()
+            confirmar_val = e_confirmar.get().strip()
+            if len(nueva) < 4:
+                messagebox.showwarning("Validacion", "La contrasena debe tener al menos 4 caracteres.", parent=ventana)
+                return
+            if nueva != confirmar_val:
+                messagebox.showwarning("Validacion", "Las contrasenas no coinciden.", parent=ventana)
+                return
+            resultado["clave"] = nueva
+            ventana.destroy()
+        def cancelar_login():
+            if messagebox.askyesno("Cancelar inicio de sesion",
+                                   "Debes cambiar tu contrasena para continuar. Cancelar?", parent=ventana):
+                resultado["clave"] = None
+                ventana.destroy()
+        boton_moderno(ventana, "GUARDAR Y CONTINUAR", confirmar, primario=True, ancho=28).pack(pady=(16, 6))
+        enlace_texto(ventana, "Cancelar inicio de sesion", cancelar_login).pack()
+        ventana.protocol("WM_DELETE_WINDOW", cancelar_login)
+        self.root.wait_window(ventana)
+        return resultado["clave"]
+
+    # -------------------------------------------------
+    # MONITOREO (dashboard principal)
+    # -------------------------------------------------
+    def _construir_pantalla_monitoreo(self):
+        try:
+            self._construir_pantalla_monitoreo_impl()
+        except Exception as e:
+            import traceback
+            tb_texto = traceback.format_exc()
+            traceback.print_exc()
+            try:
+                log_evento("ERROR pantalla monitoreo:\n" + tb_texto)
+            except Exception:
+                pass
+            for w in self.root.winfo_children():
+                w.destroy()
+            linea_origen = ""
+            for l in reversed(tb_texto.strip().splitlines()):
+                if l.strip().startswith("File") and "mdy_call_reminder" in l:
+                    linea_origen = l.strip()
+                    break
+            tk.Label(self.root, text="No se pudo construir la pantalla principal.\n\n"
+                     + type(e).__name__ + ": " + str(e)[:150] + "\n\n" + linea_origen
+                     + "\n\nRevisa mdy_sheets_log.txt para el detalle completo.",
+                     bg=COLORS["bg"], fg=COLORS["danger"], font=FONT_LABEL,
+                     justify="center", wraplength=520).pack(expand=True, pady=40, padx=20)
+            boton_moderno(self.root, "Reintentar", self._construir_pantalla_monitoreo,
+                         primario=True, ancho=18, icono="refresh").pack(pady=10)
+
+    def _construir_pantalla_monitoreo_impl(self):
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.root.geometry(self.geometria_mediana)
+        self.root.resizable(True, True)
+        self.root.minsize(1140, 660)
+
+        contenedor = tk.Frame(self.root, bg=COLORS["bg"])
+        contenedor.pack(fill="both", expand=True)
+
+        # ---------- RAIL LATERAL DE NAVEGACION ----------
+        rail = tk.Frame(contenedor, bg=COLORS["jade_dark"], width=60)
+        rail.pack(side="left", fill="y")
+        rail.pack_propagate(False)
+        insignia_icono(rail, "phone", tam_caja=36, tam_icono=17, bg_caja=COLORS["accent"],
+                      color_icono="#FFFFFF", bg_exterior=COLORS["jade_dark"]).pack(pady=(14, 16))
+
+        def _btn_rail(icono, cmd, activo=False):
+            b = ctk.CTkButton(rail, text="", command=cmd, width=40, height=40, corner_radius=10,
+                              fg_color=(COLORS["accent"] if activo else "transparent"),
+                              hover_color=COLORS["accent_dim"],
+                              image=ctk_icono(icono, "#FFFFFF" if activo else "#DCEEE3", 17),
+                              bg_color=COLORS["jade_dark"])
+            b.pack(pady=3)
+            return b
+        _btn_rail("phone", lambda: None, activo=True)
+        _btn_rail("chart", self.abrir_mi_bitacora)
+        _btn_rail("calendar", self._refrescar_agenda_desde_sheet)
+        _btn_rail("clock", self.abrir_registro_esperas)
+        tk.Frame(rail, bg=COLORS["jade_dark"]).pack(fill="both", expand=True)
+        _btn_rail("expandir", self._alternar_pantalla_completa)
+        _btn_rail("settings", self.abrir_login_admin)
+        _btn_rail("minimize", self.minimizar_app)
+
+        main = tk.Frame(contenedor, bg=COLORS["bg"])
+        main.pack(side="left", fill="both", expand=True)
+
+        # ---------- HEADER ----------
+        header = tk.Frame(main, bg=COLORS["bg_header"], height=54)
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        tk.Label(header, text="MDY Call Reminder", bg=COLORS["bg_header"], fg=COLORS["text"],
+                 font=("Segoe UI", 13, "bold")).pack(side="left", padx=(16, 12), pady=10)
+        self.pill_estado_header = insignia_pill(
+            header, "Escuchando", COLORS["bg_header"], COLORS["accent_dark"],
+            COLORS["accent_dim"], borde=COLORS["accent"], font=("Segoe UI", 9, "bold"), ancho=150)
+        self.pill_estado_header.pack(side="left", pady=11)
+        lado_der = tk.Frame(header, bg=COLORS["bg_header"])
+        lado_der.pack(side="right", padx=14)
+        iniciales = (self.nombre_agente or self.usuario or "A").strip()[:1].upper()
+        avatar = ctk.CTkFrame(lado_der, width=34, height=34, corner_radius=17,
+                              fg_color=COLORS["accent_dark"], bg_color=COLORS["bg_header"])
+        avatar.pack(side="right", padx=(10, 0))
+        avatar.pack_propagate(False)
+        ctk.CTkLabel(avatar, text=iniciales, text_color=COLORS["accent_dim"],
+                     font=("Segoe UI", 12, "bold"), fg_color="transparent").place(relx=0.5, rely=0.5, anchor="center")
+        tk.Label(lado_der, text=(self.nombre_agente or self.usuario), bg=COLORS["bg_header"],
+                 fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="right")
+
+        # ---------- CUERPO EN 3 COLUMNAS ----------
+        body = tk.Frame(main, bg=COLORS["bg"])
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1, minsize=252)
+        body.columnconfigure(1, weight=0, minsize=430)
+        body.columnconfigure(2, weight=1, minsize=272)
+        body.rowconfigure(0, weight=1)
+
+        if not hasattr(self, "registros_espera"):
+            self.registros_espera = []
+
+        # ----- COLUMNA IZQUIERDA: llamadas activas + vista previa -----
+        col0 = tk.Frame(body, bg=COLORS["bg"])
+        col0.grid(row=0, column=0, sticky="nsew", padx=(10, 0), pady=12)
+        card_llam_ext, card_llam = tarjeta_redondeada(col0, COLORS["bg"], COLORS["card"], radio=16)
+        card_llam_ext.pack(fill="x", padx=6, pady=(0, 8))
+        cab_col0 = tk.Frame(card_llam, bg=COLORS["card"])
+        cab_col0.pack(fill="x", padx=12, pady=(12, 6))
+        insignia_icono(cab_col0, "phone", tam_caja=22, tam_icono=12, bg_caja=COLORS["card_alt"],
+                      color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
+        tk.Label(cab_col0, text=" Llamadas activas (1)", bg=COLORS["card"],
+                 fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="left")
+        self.entries_sn_llamada = []
+        self.entries_customer_id = []
+
+        def _tarjeta_llamada_editable(parent, tiempo, activa=False, critica=False):
+            bg = COLORS["card_selected"] if activa else COLORS["card"]
+            borde_color = COLORS["accent"] if activa else (COLORS["danger"] if critica else COLORS["border"])
+            cont, inner = tarjeta_redondeada(parent, COLORS["card"], bg, radio=14,
+                                             borde=borde_color, grosor_borde=2)
+            cont.configure(height=124)
+            cont.pack(fill="x", padx=10, pady=(0, 12))
+            fila = tk.Frame(inner, bg=bg, padx=10, pady=8)
+            fila.pack(fill="both", expand=True)
+            row1 = tk.Frame(fila, bg=bg)
+            row1.pack(fill="x")
+            icon_bg = COLORS["accent"] if activa else (COLORS["danger"] if critica else COLORS["card_alt"])
+            icon_fg = "#FFFFFF" if (activa or critica) else COLORS["text_dim"]
+            insignia_icono(row1, "phone", tam_caja=22, tam_icono=12, bg_caja=icon_bg,
+                          color_icono=icon_fg, bg_exterior=bg).pack(side="left")
+            tk.Label(row1, text=" SN de llamada", bg=bg, fg=COLORS["text"],
+                     font=("Segoe UI", 8, "bold")).pack(side="left", padx=2)
+            entry_sn = campo_entry_transparente(fila, bg, ancho=16)
+            entry_sn.pack(fill="x", pady=(4, 0))
+            entry_sn.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
+            tk.Label(fila, text=" Customer ID", bg=bg, fg=COLORS["text"],
+                     font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(6, 0))
+            entry_cid = campo_entry_transparente(fila, bg, ancho=16)
+            entry_cid.pack(fill="x", pady=(4, 0))
+            entry_cid.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
+            tk.Label(fila, text=tiempo, bg=bg, fg=COLORS["text_muted"],
+                     font=FONT_SMALL).pack(anchor="w", pady=(2, 0))
+            self.entries_sn_llamada.append(entry_sn)
+            self.entries_customer_id.append(entry_cid)
+            return entry_sn
+        _tarjeta_llamada_editable(card_llam, "On hold", activa=True)
+
+        cab_preview_col0 = tk.Frame(col0, bg=COLORS["bg"])
+        cab_preview_col0.pack(fill="x", padx=10, pady=(8, 4))
+        insignia_icono(cab_preview_col0, "chart", tam_caja=20, tam_icono=11, bg_caja=COLORS["card_alt"],
+                      color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(side="left")
+        tk.Label(cab_preview_col0, text=" Vista previa bitacora",
+                 bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="left")
+        preview_canvas_col0, preview_inner_col0 = tarjeta_redondeada(
+            col0, COLORS["bg"], COLORS["card"], radio=12,
+            borde=COLORS["border"], grosor_borde=1)
+        preview_canvas_col0.pack(fill="both", expand=True, padx=6, pady=(0, 4))
+        self.texto_preview_bitacora = tk.Text(
+            preview_inner_col0, bg=COLORS["card"], fg=COLORS["text_dim"],
+            insertbackground=COLORS["text_dim"], relief="flat", wrap="word",
+            font=("Consolas", 8), bd=0, highlightthickness=0, padx=8, pady=8,
+            state="disabled", cursor="arrow")
+        self.texto_preview_bitacora.pack(fill="both", expand=True)
+
+        # ----- COLUMNA CENTRAL: llamada actual + datos del cliente -----
+        col_c_ext = tk.Frame(body, bg=COLORS["bg"])
+        col_c_ext.grid(row=0, column=1, sticky="nsew", padx=10, pady=12)
+        col_c_canvas, colc = tarjeta_redondeada(col_c_ext, COLORS["bg"], COLORS["card"],
+                                                radio=22, borde=COLORS["border_light"], grosor_borde=1)
+        col_c_canvas.pack(fill="both", expand=True)
+
+        tk.Label(colc, text="LLAMADA ACTUAL", bg=COLORS["card"],
+                 fg=COLORS["text_muted"], font=FONT_BADGE).pack(pady=(14, 0))
+        self.lbl_estado = tk.Label(colc, text="En espera", bg=COLORS["card"],
+                                   fg=COLORS["text"], font=("Segoe UI", 19, "bold"))
+        self.lbl_estado.pack()
+        self.lbl_status_badge = insignia_pill(
+            colc, "Escuchando", COLORS["card"], COLORS["accent_dark"],
+            COLORS["accent_dim"], borde=COLORS["accent"], font=("Segoe UI", 10, "bold"), ancho=170)
+        self.lbl_status_badge.pack(pady=(6, 0))
+        self.lbl_tiempo = tk.Label(colc, text="0:00", bg=COLORS["card"],
+                                   fg=COLORS["text"], font=("Segoe UI", 40, "bold"))
+        self.lbl_tiempo.pack(pady=(4, 0))
+
+        barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=40)
+        barra_frame.pack(fill="x", pady=(6, 2))
+        self.barra_tiempo = ttk.Progressbar(
+            barra_frame, style="MDY.Horizontal.TProgressbar", orient="horizontal",
+            mode="determinate", maximum=max(self.cfg.get("tiempo_critico_seg", 60), 1))
+        self.barra_tiempo.pack(fill="x")
+        self.lbl_recordatorio_barra = tk.Label(
+            colc,
+            text=f"Recordatorio: retomar llamada pronto  (en <{self.cfg.get('primera_alerta_seg', 30)}s)",
+            bg=COLORS["card"], fg=COLORS["text_muted"], font=FONT_SMALL)
+        self.lbl_recordatorio_barra.pack(pady=(2, 0))
+        fila_metricas = tk.Frame(colc, bg=COLORS["card"])
+        fila_metricas.pack(pady=(2, 2))
+        tk.Label(fila_metricas, text="Retomar en:", bg=COLORS["card"],
+                 fg=COLORS["text_dim"], font=FONT_LABEL).pack(side="left")
+        self.lbl_retomar_en = tk.Label(fila_metricas, text=" --s", bg=COLORS["card"],
+                                       fg=COLORS["accent"], font=FONT_MED_TIMER)
+        self.lbl_retomar_en.pack(side="left")
+        tk.Label(fila_metricas, text="      ", bg=COLORS["card"]).pack(side="left")
+        self.lbl_tme_valor = tk.Label(fila_metricas, text="TME:  --:--",
+                                      bg=COLORS["card"], fg=COLORS["accent"],
+                                      font=FONT_MED_TIMER)
+        self.lbl_tme_valor.pack(side="left")
+        tk.Label(colc, text="TME = promedio de espera del dia", bg=COLORS["card"],
+                 fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack()
+
+        # Visualizadores de onda (tipo electrocardiograma) de voz cliente/agente
+        def _crear_visualizador_onda(parent, titulo):
+            cont = tk.Frame(parent, bg=COLORS["card"])
+            tk.Label(cont, text=titulo, bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=("Segoe UI", 7, "bold"), anchor="w").pack(fill="x")
+            canvas = tk.Canvas(cont, height=34, bg=COLORS["bg_alt"], highlightthickness=0, bd=0)
+            canvas.pack(fill="x")
+            return cont, canvas
+        fila_ondas = tk.Frame(colc, bg=COLORS["card"])
+        fila_ondas.pack(fill="x", padx=18, pady=(6, 2))
+        fila_ondas.columnconfigure(0, weight=1)
+        fila_ondas.columnconfigure(1, weight=1)
+        cont_onda_cliente, self._canvas_onda_cliente = _crear_visualizador_onda(fila_ondas, "Voz cliente")
+        cont_onda_cliente.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        cont_onda_agente, self._canvas_onda_agente = _crear_visualizador_onda(fila_ondas, "Voz agente")
+        cont_onda_agente.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        self._buffer_onda_cliente = [0.0] * 60
+        self._buffer_onda_agente = [0.0] * 60
+        self._canvas_onda_cliente.bind("<Configure>", lambda _e: self._redibujar_onda(
+            self._canvas_onda_cliente, self._buffer_onda_cliente, COLORS["jade_light"]))
+        self._canvas_onda_agente.bind("<Configure>", lambda _e: self._redibujar_onda(
+            self._canvas_onda_agente, self._buffer_onda_agente, COLORS["accent"]))
+
+        # Formulario de datos del cliente
+        tk.Frame(colc, bg=COLORS["border"], height=1).pack(fill="x", padx=18, pady=(8, 6))
+        cab_form = tk.Frame(colc, bg=COLORS["card"])
+        cab_form.pack(fill="x", padx=18, pady=(0, 4))
+        insignia_icono(cab_form, "user", tam_caja=22, tam_icono=12, bg_caja=COLORS["accent_dark"],
+                      color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
+        tk.Label(cab_form, text=" Datos del cliente", bg=COLORS["card"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD).pack(side="left")
+        form = tk.Frame(colc, bg=COLORS["card"])
+        form.pack(fill="x", padx=18)
+        form.columnconfigure(0, weight=1)
+        form.columnconfigure(1, weight=1)
+
+        def _lbl_campo(texto, fila, col, colspan=1):
+            tk.Label(form, text=texto, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL, anchor="w").grid(row=fila, column=col, columnspan=colspan,
+                                                       sticky="ew", padx=4, pady=(6, 1))
+        _lbl_campo("Cliente", 0, 0)
+        _lbl_campo("Motivo de llamada", 0, 1)
+        self.entry_cliente = campo_entry_transparente(form, COLORS["bg_alt"], ancho=18)
+        self.entry_cliente.grid(row=1, column=0, sticky="ew", padx=4)
+        self.entry_motivo = campo_entry_transparente(form, COLORS["bg_alt"], ancho=18)
+        self.entry_motivo.grid(row=1, column=1, sticky="ew", padx=4)
+        _lbl_campo("Notas de la llamada", 2, 0, 2)
+        self.text_notas = campo_texto_transparente(form, COLORS["bg_alt"], alto=3, ancho=24)
+        self.text_notas.grid(row=3, column=0, columnspan=2, sticky="ew", padx=4)
+        _lbl_campo("Solucion", 4, 0, 2)
+        self.text_solucion = campo_texto_transparente(form, COLORS["bg_alt"], alto=2, ancho=24)
+        self.text_solucion.grid(row=5, column=0, columnspan=2, sticky="ew", padx=4)
+        botones = tk.Frame(colc, bg=COLORS["card"])
+        botones.pack(fill="x", padx=18, pady=(10, 2))
+        boton_moderno(botones, "Guardar en bitacora", self.guardar_en_bitacora,
+                      primario=True, ancho=18, icono="check").pack(side="left", expand=True, fill="x", padx=(0, 5))
+        boton_moderno(botones, "Ver mi bitacora", self.abrir_mi_bitacora,
+                      primario=False, ancho=14).pack(side="left", expand=True, fill="x", padx=(5, 0))
+
+
+        # ----- COLUMNA DERECHA: secciones colapsables -----
+        col3_outer = tk.Frame(body, bg=COLORS["bg"], padx=10, pady=12)
+        col3_outer.grid(row=0, column=2, sticky="nsew")
+        col3_canvas, col3 = tarjeta_redondeada(col3_outer, COLORS["bg"], COLORS["card"],
+                                               radio=18, borde=COLORS["border"], grosor_borde=1)
+        col3_canvas.pack(fill="both", expand=True)
+        col3 = ctk.CTkScrollableFrame(col3, fg_color=COLORS["card"], corner_radius=16,
+                                      scrollbar_button_color=COLORS["border_light"])
+        col3.pack(fill="both", expand=True, padx=2, pady=2)
+
+        def _seccion_colapsable(parent, icono, titulo, abierta=True):
+            cab = tk.Frame(parent, bg=COLORS["card"])
+            cab.pack(fill="x", padx=12, pady=(10, 2))
+            insignia_icono(cab, icono, tam_caja=20, tam_icono=11, bg_caja=COLORS["accent_dark"],
+                          color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
+            lbl_titulo = tk.Label(cab, text=" " + titulo, bg=COLORS["card"], fg=COLORS["text"],
+                                  font=FONT_LABEL_BOLD)
+            lbl_titulo.pack(side="left")
+            flecha = tk.Label(cab, text=("v" if abierta else ">"), bg=COLORS["card"],
+                              fg=COLORS["accent"], font=("Segoe UI", 10, "bold"), cursor="hand2")
+            flecha.pack(side="right", padx=(6, 0))
+            cuerpo = tk.Frame(parent, bg=COLORS["card"])
+            estado_sec = {"abierta": abierta}
+            if abierta:
+                cuerpo.pack(fill="x", padx=4, pady=(0, 2), after=cab)
+            def _toggle(_e=None):
+                if estado_sec["abierta"]:
+                    cuerpo.pack_forget()
+                    flecha.config(text=">")
+                else:
+                    cuerpo.pack(fill="x", padx=4, pady=(0, 2), after=cab)
+                    flecha.config(text="v")
+                estado_sec["abierta"] = not estado_sec["abierta"]
+            flecha.bind("<Button-1>", _toggle)
+            cab.bind("<Button-1>", _toggle)
+            return cab, cuerpo, lbl_titulo
+
+        # Agenda (colapsable)
+        cab_agenda, cuerpo_agenda, _lbl_agenda = _seccion_colapsable(col3, "calendar", "Agenda", abierta=True)
+        tk.Label(cab_agenda, text="Clic der. -> evento ", bg=COLORS["card"],
+                 fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="right")
+        self.frame_lista_agenda = tk.Frame(cuerpo_agenda, bg=COLORS["card"])
+        self.frame_lista_agenda.pack(fill="x")
+        self._construir_calendario_agenda(self.frame_lista_agenda)
+
+        # Pendientes (colapsable, con semaforo): hoy por defecto, o el dia
+        # elegido en el calendario de Agenda (misma tarjeta, mismo formato).
+        tk.Frame(col3, bg=COLORS["border"], height=1).pack(fill="x", padx=12, pady=(6, 0))
+        cab_pend, cuerpo_pend, self._lbl_titulo_pendientes = _seccion_colapsable(
+            col3, "alert", "Pendientes de hoy", abierta=True)
+        resumen_hoy = tk.Frame(cab_pend, bg=COLORS["card"])
+        resumen_hoy.pack(side="right")
+        self._lbls_resumen_hoy = {}
+        for clave, color in [("rojo", COLORS["semaforo_rojo"]), ("amarillo", COLORS["semaforo_amarillo"]),
+                             ("verde", COLORS["semaforo_verde"])]:
+            item = tk.Frame(resumen_hoy, bg=COLORS["card"])
+            item.pack(side="right", padx=(6, 0))
+            punto = tk.Frame(item, bg=color, width=6, height=6)
+            punto.pack(side="left", pady=1)
+            punto.pack_propagate(False)
+            lbl = tk.Label(item, text="0", bg=COLORS["card"], fg=COLORS["text_dim"],
+                          font=("Segoe UI", 8))
+            lbl.pack(side="left", padx=(3, 0))
+            self._lbls_resumen_hoy[clave] = lbl
+        self._enlace_volver_hoy = tk.Label(cuerpo_pend, text="< Volver a hoy", bg=COLORS["card"],
+                                           fg=COLORS["accent"], font=("Segoe UI", 7, "underline"),
+                                           cursor="hand2")
+        self._enlace_volver_hoy.bind("<Button-1>", lambda _e: self._renderizar_pendientes_hoy())
+        marco_pend = tk.Frame(cuerpo_pend, bg=COLORS["card"], height=124)
+        marco_pend.pack(fill="x", padx=4)
+        marco_pend.pack_propagate(False)
+        self.frame_pendientes_hoy = ctk.CTkScrollableFrame(marco_pend, fg_color=COLORS["card"],
+                                                           corner_radius=0)
+        self.frame_pendientes_hoy.pack(fill="both", expand=True)
+
+        # Cumplimiento (colapsable, 4 anillos: hoy / semana / mes / dia seleccionado)
+        tk.Frame(col3, bg=COLORS["border"], height=1).pack(fill="x", padx=12, pady=(6, 0))
+        _cab_cumpl, cuerpo_cumpl, _lbl_cumpl = _seccion_colapsable(col3, "chart", "Cumplimiento", abierta=True)
+        self.frame_anillos_cumplimiento = tk.Frame(cuerpo_cumpl, bg=COLORS["card"])
+        self.frame_anillos_cumplimiento.pack(fill="x", padx=6, pady=(0, 6))
+
+        # Bindings para vista previa y renders iniciales
+        self.entry_cliente.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
+        self.entry_motivo.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
+        self.text_notas.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
+        self.text_solucion.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
+        self._actualizar_vista_previa_bitacora()
+        self._renderizar_registros_espera()
+        self._renderizar_pendientes_hoy()
+        self._actualizar_donut_asesor_periodo("dia")
+    def _actualizar_badges_estado(self, texto, bg, fg, borde=None):
+        """Actualiza a la vez el badge del panel central y el pill del header."""
+        for pill in (getattr(self, "lbl_status_badge", None), getattr(self, "pill_estado_header", None)):
+            try:
+                if pill is not None and pill.winfo_exists():
+                    pill.actualizar(texto, bg, fg, borde)
+            except Exception:
+                pass
+
+    def _actualizar_barra(self, segundos):
+        if hasattr(self, "barra_tiempo"):
+            maximo = max(self.cfg.get("tiempo_critico_seg", 60), 1)
+            self.barra_tiempo.configure(maximum=maximo)
+            self.barra_tiempo["value"] = min(segundos, maximo)
+        if hasattr(self, "lbl_retomar_en"):
+            primera = self.cfg.get("primera_alerta_seg", 30)
+            restantes = max(0, primera - int(segundos))
+            self.lbl_retomar_en.config(text=f" {restantes}s" if restantes > 0 else " YA!")
+        if hasattr(self, "lbl_tiempo"):
+            mins = int(segundos) // 60
+            segs = int(segundos) % 60
+            self.lbl_tiempo.config(text=f"{mins}:{segs:02d}")
+
+    # -------------------------------------------------
+    # MONITOREO DE AUDIO
+    # -------------------------------------------------
+    def _iniciar_monitoreo(self):
+        self.alerta_primaria_disparada = False
+        self.siguiente_umbral_critico = None
+        self.alerta_mute_primaria_disparada = False
+        self.siguiente_umbral_critico_mute = None
+        self.popup_mute_activo = None
+        self._ui_en_mute = False
+        self._ui_contando_silencio = False
+        self._ui_segundos_silencio = 0.0
+        self._ultima_fila_espera = None
+        self.monitor = MonitorAudio(self.cfg,
+                                    on_estado_cambiado=self._on_estado_cambiado,
+                                    on_tick_silencio=self._on_tick_silencio,
+                                    on_mute_cambiado=self._on_mute_cambiado,
+                                    on_mute_tick=self._on_tick_mute,
+                                    on_nivel_agente=self._on_nivel_agente,
+                                    on_nivel_cliente=self._on_nivel_cliente)
+        self.monitor.iniciar()
+        self._verificar_proceso_periodicamente()
+        self._latido_estado_en_vivo()
+
+    def _latido_estado_en_vivo(self):
+        """Se reprograma cada 20s mientras la sesion de agente siga abierta,
+        y refresca 'Ultimo latido' en ESTADO_EN_VIVO - es lo que le permite
+        al supervisor distinguir un mute real de una fila fantasma que quedo
+        con 'En mute=Si' porque el agente cerro la app (o crasheo) sin volver
+        a des-mutearse antes. No pisa 'Ultima actualizacion' (el inicio del
+        mute actual), solo la columna de latido."""
+        if not hasattr(self, "root") or not self.root.winfo_exists() or self.rol_actual != ROL_AGENTE:
+            return
+        usuario, nombre_agente, campana = self.usuario, self.nombre_agente, self.campana
+        en_mute = getattr(self, "_ui_en_mute", False)
+        def _trabajo():
+            if self.worksheet_estado_en_vivo is None:
+                self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
+            if self.worksheet_estado_en_vivo is not None:
+                actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
+                                          campana, en_mute, solo_latido=True)
+        threading.Thread(target=_trabajo, daemon=True).start()
+        self.root.after(20000, self._latido_estado_en_vivo)
+
+    def _verificar_proceso_periodicamente(self):
+        if self.monitor:
+            activo = self._evaluar_si_debe_escuchar()
+            self.monitor.pausar(not activo)
+        self.root.after(3000, self._verificar_proceso_periodicamente)
+
+    def _evaluar_si_debe_escuchar(self):
+        """La app solo debe 'escuchar' silencios cuando el microfono de
+        hardware esta disponible (reemplaza la vieja heuristica de registro
+        de Windows) Y la aplicacion/ventana configurada esta activa (gate ya
+        existente, sin cambios)."""
+        disponible = microfono_hardware_disponible()
+        if disponible is False:
+            return False
+        return proceso_objetivo_activo(self.cfg)
+
+    def _on_tick_silencio(self, segundos):
+        self.root.after(0, lambda: self._actualizar_ui_silencio(segundos))
+
+    def _texto_pill_actual(self):
+        """Calcula que debe mostrar el pill de estado (Escuchando / En
+        silencio / En espera / Tiempo critico / Muteado). El mute tiene
+        prioridad sobre el silencio porque es la informacion mas accionable
+        (si esta muteado, el silencio es consecuencia obvia de eso)."""
+        if getattr(self, "_ui_en_mute", False):
+            return ("Muteado", COLORS["warning_light"], COLORS["warning_dim"], COLORS["warning"])
+        if getattr(self, "_ui_contando_silencio", False):
+            primera = self.cfg.get("primera_alerta_seg", 30)
+            critica = self.cfg.get("tiempo_critico_seg", 60)
+            segundos = getattr(self, "_ui_segundos_silencio", 0.0)
+            if segundos >= critica:
+                return ("Tiempo critico", COLORS["danger_light"], COLORS["danger_dark"], COLORS["danger"])
+            if segundos >= primera:
+                return ("En espera", COLORS["warning_light"], COLORS["warning_dim"], COLORS["warning"])
+            return ("En silencio", COLORS["card_alt"], COLORS["text_dim"], COLORS["border_light"])
+        return ("Escuchando", COLORS["accent_dark"], COLORS["accent_dim"], COLORS["accent"])
+
+    def _refrescar_pill_estado(self):
+        if hasattr(self, "lbl_status_badge"):
+            texto, bg, fg, borde = self._texto_pill_actual()
+            self._actualizar_badges_estado(texto, bg, fg, borde)
+
+    def _actualizar_ui_silencio(self, segundos):
+        self._actualizar_barra(segundos)
+        primera = self.cfg.get("primera_alerta_seg", 30)
+        critica = self.cfg.get("tiempo_critico_seg", 60)
+        if hasattr(self, "lbl_estado"):
+            if segundos >= critica:
+                self.lbl_estado.config(text="Tiempo critico", fg=COLORS["danger"])
+            elif segundos >= primera:
+                self.lbl_estado.config(text="En espera", fg=COLORS["warning"])
+            else:
+                self.lbl_estado.config(text="En llamada", fg=COLORS["text"])
+        self._ui_contando_silencio = True
+        self._ui_segundos_silencio = segundos
+        self._refrescar_pill_estado()
+        if self.siguiente_umbral_critico is None:
+            self.siguiente_umbral_critico = critica
+        if segundos >= self.siguiente_umbral_critico:
+            self._mostrar_popup(nivel="critico", segundos=segundos)
+            loop_critico = self.cfg.get("loop_alerta_critica_seg", 30)
+            self.siguiente_umbral_critico += max(loop_critico, 1)
+        elif segundos >= primera and not self.alerta_primaria_disparada:
+            self.alerta_primaria_disparada = True
+            self._mostrar_popup(nivel="primaria", segundos=segundos)
+
+    def _on_estado_cambiado(self, en_silencio, segundos_totales):
+        self.root.after(0, lambda: self._cerrar_silencio(segundos_totales))
+
+    def _cerrar_silencio(self, segundos_totales):
+        if hasattr(self, "lbl_tiempo"):
+            self.lbl_tiempo.config(text="0:00")
+        if hasattr(self, "lbl_estado"):
+            self.lbl_estado.config(text="En llamada", fg=COLORS["text"])
+        self._ui_contando_silencio = False
+        self._ui_segundos_silencio = 0.0
+        self._refrescar_pill_estado()
+        if hasattr(self, "barra_tiempo"):
+            self.barra_tiempo["value"] = 0
+        if hasattr(self, "lbl_retomar_en"):
+            primera = self.cfg.get("primera_alerta_seg", 30)
+            self.lbl_retomar_en.config(text=f" {primera}s")
+        if segundos_totales >= 1:
+            fila_espera = self._registrar_evento("ESPERA", round(segundos_totales, 1))
+            self._ultima_fila_espera = fila_espera
+            self._agregar_registro_espera(segundos_totales)
+        self.alerta_primaria_disparada = False
+        self.siguiente_umbral_critico = None
+        self._cerrar_popup_si_existe()
+
+    def _on_tick_mute(self, segundos):
+        self.root.after(0, lambda: self._actualizar_ui_mute(segundos))
+
+    def _actualizar_ui_mute(self, segundos):
+        primera = self.cfg.get("mute_primera_alerta_seg", 120)
+        critica = self.cfg.get("mute_tiempo_critico_seg", 300)
+        if self.siguiente_umbral_critico_mute is None:
+            self.siguiente_umbral_critico_mute = critica
+        if segundos >= self.siguiente_umbral_critico_mute:
+            self._mostrar_popup(nivel="mute", segundos=segundos)
+            loop_critico = self.cfg.get("mute_loop_alerta_critica_seg", 15)
+            self.siguiente_umbral_critico_mute += max(loop_critico, 1)
+        elif segundos >= primera and not self.alerta_mute_primaria_disparada:
+            self.alerta_mute_primaria_disparada = True
+            self._mostrar_popup(nivel="mute", segundos=segundos)
+
+    def _on_mute_cambiado(self, esta_muteado, segundos):
+        self.root.after(0, lambda: self._cambiar_estado_mute(esta_muteado, segundos))
+
+    def _cambiar_estado_mute(self, esta_muteado, segundos):
+        if not esta_muteado:
+            self.alerta_mute_primaria_disparada = False
+            self.siguiente_umbral_critico_mute = None
+            self._cerrar_popup_mute_si_existe()
+            if segundos >= 1:
+                self._registrar_evento("MUTEO", round(segundos, 1))
+        self._ui_en_mute = esta_muteado
+        self._refrescar_pill_estado()
+        self._reportar_estado_mute_en_vivo(esta_muteado)
+
+    def _reportar_estado_mute_en_vivo(self, esta_muteado):
+        """Escribe el estado de mute en la hoja ESTADO_EN_VIVO para que el
+        supervisor lo vea casi en tiempo real. Se llama solo en transiciones
+        (no en cada tick), y la escritura va en un hilo aparte para no
+        congelar la interfaz mientras habla con Google Sheets."""
+        usuario, nombre_agente, campana = self.usuario, self.nombre_agente, self.campana
+        def _trabajo():
+            if self.worksheet_estado_en_vivo is None:
+                self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
+            if self.worksheet_estado_en_vivo is not None:
+                actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
+                                          campana, esta_muteado)
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    # -------------------------------------------------
+    # VISUALIZADORES DE ONDA (voz cliente / voz agente)
+    # -------------------------------------------------
+    def _on_nivel_agente(self, nivel):
+        self.root.after(0, lambda: self._actualizar_onda_agente(nivel))
+
+    def _on_nivel_cliente(self, nivel):
+        self.root.after(0, lambda: self._actualizar_onda_cliente(nivel))
+
+    def _actualizar_onda_agente(self, nivel):
+        if not hasattr(self, "_buffer_onda_agente"):
+            return
+        # Mientras esta muteado no hay audio real saliendo del mic, asi que
+        # la onda debe reflejar eso (linea plana en 0), no quedarse congelada
+        # con el ultimo nivel real que ya no es cierto.
+        nivel_a_graficar = 0.0 if getattr(self, "_ui_en_mute", False) else nivel
+        self._buffer_onda_agente.append(nivel_a_graficar)
+        self._buffer_onda_agente.pop(0)
+        if hasattr(self, "_canvas_onda_agente") and self._canvas_onda_agente.winfo_exists():
+            self._redibujar_onda(self._canvas_onda_agente, self._buffer_onda_agente, COLORS["accent"])
+
+    def _actualizar_onda_cliente(self, nivel):
+        if not hasattr(self, "_buffer_onda_cliente"):
+            return
+        self._buffer_onda_cliente.append(nivel)
+        self._buffer_onda_cliente.pop(0)
+        if hasattr(self, "_canvas_onda_cliente") and self._canvas_onda_cliente.winfo_exists():
+            self._redibujar_onda(self._canvas_onda_cliente, self._buffer_onda_cliente, COLORS["jade_light"])
+
+    def _redibujar_onda(self, canvas, buffer, color):
+        """Dibuja el nivel de audio como una linea tipo electrocardiograma:
+        cada muestra alterna arriba/abajo de una linea base segun su
+        intensidad, dando el efecto de actividad de voz en tiempo real."""
+        if not canvas.winfo_exists():
+            return
+        canvas.delete("onda")
+        w = canvas.winfo_width()
+        h = canvas.winfo_height()
+        if w < 10: w = 140
+        if h < 10: h = 34
+        centro_y = h / 2
+        canvas.create_line(0, centro_y, w, centro_y, fill=COLORS["border"], width=1, tags="onda")
+        n = len(buffer)
+        if n < 2:
+            return
+        paso_x = w / (n - 1)
+        amplitud = (h / 2) * 0.85
+        techo_referencia = 0.06
+        puntos = []
+        for i, nivel in enumerate(buffer):
+            x = i * paso_x
+            intensidad = max(0.0, min(nivel / techo_referencia, 1.0))
+            signo = 1 if i % 2 == 0 else -1
+            y = centro_y - intensidad * amplitud * signo
+            puntos.extend([x, y])
+        canvas.create_line(*puntos, fill=color, width=2, smooth=True, tags="onda")
+
+    # -------------------------------------------------
+    # REGISTROS DE ESPERA
+    # -------------------------------------------------
+    def _agregar_registro_espera(self, segundos):
+        if not hasattr(self, "registros_espera"):
+            self.registros_espera = []
+        self.registros_espera.append({
+            "hora": datetime.now().strftime("%H:%M:%S"),
+            "segundos": round(segundos, 1),
+        })
+        self._renderizar_registros_espera()
+
+    def _eliminar_registro_espera(self, indice):
+        try:
+            del self.registros_espera[indice]
+        except (IndexError, AttributeError):
+            pass
+        self._renderizar_registros_espera()
+
+    def _borrar_todos_los_registros(self):
+        self.registros_espera = []
+        self._renderizar_registros_espera()
+
+    def _renderizar_registros_espera(self):
+        if self.registros_espera:
+            promedio = sum(r["segundos"] for r in self.registros_espera) / len(self.registros_espera)
+            pm = int(promedio) // 60
+            ps = int(promedio) % 60
+            texto_tme = f"TME:  {pm}:{ps:02d}"
+        else:
+            texto_tme = "TME:  --:--"
+        if hasattr(self, "lbl_tme_valor") and self.lbl_tme_valor.winfo_exists():
+            self.lbl_tme_valor.config(text=texto_tme)
+        if hasattr(self, "lbl_tme_valor_popup") and self.lbl_tme_valor_popup.winfo_exists():
+            self.lbl_tme_valor_popup.config(text=texto_tme)
+        # La lista detallada solo existe mientras la ventana "Registro de
+        # esperas" (abrir_registro_esperas) esta abierta.
+        if not hasattr(self, "frame_lista_registros") or not self.frame_lista_registros.winfo_exists():
+            return
+        for w in self.frame_lista_registros.winfo_children():
+            w.destroy()
+        if not self.registros_espera:
+            tk.Label(self.frame_lista_registros, text="Sin registros aun",
+                     bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=FONT_SMALL).pack(pady=6, padx=12, anchor="w")
+            return
+        for i, reg in enumerate(self.registros_espera):
+            fila = ctk.CTkFrame(self.frame_lista_registros, corner_radius=8,
+                                fg_color=COLORS["card_alt"], bg_color=COLORS["card"])
+            fila.pack(fill="x", padx=4, pady=2)
+            interior = tk.Frame(fila, bg=COLORS["card_alt"], padx=8, pady=3)
+            interior.pack(fill="x")
+            mins = int(reg["segundos"]) // 60
+            segs = int(reg["segundos"]) % 60
+            tk.Label(interior, text=f"{reg['hora']}  -  {mins}:{segs:02d}",
+                     bg=COLORS["card_alt"], fg=COLORS["text_dim"], font=FONT_SMALL).pack(side="left")
+            btn_x = tk.Button(interior, text="X", command=lambda idx=i: self._eliminar_registro_espera(idx),
+                              bg=COLORS["card_alt"], fg=COLORS["danger"], bd=0, relief="flat",
+                              activebackground=COLORS["card_alt"], activeforeground=COLORS["danger_hover"],
+                              cursor="hand2", font=FONT_SMALL)
+            btn_x.pack(side="right")
+
+    def abrir_registro_esperas(self):
+        """Ventana emergente con el registro de esperas de la sesion actual,
+        analoga a 'Ver mi bitacora': se abre desde el rail, no ocupa espacio
+        fijo en el panel principal."""
+        win = tk.Toplevel(self.root)
+        win.title("Registro de esperas - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 460, 560, ancho_min=360, alto_min=420, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "clock", "Registro de esperas",
+                          "Tiempos de espera registrados en esta sesion")
+        cab = tk.Frame(win, bg=COLORS["bg"])
+        cab.pack(fill="x", padx=18, pady=(0, 6))
+        self.lbl_tme_valor_popup = tk.Label(cab, text="", bg=COLORS["bg"], fg=COLORS["accent"],
+                                            font=FONT_MED_TIMER)
+        self.lbl_tme_valor_popup.pack(side="left")
+        enlace_borrar_todo = tk.Label(cab, text="Borrar todo ", bg=COLORS["bg"],
+                                      fg=COLORS["danger"], font=("Segoe UI", 9, "underline"),
+                                      cursor="hand2")
+        enlace_borrar_todo.pack(side="right")
+        enlace_borrar_todo.bind("<Button-1>", lambda _e: self._borrar_todos_los_registros())
+        marco_reg_ext, marco_reg = tarjeta_redondeada(win, COLORS["bg"], COLORS["card"], radio=14,
+                                                      borde=COLORS["border"], grosor_borde=1)
+        marco_reg_ext.pack(fill="both", expand=True, padx=18, pady=(0, 18))
+        self.frame_lista_registros = ctk.CTkScrollableFrame(marco_reg, fg_color=COLORS["card"],
+                                                            corner_radius=0)
+        self.frame_lista_registros.pack(fill="both", expand=True, padx=6, pady=6)
+        self._renderizar_registros_espera()
+
+    # -------------------------------------------------
+    # PENDIENTES con semaforo (vista asesor): hoy por defecto, o el dia
+    # elegido en el calendario de Agenda (misma tarjeta y formato).
+    # -------------------------------------------------
+    def _renderizar_pendientes_hoy(self, fecha=None):
+        if not hasattr(self, "frame_pendientes_hoy") or not self.frame_pendientes_hoy.winfo_exists():
+            return
+        fecha = fecha or date.today()
+        es_hoy = (fecha == date.today())
+        if hasattr(self, "_lbl_titulo_pendientes") and self._lbl_titulo_pendientes.winfo_exists():
+            titulo = "Pendientes de hoy" if es_hoy else f"Pendientes - {fecha.strftime('%d/%m/%Y')}"
+            self._lbl_titulo_pendientes.config(text=" " + titulo)
+        if hasattr(self, "_enlace_volver_hoy") and self._enlace_volver_hoy.winfo_exists():
+            if es_hoy:
+                self._enlace_volver_hoy.pack_forget()
+            else:
+                self._enlace_volver_hoy.pack(anchor="w", padx=8, pady=(0, 2))
+        for w in self.frame_pendientes_hoy.winfo_children():
+            w.destroy()
+        pendientes = [r for r in getattr(self, "recordatorios_cache", [])
+                      if r.get("_fecha_dt") and r.get("_fecha_dt").date() == fecha]
+        conteo = {"verde": 0, "amarillo": 0, "rojo": 0, "gris": 0}
+        for r in pendientes:
+            color, _ = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+            if color == COLORS["semaforo_verde"]: conteo["verde"] += 1
+            elif color == COLORS["semaforo_amarillo"]: conteo["amarillo"] += 1
+            elif color == COLORS["semaforo_rojo"]: conteo["rojo"] += 1
+            else: conteo["gris"] += 1
+        if hasattr(self, "_lbls_resumen_hoy") and self._lbls_resumen_hoy:
+            try:
+                self._lbls_resumen_hoy["rojo"].config(text=str(conteo["rojo"]))
+                self._lbls_resumen_hoy["amarillo"].config(text=str(conteo["amarillo"]))
+                self._lbls_resumen_hoy["verde"].config(text=str(conteo["verde"]))
+            except Exception:
+                pass
+        if not pendientes:
+            texto_vacio = "Sin pendientes para hoy" if es_hoy else "Sin pendientes para este dia"
+            tk.Label(self.frame_pendientes_hoy, text=texto_vacio,
+                     bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=FONT_SMALL).pack(pady=6, padx=8, anchor="w")
+            return
+        def orden_semaforo(r):
+            color, _ = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+            orden = {COLORS["semaforo_rojo"]: 0, COLORS["semaforo_amarillo"]: 1,
+                     COLORS["semaforo_verde"]: 2, COLORS["semaforo_gris"]: 3}
+            return (0 if es_prioritario(r) else 1, orden.get(color, 4), r.get("_fecha_dt") or datetime.max)
+        pendientes.sort(key=orden_semaforo)
+        for r in pendientes:
+            color, etiqueta = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+            fdt = r.get("_fecha_dt")
+            hora_txt = fdt.strftime("%H:%M") if fdt else "??"
+            tipo = titulo_evento(r)[:18]
+            fila_ext, fila = fila_borde_solido(self.frame_pendientes_hoy, COLORS["card_alt"], color, border_width=2)
+            fila_ext.pack(fill="x", padx=4, pady=2)
+            interior = tk.Frame(fila, bg=COLORS["card_alt"], padx=6, pady=4)
+            interior.pack(fill="both", expand=True)
+            info = tk.Frame(interior, bg=COLORS["card_alt"])
+            info.pack(side="left", fill="x", expand=True)
+            if es_prioritario(r):
+                tk.Label(info, text="★ Priorizado por supervisor", bg=COLORS["card_alt"],
+                         fg=COLORS["warning_dim"], font=("Segoe UI", 7, "bold"), anchor="w").pack(fill="x")
+            tk.Label(info, text=f"{hora_txt}  -  {tipo}", bg=COLORS["card_alt"],
+                     fg=COLORS["text"], font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x")
+            tk.Label(info, text=etiqueta, bg=COLORS["card_alt"], fg=color,
+                     font=("Segoe UI", 7, "bold"), anchor="w").pack(fill="x")
+            acciones = tk.Frame(info, bg=COLORS["card_alt"])
+            acciones.pack(anchor="w")
+            lbl_seg = tk.Label(acciones, text="ver / seguimiento", bg=COLORS["card_alt"], fg=COLORS["accent"],
+                               font=("Segoe UI", 7, "underline"), cursor="hand2")
+            lbl_seg.pack(side="left")
+            lbl_seg.bind("<Button-1>", lambda _ev, reg=r: self.abrir_detalle_seguimiento(reg))
+            if str(r.get("Status", "")).strip().lower().startswith("atenci"):
+                tk.Label(interior, text="OK", bg=COLORS["card_alt"], fg=COLORS["semaforo_gris"],
+                         font=("Segoe UI", 10, "bold")).pack(side="right", padx=4)
+            else:
+                btn = tk.Button(interior, text="OK", command=lambda reg=r: self._dialogo_confirmar_atencion(reg),
+                                bg=COLORS["card_alt"], fg=COLORS["accent"], bd=0, relief="flat",
+                                activebackground=COLORS["card_alt"], cursor="hand2",
+                                font=("Segoe UI", 10, "bold"))
+                btn.pack(side="right", padx=4)
+
+    # -------------------------------------------------
+    # PANTALLA COMPLETA
+    # -------------------------------------------------
+    def _alternar_pantalla_completa(self):
+        self.pantalla_completa = not self.pantalla_completa
+        try:
+            self.root.attributes("-fullscreen", self.pantalla_completa)
+        except Exception:
+            pass
+        if not self.pantalla_completa:
+            self.root.geometry(self.geometria_mediana)
+
+    # -------------------------------------------------
+    # BITACORA
+    # -------------------------------------------------
+    def _primer_valor_no_vacio(self, nombre_lista_entries):
+        for e in getattr(self, nombre_lista_entries, None) or []:
+            if e.get().strip():
+                return e.get().strip()
+        return ""
+
+    def _actualizar_vista_previa_bitacora(self):
+        if not hasattr(self, "texto_preview_bitacora") or not self.texto_preview_bitacora.winfo_exists():
+            return
+        sn_llamada = self._primer_valor_no_vacio("entries_sn_llamada")
+        customer_id = self._primer_valor_no_vacio("entries_customer_id")
+        cliente = self.entry_cliente.get().strip() if hasattr(self, "entry_cliente") else ""
+        motivo = self.entry_motivo.get().strip() if hasattr(self, "entry_motivo") else ""
+        notas = self.text_notas.get("1.0", "end").strip() if hasattr(self, "text_notas") else ""
+        solucion = self.text_solucion.get("1.0", "end").strip() if hasattr(self, "text_solucion") else ""
+        bloque = (
+            f"SN de llamada: {sn_llamada or '(sin dato)'}\n"
+            f"Customer ID: {customer_id or '(sin dato)'}\n"
+            f"Fecha y hora de guardado: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+            f"Cliente: {cliente or '(sin dato)'}\n"
+            f"Asunto o motivo de llamada: {motivo or '(sin dato)'}\n"
+            f"Notas de llamada: {notas or '(sin dato)'}\n"
+            f"Remedio o solucion: {solucion or '(sin dato)'}\n"
+            f"{'-' * 40}\n"
+        )
+        self.texto_preview_bitacora.config(state="normal")
+        self.texto_preview_bitacora.delete("1.0", "end")
+        self.texto_preview_bitacora.insert("1.0", bloque)
+        self.texto_preview_bitacora.config(state="disabled")
+
+    def guardar_en_bitacora(self):
+        sn_llamada = self._primer_valor_no_vacio("entries_sn_llamada")
+        customer_id = self._primer_valor_no_vacio("entries_customer_id")
+        cliente = self.entry_cliente.get().strip() if hasattr(self, "entry_cliente") else ""
+        motivo = self.entry_motivo.get().strip() if hasattr(self, "entry_motivo") else ""
+        notas = self.text_notas.get("1.0", "end").strip() if hasattr(self, "text_notas") else ""
+        solucion = self.text_solucion.get("1.0", "end").strip() if hasattr(self, "text_solucion") else ""
+        if not any([sn_llamada, customer_id, cliente, motivo, notas, solucion]):
+            messagebox.showwarning("Bitacora", "No hay datos para guardar todavia.")
+            return
+        if self.worksheet_bitacora is None:
+            self.worksheet_bitacora = conectar_hoja_bitacora()
+        ok_local, ok_sheets = agregar_bloque_bitacora(
+            sn_llamada, customer_id, cliente, motivo, notas, solucion,
+            worksheet_bitacora=self.worksheet_bitacora,
+            usuario=self.usuario, nombre_agente=self.nombre_agente)
+        if ok_local and ok_sheets:
+            messagebox.showinfo("Bitacora", f"Datos guardados en:\n{BITACORA_PATH}\ny en Google Sheets.")
+            self._actualizar_vista_previa_bitacora()
+        elif ok_local and not ok_sheets:
+            messagebox.showwarning("Bitacora", f"Guardado localmente en:\n{BITACORA_PATH}\n\nNo se pudo guardar en Sheets.")
+            self._actualizar_vista_previa_bitacora()
+        elif ok_sheets and not ok_local:
+            messagebox.showwarning("Bitacora", "Guardado en Sheets, pero no localmente.")
+        else:
+            messagebox.showerror("Bitacora", "No se pudo guardar la bitacora.")
+
+    # -------------------------------------------------
+    # POP-UP DE ALERTA
+    # -------------------------------------------------
+    def _mostrar_popup(self, nivel, segundos):
+        """nivel: 'primaria'/'critico' (silencio) o 'mute' (microfono
+        muteado). Los popups de mute usan su propio singleton
+        (popup_mute_activo) para no pisar un popup de silencio ya visible,
+        ya que ambas condiciones pueden darse al mismo tiempo."""
+        if not self.cfg.get("popup_activado", True):
+            return
+        es_mute = nivel == "mute"
+        if es_mute:
+            self._cerrar_popup_mute_si_existe()
+        else:
+            self._cerrar_popup_si_existe()
+        es_critico = nivel == "critico"
+        if es_mute:
+            color_fondo, color_franja = COLORS["warning_dim"], COLORS["warning"]
+        elif es_critico:
+            color_fondo, color_franja = COLORS["danger"], "#8E2418"
+        else:
+            color_fondo, color_franja = COLORS["accent_dark"], COLORS["accent_glow"]
+        popup = tk.Toplevel(self.root)
+        popup.title("MDY Call Reminder")
+        ancho_p, alto_p = (360, 190) if es_critico else (340, 170)
+        pantalla_w = popup.winfo_screenwidth()
+        pantalla_h = popup.winfo_screenheight()
+        pos_x = (pantalla_w - ancho_p) // 2
+        pos_y = (pantalla_h - alto_p) // 2
+        popup.geometry(f"{ancho_p}x{alto_p}+{pos_x}+{pos_y}")
+        popup.attributes("-topmost", True)
+        popup.configure(bg=color_fondo)
+        popup.overrideredirect(True)
+        popup.update_idletasks()
+        popup.lift()
+        popup.focus_force()
+        grosor_borde = 4 if es_critico else 0
+        if grosor_borde:
+            popup.configure(highlightthickness=grosor_borde, highlightbackground="#FFD166",
+                            highlightcolor="#FFD166")
+        tk.Frame(popup, bg=color_franja, height=6 if es_critico else 5).pack(fill="x")
+        contenido = tk.Frame(popup, bg=color_fondo)
+        contenido.pack(fill="both", expand=True, padx=22, pady=16)
+        color_texto_principal = "#FFFFFF" if es_critico else COLORS["text"]
+        color_texto_secundario = "#FFE3E0" if es_critico else COLORS["text_dim"]
+        if es_mute:
+            mensaje = "Microfono en mute"
+        elif es_critico:
+            mensaje = "TIEMPO CRITICO DE ESPERA!"
+        else:
+            mensaje = "Recuerda retomar la llamada"
+        fila_top = tk.Frame(contenido, bg=color_fondo)
+        fila_top.pack(fill="x")
+        insignia_icono(fila_top, "alert" if (es_critico or es_mute) else "bell", tam_caja=30, tam_icono=15,
+                      bg_caja=("#A83831" if es_critico else COLORS["card"]),
+                      color_icono=("#FFFFFF" if es_critico else COLORS["accent"]),
+                      bg_exterior=color_fondo).pack(side="left", padx=(0, 10))
+        tk.Label(fila_top, text=mensaje, bg=color_fondo, fg=color_texto_principal,
+                 font=("Segoe UI", 14 if es_critico else 13, "bold"),
+                 wraplength=220, justify="left").pack(side="left")
+        etiqueta_tiempo = "en mute" if es_mute else "en espera"
+        tk.Label(contenido, text=f"{int(segundos)} segundos {etiqueta_tiempo}", bg=color_fondo,
+                 fg=color_texto_secundario, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 14))
+        boton_moderno(contenido, "Entendido", popup.destroy,
+                      primario=not es_critico, peligro=es_critico, ancho=14).pack(anchor="e")
+        if es_mute:
+            self.popup_mute_activo = popup
+        else:
+            self.popup_activo = popup
+        if self.cfg.get("sonido_activado", True):
+            self._reproducir_sonido(critico=es_critico)
+        if self.cfg.get("vibracion_activada", True) and nivel == "critico":
+            self._vibrar_ventana(popup, pos_x, pos_y)
+            self._destellar_borde(popup, color_franja)
+        self._programar_desvanecimiento(popup, 8000)
+
+    def _cerrar_popup_si_existe(self):
+        if self.popup_activo is not None:
+            try:
+                self.popup_activo.destroy()
+            except Exception:
+                pass
+            self.popup_activo = None
+
+    def _cerrar_popup_mute_si_existe(self):
+        if getattr(self, "popup_mute_activo", None) is not None:
+            try:
+                self.popup_mute_activo.destroy()
+            except Exception:
+                pass
+            self.popup_mute_activo = None
+
+    def _programar_desvanecimiento(self, popup, ms_restantes, paso=200):
+        if not popup.winfo_exists():
+            return
+        if ms_restantes <= 0:
+            try:
+                alpha = popup.attributes("-alpha")
+                alpha = max(0.0, alpha - 0.08)
+                popup.attributes("-alpha", alpha)
+                if alpha <= 0:
+                    popup.destroy()
+                    if self.popup_activo is popup:
+                        self.popup_activo = None
+                    return
+            except Exception:
+                popup.destroy()
+                return
+            popup.after(paso, lambda: self._programar_desvanecimiento(popup, 0, paso))
+        else:
+            popup.after(paso, lambda: self._programar_desvanecimiento(popup, ms_restantes - paso, paso))
+
+    def _reproducir_sonido(self, critico=False):
+        try:
+            if IS_WINDOWS:
+                import winsound
+                frecuencia = 1200 if critico else 900
+                duracion = 350 if critico else 200
+                winsound.Beep(frecuencia, duracion)
+                if critico:
+                    winsound.Beep(1500, 250)
+            else:
+                print("\a")
+        except Exception as e:
+            print("No se pudo reproducir sonido:", e)
+
+    def _vibrar_ventana(self, ventana, x, y, veces=10, desplazamiento=10):
+        def paso(i, dx):
+            if not ventana.winfo_exists():
+                return
+            if i <= 0:
+                ventana.geometry(f"+{x}+{y}")
+                return
+            ventana.geometry(f"+{x + dx}+{y}")
+            ventana.after(35, lambda: paso(i - 1, -dx))
+        paso(veces, desplazamiento)
+
+    def _destellar_borde(self, ventana, color_normal, veces=6):
+        colores = ["#FFD166", color_normal]
+        def paso(i):
+            if not ventana.winfo_exists():
+                return
+            try:
+                ventana.configure(highlightbackground=colores[i % 2], highlightcolor=colores[i % 2])
+            except Exception:
+                return
+            if i <= 0:
+                return
+            ventana.after(220, lambda: paso(i - 1))
+        paso(veces)
+
+    # -------------------------------------------------
+    # REGISTRO EN GOOGLE SHEETS
+    # -------------------------------------------------
+    def _registrar_evento(self, tipo_evento, duracion_seg):
+        if self.worksheet is None:
+            return None
+        fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        estado_inicial = "PENDIENTE" if tipo_evento == "ESPERA" else ""
+        try:
+            self.worksheet.append_row([
+                self.usuario, self.nombre_agente, self.campana, fecha_hora,
+                tipo_evento, duracion_seg, estado_inicial, "",
+            ])
+            try:
+                todas = self.worksheet.get_all_values()
+                return len(todas)
+            except Exception:
+                return None
+        except Exception as e:
+            print("Error al registrar en Google Sheets:", e)
+            return None
+
+    # -------------------------------------------------
+    # ADMIN
+    # -------------------------------------------------
+    def abrir_login_admin(self):
+        usuario = simpledialog.askstring("Acceso administrador", "Usuario administrador:")
+        if usuario is None:
+            return
+        password = simpledialog.askstring("Acceso administrador", "Contrasena:", show="*")
+        if password is None:
+            return
+        if usuario == self.cfg.get("admin_usuario") and hash_password(password) == self.cfg.get("admin_password_hash"):
+            self._abrir_panel_configuracion()
+        else:
+            messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
+
+    def _confirmar_password_admin(self, parent=None):
+        """Reconfirma la contrasena de administrador. Se usa como paso extra
+        de aprobacion antes de crear un perfil Ejecutivo, para evitar la
+        creacion de perfiles innecesarios."""
+        password = simpledialog.askstring(
+            "Confirmar administrador",
+            "Crear un perfil Ejecutivo requiere aprobacion de administrador.\nIngresa la contrasena de administrador para confirmar:",
+            show="*", parent=parent or self.root)
+        if password is None:
+            return False
+        if hash_password(password) != self.cfg.get("admin_password_hash"):
+            messagebox.showerror("Acceso denegado", "Contrasena de administrador incorrecta.", parent=parent or self.root)
+            return False
+        return True
+
+    def _abrir_panel_configuracion(self):
+        panel = tk.Toplevel(self.root)
+        panel.title("Configuracion - MDY Call Reminder")
+        panel.configure(bg=COLORS["bg"])
+        ancho_p, alto_p = 560, 700
+        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=480, centrar_en=self.root)
+        panel.grab_set()
+        header = tk.Frame(panel, bg=COLORS["bg_header"], height=52)
+        header.pack(fill="x", side="top")
+        header.pack_propagate(False)
+        logo_frame = tk.Frame(header, bg=COLORS["bg_header"])
+        logo_frame.pack(side="left", padx=16, pady=8)
+        insignia_icono(logo_frame, "settings", tam_caja=32, tam_icono=16, bg_caja=COLORS["card_alt"],
+                      color_icono=COLORS["accent"], bg_exterior=COLORS["bg_header"]).pack(side="left")
+        tk.Label(logo_frame, text=" Configuracion", bg=COLORS["bg_header"],
+                 fg=COLORS["text"], font=("Segoe UI", 13, "bold")).pack(side="left")
+        btn_cerrar = tk.Button(header, text="X", command=panel.destroy,
+                               bg=COLORS["card"], fg=COLORS["text"], activebackground=COLORS["card_alt"],
+                               activeforeground=COLORS["text"], font=FONT_SMALL, bd=0, relief="flat",
+                               cursor="hand2", padx=8, pady=4, highlightthickness=0)
+        btn_cerrar.pack(side="right", padx=16, pady=8)
+        body_wrap = tk.Frame(panel, bg=COLORS["bg_panel"])
+        body_wrap.pack(fill="both", expand=True)
+        canvas_scroll = tk.Canvas(body_wrap, bg=COLORS["bg_panel"], highlightthickness=0)
+        scrollbar = ttk.Scrollbar(body_wrap, orient="vertical", command=canvas_scroll.yview)
+        contenedor = tk.Frame(canvas_scroll, bg=COLORS["bg_panel"])
+        contenedor.bind("<Configure>", lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")))
+        _id_ventana_canvas = canvas_scroll.create_window((0, 0), window=contenedor, anchor="nw", width=ancho_p - 18)
+        canvas_scroll.bind("<Configure>", lambda e: canvas_scroll.itemconfig(_id_ventana_canvas, width=max(e.width - 18, 200)))
+        canvas_scroll.configure(yscrollcommand=scrollbar.set)
+        canvas_scroll.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        def _rueda_mouse(event):
+            canvas_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        canvas_scroll.bind_all("<MouseWheel>", _rueda_mouse)
+        tk.Frame(contenedor, bg=COLORS["bg_panel"], height=14).pack(fill="x")
+        def tarjeta(titulo_seccion, icono="settings"):
+            wrap = tk.Frame(contenedor, bg=COLORS["bg_panel"])
+            wrap.pack(fill="x", padx=18, pady=(6, 4))
+            card_ext, card = tarjeta_redondeada(wrap, COLORS["bg_panel"], COLORS["card"], radio=16)
+            card_ext.pack(fill="x")
+            cab = tk.Frame(card, bg=COLORS["card"])
+            cab.pack(fill="x", padx=16, pady=(14, 4))
+            insignia_icono(cab, icono, tam_caja=26, tam_icono=15, bg_caja=COLORS["accent_dark"],
+                          color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
+            tk.Label(cab, text=titulo_seccion, bg=COLORS["card"], fg=COLORS["text"],
+                     font=FONT_LABEL_BOLD).pack(side="left", padx=8)
+            interior = tk.Frame(card, bg=COLORS["card"], padx=16, pady=8)
+            interior.pack(fill="x")
+            tk.Frame(card, bg=COLORS["card"], height=10).pack(fill="x", side="bottom")
+            def _fijar_altura(_e=None):
+                card.update_idletasks()
+                card_ext.configure(height=card.winfo_reqheight())
+            interior.bind("<Configure>", _fijar_altura)
+            return interior
+        def fila_numero(card, etiqueta, valor_actual):
+            tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+            e = campo_entry_moderno(card, ancho=12)
+            e.insert(0, str(valor_actual))
+            e.pack(anchor="w", ipady=4)
+            return e
+        def fila_check(card, etiqueta, valor_actual):
+            var = tk.BooleanVar(value=valor_actual)
+            fila = tk.Frame(card, bg=COLORS["card"])
+            fila.pack(fill="x", pady=6)
+            tk.Label(fila, text=etiqueta, bg=COLORS["card"], fg=COLORS["text"],
+                     font=FONT_LABEL, anchor="w", justify="left", wraplength=360).pack(side="left", fill="x", expand=True)
+            switch_moderno(fila, var, bg_exterior=COLORS["card"]).pack(side="right")
+            return var
+        card_tiempos = tarjeta("TIEMPOS DE ALERTA", icono="clock")
+        e_primera = fila_numero(card_tiempos, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
+        e_critico = fila_numero(card_tiempos, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
+        e_loop_critico = fila_numero(card_tiempos, "Repetir alerta critica cada (segundos)",
+                                     self.cfg.get("loop_alerta_critica_seg", 30))
+        e_gracia = fila_numero(card_tiempos, "Espera antes de empezar a contar (segundos)",
+                               self.cfg.get("tiempo_espera_inicio_conteo", 10))
+        card_sensibilidad = tarjeta("DETECCION DE VOZ", icono="phone")
+        tk.Label(card_sensibilidad, text="Sensibilidad (0.001 a 0.05)",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+        e_sensibilidad = campo_entry_moderno(card_sensibilidad, ancho=12)
+        e_sensibilidad.insert(0, str(self.cfg.get("umbral_silencio", 0.012)))
+        e_sensibilidad.pack(anchor="w", ipady=4)
+        var_deteccion_audifono = fila_check(card_sensibilidad,
+                                            "Detectar audifono para evitar falsas alertas (cliente hablando)",
+                                            self.cfg.get("usar_deteccion_audifono", True))
+        card_tiempos_mute = tarjeta("TIEMPOS DE ALERTA DE MUTE", icono="clock")
+        e_mute_primera = fila_numero(card_tiempos_mute, "Primera alerta (segundos)",
+                                     self.cfg.get("mute_primera_alerta_seg", 120))
+        e_mute_critico = fila_numero(card_tiempos_mute, "Tiempo critico (segundos)",
+                                     self.cfg.get("mute_tiempo_critico_seg", 300))
+        e_mute_loop = fila_numero(card_tiempos_mute, "Repetir alerta critica cada (segundos)",
+                                  self.cfg.get("mute_loop_alerta_critica_seg", 15))
+        if not PYCAW_AVAILABLE:
+            tk.Label(card_tiempos_mute, text="Falta instalar pycaw/comtypes: la deteccion de mute esta desactivada.",
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w", pady=(6, 0))
+        # NUEVO: semaforo
+        card_semaforo = tarjeta("SEMAFORO DE PENDIENTES", icono="alert")
+        e_verde = fila_numero(card_semaforo, "Verde: falta mas de (minutos)", self.cfg.get("semaforo_verde_min", 30))
+        e_amarillo = fila_numero(card_semaforo, "Amarillo: falta mas de (minutos, 0 = solo rojo si vencio)",
+                                 self.cfg.get("semaforo_amarillo_min", 0))
+        card_agentes = tarjeta("AGENTES", icono="user")
+        tk.Label(card_agentes, text="Crea, edita o elimina los usuarios de los agentes.",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 10))
+        boton_moderno(card_agentes, "Gestionar agentes", self.abrir_gestion_agentes,
+                     primario=True, ancho=28, icono="user").pack(anchor="w", pady=(0, 8))
+        if self.worksheet_agentes is None:
+            tk.Label(card_agentes, text="Sin conexion a la hoja de agentes.",
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w")
+        card_notif = tarjeta("NOTIFICACIONES", icono="bell")
+        var_popup = fila_check(card_notif, "Mensaje pop-up activado", self.cfg["popup_activado"])
+        var_sonido = fila_check(card_notif, "Sonido activado", self.cfg["sonido_activado"])
+        var_vibracion = fila_check(card_notif, "Vibracion activada", self.cfg["vibracion_activada"])
+        card_proceso = tarjeta("PROCESO A MONITOREAR")
+        tk.Label(card_proceso, text="Selecciona de la lista de procesos en ejecucion",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+        procesos_disponibles = listar_procesos_activos()
+        combo_proceso = ttk.Combobox(card_proceso, style="MDY.TCombobox", values=procesos_disponibles, font=FONT_SUBTITLE)
+        if self.cfg["proceso_monitoreado"]:
+            combo_proceso.set(self.cfg["proceso_monitoreado"])
+        combo_proceso.pack(fill="x", pady=(0, 4), ipady=4)
+        def refrescar_procesos():
+            combo_proceso["values"] = listar_procesos_activos()
+        boton_moderno(card_proceso, "Actualizar lista", refrescar_procesos, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
+        card_url = tarjeta("PAGINA O VENTANA PERMITIDA")
+        tk.Label(card_url, text="Selecciona de las ventanas abiertas actualmente",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+        ventanas_disponibles = listar_titulos_ventana()
+        combo_url = ttk.Combobox(card_url, style="MDY.TCombobox", values=ventanas_disponibles, font=FONT_SUBTITLE)
+        if self.cfg["url_permitida"]:
+            combo_url.set(self.cfg["url_permitida"])
+        combo_url.pack(fill="x", pady=(0, 4), ipady=4)
+        def refrescar_ventanas():
+            combo_url["values"] = listar_titulos_ventana()
+        boton_moderno(card_url, "Actualizar lista", refrescar_ventanas, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
+        card_admin = tarjeta("CREDENCIALES DE ADMINISTRADOR", icono="lock")
+        tk.Label(card_admin, text="Nuevo usuario administrador (opcional)",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+        e_nuevo_usuario = campo_entry_moderno(card_admin, ancho=30)
+        e_nuevo_usuario.pack(fill="x", ipady=4)
+        tk.Label(card_admin, text="Nueva contrasena (opcional)",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(10, 3))
+        e_nueva_pass = campo_entry_moderno(card_admin, ancho=30)
+        e_nueva_pass.configure(show="*")
+        e_nueva_pass.pack(fill="x", ipady=4)
+        var_autoarranque = fila_check(card_admin, "Iniciar automaticamente con Windows", self.cfg.get("autoarranque", True))
+        tk.Frame(contenedor, bg=COLORS["bg_panel"], height=18).pack(fill="x")
+        def guardar():
+            try:
+                self.cfg["primera_alerta_seg"] = int(e_primera.get())
+                self.cfg["tiempo_critico_seg"] = int(e_critico.get())
+                self.cfg["loop_alerta_critica_seg"] = int(e_loop_critico.get())
+                self.cfg["tiempo_espera_inicio_conteo"] = int(e_gracia.get())
+                self.cfg["mute_primera_alerta_seg"] = int(e_mute_primera.get())
+                self.cfg["mute_tiempo_critico_seg"] = int(e_mute_critico.get())
+                self.cfg["mute_loop_alerta_critica_seg"] = int(e_mute_loop.get())
+                self.cfg["semaforo_verde_min"] = int(e_verde.get())
+                self.cfg["semaforo_amarillo_min"] = int(e_amarillo.get())
+            except ValueError:
+                messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.")
+                return
+            try:
+                sensibilidad = float(e_sensibilidad.get())
+                if sensibilidad <= 0:
+                    raise ValueError
+                self.cfg["umbral_silencio"] = sensibilidad
+            except ValueError:
+                messagebox.showerror("Error", "La sensibilidad debe ser un numero decimal mayor a 0.")
+                return
+            self.cfg["popup_activado"] = var_popup.get()
+            self.cfg["sonido_activado"] = var_sonido.get()
+            self.cfg["vibracion_activada"] = var_vibracion.get()
+            self.cfg["proceso_monitoreado"] = combo_proceso.get().strip()
+            self.cfg["url_permitida"] = combo_url.get().strip()
+            self.cfg["autoarranque"] = var_autoarranque.get()
+            self.cfg["usar_deteccion_audifono"] = var_deteccion_audifono.get()
+            nuevo_usuario = e_nuevo_usuario.get().strip()
+            nueva_pass = e_nueva_pass.get().strip()
+            if nuevo_usuario:
+                self.cfg["admin_usuario"] = nuevo_usuario
+            if nueva_pass:
+                self.cfg["admin_password_hash"] = hash_password(nueva_pass)
+            guardar_config(self.cfg)
+            configurar_autoarranque(self.cfg["autoarranque"])
+            if self.monitor:
+                self.monitor.cfg = self.cfg
+            if hasattr(self, "barra_tiempo"):
+                self.barra_tiempo.configure(maximum=max(self.cfg["tiempo_critico_seg"], 1))
+            messagebox.showinfo("Configuracion", "Cambios guardados correctamente.")
+            canvas_scroll.unbind_all("<MouseWheel>")
+            panel.destroy()
+        footer = tk.Frame(panel, bg=COLORS["status_bar"], height=58)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
+        boton_moderno(footer, "Guardar configuracion", guardar, primario=True, ancho=30, icono="check").pack(pady=11, padx=20, fill="x")
+        def _al_cerrar():
+            canvas_scroll.unbind_all("<MouseWheel>")
+            panel.destroy()
+        panel.protocol("WM_DELETE_WINDOW", _al_cerrar)
+        btn_cerrar.configure(command=_al_cerrar)
+
+    # -------------------------------------------------
+    # GESTION DE AGENTES
+    # -------------------------------------------------
+    def abrir_gestion_agentes(self):
+        if self.worksheet_agentes is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Gestion de Agentes - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 760, 520, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "user", "Gestion de agentes", "Usuarios y contrasenas de los agentes")
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Agentes.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
+                        foreground=COLORS["text"], rowheight=26, borderwidth=0, font=FONT_LABEL)
+        style.configure("Agentes.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
+                        font=FONT_LABEL_BOLD, relief="flat")
+        style.map("Agentes.Treeview", background=[("selected", COLORS["card_selected"])])
+        cols = ("usuario", "nombre", "campana", "fecha", "debe_cambiar", "rol")
+        tabla = ttk.Treeview(win, columns=cols, show="headings", style="Agentes.Treeview", height=14)
+        encabezados = {"usuario": "Usuario", "nombre": "Nombre del Agente", "campana": "Campana",
+                       "fecha": "Fecha de Alta", "debe_cambiar": "Debe Cambiar Clave", "rol": "Rol"}
+        anchos = {"usuario": 110, "nombre": 160, "campana": 110, "fecha": 130, "debe_cambiar": 100, "rol": 90}
+        for c in cols:
+            tabla.heading(c, text=encabezados[c])
+            tabla.column(c, width=anchos[c], anchor="w")
+        tabla.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+        def refrescar_tabla():
+            tabla.delete(*tabla.get_children())
+            for registro in listar_agentes(self.worksheet_agentes):
+                tabla.insert("", "end", values=(
+                    registro.get("Usuario", ""), registro.get("Nombre del Agente", ""),
+                    registro.get("Campana", ""), registro.get("Fecha de Alta", ""),
+                    registro.get("Debe Cambiar Clave", ""), rol_de_registro(registro)))
+        refrescar_tabla()
+        def usuario_seleccionado():
+            sel = tabla.selection()
+            if not sel:
+                messagebox.showinfo("Seleccion requerida", "Selecciona un agente.", parent=win)
+                return None
+            return tabla.item(sel[0], "values")[0]
+        def dialogo_agente(modo, registro=None, fila=None):
+            dlg = tk.Toplevel(win)
+            dlg.title("Nuevo agente" if modo == "nuevo" else "Editar agente")
+            dlg.configure(bg=COLORS["bg"])
+            configurar_ventana(dlg, 380, 560, ancho_min=340, alto_min=460, centrar_en=win)
+            dlg.grab_set()
+            dlg.transient(win)
+            card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
+            card.pack(fill="both", expand=True, padx=16, pady=16)
+            def campo(etiqueta, valor="", solo_lectura=False):
+                tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                         font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
+                e = campo_entry_moderno(card, ancho=28)
+                e.insert(0, valor)
+                if solo_lectura:
+                    e.configure(state="disabled")
+                e.pack(fill="x", ipady=5)
+                return e
+            e_usuario = campo("Usuario", registro.get("Usuario", "") if registro else "",
+                              solo_lectura=(modo == "editar"))
+            e_nombre = campo("Nombre del Agente", registro.get("Nombre del Agente", "") if registro else "")
+            e_campana = campo("Campana", registro.get("Campana", "") if registro else "")
+            etiqueta_clave = "Contrasena generica inicial" if modo == "nuevo" else "Nueva contrasena (opcional)"
+            e_clave = campo(etiqueta_clave, "")
+            e_clave.configure(show="*")
+            tk.Label(card, text="El agente debera cambiarla en su proximo inicio de sesion.",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
+            tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
+            var_rol = tk.StringVar(value=rol_de_registro(registro) if registro else ROL_AGENTE)
+            cb_rol = ttk.Combobox(card, textvariable=var_rol, values=[ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO],
+                                  state="readonly", font=FONT_LABEL)
+            cb_rol.pack(fill="x", ipady=3)
+            def guardar_dialogo():
+                usuario = e_usuario.get().strip()
+                nombre = e_nombre.get().strip()
+                campana_v = e_campana.get().strip()
+                clave = e_clave.get().strip()
+                rol_v = var_rol.get()
+                if not usuario or not nombre or (rol_v != ROL_EJECUTIVO and not campana_v):
+                    messagebox.showwarning("Validacion", "Usuario, nombre y campana son obligatorios.", parent=dlg)
+                    return
+                if rol_v == ROL_EJECUTIVO and not self._confirmar_password_admin(dlg):
+                    return
+                if modo == "nuevo":
+                    if not clave:
+                        messagebox.showwarning("Validacion", "Define una contrasena generica inicial.", parent=dlg)
+                        return
+                    fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
+                    if fila_existente is not None:
+                        messagebox.showerror("Usuario existente", "Ya existe un agente con ese usuario.", parent=dlg)
+                        return
+                    ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v)
+                    if ok:
+                        messagebox.showinfo("Agente creado",
+                                            f"Agente creado.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
+                                            parent=win)
+                    else:
+                        messagebox.showerror("Error", "No se pudo crear el agente.", parent=dlg)
+                else:
+                    ok = actualizar_agente(self.worksheet_agentes, fila, nombre=nombre, campana=campana_v,
+                                           password_plano=(clave if clave else None),
+                                           debe_cambiar=("Si" if clave else None), rol=rol_v)
+                    if ok and clave:
+                        messagebox.showinfo("Contrasena restablecida",
+                                            f"Nueva contrasena para {usuario}: {clave}", parent=win)
+                if ok:
+                    refrescar_tabla()
+                    dlg.destroy()
+                elif modo != "nuevo":
+                    messagebox.showerror("Error", "No se pudo actualizar el agente.", parent=dlg)
+            boton_moderno(card, "Guardar", guardar_dialogo, primario=True, ancho=24, icono="check").pack(pady=(16, 0), fill="x")
+        def nuevo_agente():
+            dialogo_agente("nuevo")
+        def editar_agente():
+            usuario = usuario_seleccionado()
+            if not usuario:
+                return
+            fila, registro = buscar_agente(self.worksheet_agentes, usuario)
+            if registro is None:
+                messagebox.showerror("Error", "No se encontro el agente.", parent=win)
+                return
+            dialogo_agente("editar", registro=registro, fila=fila)
+        def eliminar_agente_seleccionado():
+            usuario = usuario_seleccionado()
+            if not usuario:
+                return
+            if not messagebox.askyesno("Confirmar eliminacion", f"Eliminar al agente '{usuario}'?", parent=win):
+                return
+            fila, _ = buscar_agente(self.worksheet_agentes, usuario)
+            if fila and eliminar_agente(self.worksheet_agentes, fila):
+                refrescar_tabla()
+            else:
+                messagebox.showerror("Error", "No se pudo eliminar el agente.", parent=win)
+        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera.pack(fill="x", padx=18, pady=(0, 16))
+        boton_moderno(botonera, "+ Nuevo agente", nuevo_agente, primario=True, ancho=18).pack(side="left", padx=(0, 6))
+        boton_moderno(botonera, "Editar / Restablecer clave", editar_agente, primario=False, ancho=24).pack(side="left", padx=6)
+        boton_moderno(botonera, "Eliminar", eliminar_agente_seleccionado, primario=False, peligro=True, ancho=14).pack(side="left", padx=6)
+        boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
+
+    # -------------------------------------------------
+    # MI BITACORA
+    # -------------------------------------------------
+    def abrir_mi_bitacora(self):
+        if self.worksheet_bitacora is None:
+            self.worksheet_bitacora = conectar_hoja_bitacora()
+        if self.worksheet_bitacora is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de bitacora.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Mi Bitacora - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 900, 560, ancho_min=700, alto_min=420, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "calendar", "Mi bitacora",
+                          f"Registros guardados por: {self.nombre_agente or self.usuario}")
+        filtros = tk.Frame(win, bg=COLORS["bg"])
+        filtros.pack(fill="x", padx=18, pady=(0, 10))
+        hoy = date.today()
+        var_filtrar_fecha = tk.BooleanVar(value=False)
+        var_dia = tk.StringVar(value=str(hoy.day))
+        var_mes = tk.StringVar(value=str(hoy.month))
+        var_anio = tk.StringVar(value=str(hoy.year))
+        tk.Label(filtros, text="Filtrar por fecha:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        chk_fecha = tk.Checkbutton(filtros, variable=var_filtrar_fecha, bg=COLORS["bg"],
+                                   activebackground=COLORS["bg"], selectcolor=COLORS["card"])
+        chk_fecha.grid(row=0, column=1, sticky="w")
+        dias = [str(d) for d in range(1, 32)]
+        meses = [str(m) for m in range(1, 13)]
+        anios = [str(a) for a in range(hoy.year - 3, hoy.year + 1)]
+        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia.grid(row=0, column=2, padx=(2, 2))
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
+        cb_mes.grid(row=0, column=4, padx=(2, 2))
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=5)
+        cb_anio.grid(row=0, column=6, padx=(2, 10))
+        def ajustar_dias_disponibles():
+            try:
+                _, ultimo_dia = calendar_mod.monthrange(int(var_anio.get()), int(var_mes.get()))
+            except Exception:
+                ultimo_dia = 31
+            cb_dia["values"] = [str(d) for d in range(1, ultimo_dia + 1)]
+            if int(var_dia.get() or 1) > ultimo_dia:
+                var_dia.set(str(ultimo_dia))
+        tk.Label(filtros, text="SN de llamada:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=7, sticky="w", padx=(10, 8))
+        e_filtro_llamante = campo_entry_moderno(filtros, ancho=16)
+        e_filtro_llamante.grid(row=0, column=8, padx=(0, 10))
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Bitacora.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
+                        foreground=COLORS["text"], rowheight=26, borderwidth=0, font=FONT_LABEL)
+        style.configure("Bitacora.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
+                        font=FONT_LABEL_BOLD, relief="flat")
+        style.map("Bitacora.Treeview", background=[("selected", COLORS["card_selected"])])
+        cols = ("guardado", "modificado", "llamante", "customer_id", "motivo", "notas", "solucion")
+        encabezados = {"guardado": "Fecha y hora de guardado", "modificado": "Ultima modificacion",
+                       "llamante": "SN de llamada", "customer_id": "Customer ID", "motivo": "Motivo de llamada",
+                       "notas": "Notas de la llamada", "solucion": "solucion"}
+        anchos = {"guardado": 140, "modificado": 140, "llamante": 100, "customer_id": 100,
+                  "motivo": 140, "notas": 180, "solucion": 140}
+        tabla_frame = tk.Frame(win, bg=COLORS["bg"])
+        tabla_frame.pack(fill="both", expand=True, padx=18)
+        tabla = ttk.Treeview(tabla_frame, columns=cols, show="headings", style="Bitacora.Treeview", height=14)
+        for c in cols:
+            tabla.heading(c, text=encabezados[c])
+            tabla.column(c, width=anchos[c], anchor="w")
+        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        tabla.configure(yscrollcommand=scroll_y.set)
+        tabla.pack(side="left", fill="both", expand=True)
+        scroll_y.pack(side="right", fill="y")
+        lbl_vacio = tk.Label(win, text="No hay registros para los filtros seleccionados.",
+                             bg=COLORS["bg"], fg=COLORS["text_muted"], font=FONT_LABEL)
+        registros_actuales = {}
+        def refrescar_tabla():
+            tabla.delete(*tabla.get_children())
+            registros_actuales.clear()
+            lbl_vacio.pack_forget()
+            fecha_filtro = None
+            if var_filtrar_fecha.get():
+                try:
+                    fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
+                except Exception:
+                    messagebox.showwarning("Fecha invalida", "La fecha seleccionada no es valida.", parent=win)
+                    return
+            sn_filtro = e_filtro_llamante.get().strip()
+            registros = listar_bitacora_usuario(self.worksheet_bitacora, self.usuario,
+                                                fecha=fecha_filtro, sn_llamada=sn_filtro or None)
+            for registro in registros:
+                iid = str(registro["_fila"])
+                tabla.insert("", "end", iid=iid, values=(
+                    registro.get("Fecha y hora de guardado", ""),
+                    registro.get("Fecha de ultima modificacion", ""),
+                    registro.get("SN de llamada", ""),
+                    registro.get("Customer ID", ""),
+                    registro.get("Motivo de llamada", ""),
+                    registro.get("Notas de la llamada", ""),
+                    registro.get("solucion", "")))
+                registros_actuales[iid] = registro
+            if not registros:
+                lbl_vacio.pack(anchor="w", padx=18, pady=(4, 0))
+        refrescar_tabla()
+        def on_cambio_mes_o_anio(_evt=None):
+            ajustar_dias_disponibles()
+            refrescar_tabla()
+        cb_dia.bind("<<ComboboxSelected>>", lambda _e: refrescar_tabla())
+        cb_mes.bind("<<ComboboxSelected>>", on_cambio_mes_o_anio)
+        cb_anio.bind("<<ComboboxSelected>>", on_cambio_mes_o_anio)
+        chk_fecha.config(command=refrescar_tabla)
+        e_filtro_llamante.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        def editar_seleccionado():
+            sel = tabla.selection()
+            if not sel:
+                messagebox.showinfo("Seleccion requerida", "Selecciona un registro.", parent=win)
+                return
+            registro = registros_actuales.get(sel[0])
+            if registro is None:
+                return
+            dlg = tk.Toplevel(win)
+            dlg.title("Editar registro de bitacora")
+            dlg.configure(bg=COLORS["bg"])
+            configurar_ventana(dlg, 420, 620, ancho_min=360, alto_min=500, centrar_en=win)
+            dlg.grab_set()
+            dlg.transient(win)
+            card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
+            card.pack(fill="both", expand=True, padx=16, pady=16)
+            tk.Label(card, text=f"Guardado: {registro.get('Fecha y hora de guardado', '')}",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=FONT_LABEL).pack(anchor="w")
+            tk.Label(card, text=f"Ultima modificacion: {registro.get('Fecha de ultima modificacion', '')}",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=FONT_LABEL).pack(anchor="w", pady=(0, 10))
+            def campo_simple(etiqueta, valor=""):
+                tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                         font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
+                e = campo_entry_moderno(card, ancho=32)
+                e.insert(0, valor)
+                e.pack(fill="x", ipady=5)
+                return e
+            def campo_multilinea(etiqueta, valor="", alto=4):
+                tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                         font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
+                t = campo_texto_transparente(card, COLORS["card"], alto=alto, ancho=32)
+                t.insert("1.0", valor)
+                t.pack(fill="x")
+                return t
+            e_llamante = campo_simple("SN de llamada", registro.get("SN de llamada", ""))
+            e_customer_id = campo_simple("Customer ID", registro.get("Customer ID", ""))
+            e_motivo = campo_simple("Motivo de llamada", registro.get("Motivo de llamada", ""))
+            t_notas = campo_multilinea("Notas de la llamada", registro.get("Notas de la llamada", ""), alto=4)
+            t_solucion = campo_multilinea("solucion", registro.get("solucion", ""), alto=3)
+            def guardar_edicion():
+                ok = actualizar_registro_bitacora(self.worksheet_bitacora, registro["_fila"],
+                                                  sn_llamada=e_llamante.get(), customer_id=e_customer_id.get(),
+                                                  motivo=e_motivo.get(),
+                                                  notas=t_notas.get("1.0", "end").strip(),
+                                                  remedio=t_solucion.get("1.0", "end").strip())
+                if ok:
+                    messagebox.showinfo("Bitacora", "Registro actualizado.", parent=win)
+                    dlg.destroy()
+                    refrescar_tabla()
+                else:
+                    messagebox.showerror("Error", "No se pudo actualizar el registro.", parent=dlg)
+            boton_moderno(card, "Guardar cambios", guardar_edicion, primario=True, ancho=24, icono="check").pack(pady=(16, 0), fill="x")
+        tabla.bind("<Double-1>", lambda _e: editar_seleccionado())
+        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera.pack(fill="x", padx=18, pady=(12, 16))
+        boton_moderno(botonera, "Editar seleccionado", editar_seleccionado, primario=True, ancho=22).pack(side="left", padx=(0, 6))
+        boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
+        tk.Label(botonera, text="Doble clic en una fila para editarla",
+                 bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(side="left", padx=12)
+
+    # -------------------------------------------------
+    # AGENDA
+    # -------------------------------------------------
+    def _iniciar_ciclo_agenda(self):
+        if not hasattr(self, "recordatorios_cache"):
+            self.recordatorios_cache = []
+        self._refrescar_agenda_desde_sheet()
+        self._programar_refresco_agenda()
+        self._programar_chequeo_alarmas_agenda()
+
+    def _programar_refresco_agenda(self):
+        self.root.after(900000, self._ciclo_refresco_agenda)
+
+    def _ciclo_refresco_agenda(self):
+        if not self.usuario or self.rol_actual == ROL_SUPERVISOR:
+            return
+        self._refrescar_agenda_desde_sheet()
+        self._programar_refresco_agenda()
+
+    def _programar_chequeo_alarmas_agenda(self):
+        self.root.after(30000, self._ciclo_chequeo_alarmas_agenda)
+
+    def _ciclo_chequeo_alarmas_agenda(self):
+        if not self.usuario or self.rol_actual == ROL_SUPERVISOR:
+            return
+        self._chequear_alarmas_agenda()
+        self._programar_chequeo_alarmas_agenda()
+
+    def _refrescar_agenda_desde_sheet(self):
+        if self.worksheet_agenda is None:
+            self.worksheet_agenda = conectar_hoja_agenda()
+        def trabajo():
+            datos = listar_recordatorios_usuario(self.worksheet_agenda, self.usuario)
+            def aplicar():
+                self.recordatorios_cache = datos
+                self._renderizar_lista_agenda()
+                self._renderizar_pendientes_hoy()
+                self._actualizar_donut_asesor_periodo(getattr(self, "_donut_periodo_actual", "dia"))
+            self.root.after(0, aplicar)
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _renderizar_lista_agenda(self):
+        if not hasattr(self, "frame_lista_agenda") or not self.frame_lista_agenda.winfo_exists():
+            return
+        if hasattr(self, "_cal_redibujar"):
+            self._cal_redibujar()
+
+    def _construir_calendario_agenda(self, parent):
+        BG = COLORS["card"]
+        FG = COLORS["text"]
+        FG_DIM = COLORS["text_muted"]
+        ACCENT = COLORS["accent"]
+        DANGER = COLORS["danger"]
+        BORDER = COLORS["border"]
+        HOY_BG = COLORS["accent_dark"]
+        SEL_BG = COLORS.get("card_selected", "#2A3A2A")
+        hoy = date.today()
+        estado = {"anio": hoy.year, "mes": hoy.month, "dia_sel": None}
+        nav = tk.Frame(parent, bg=BG)
+        nav.pack(fill="x", padx=6, pady=(4, 2))
+        lbl_mes_anio = tk.Label(nav, text="", bg=BG, fg=FG, font=("Segoe UI", 9, "bold"))
+        lbl_mes_anio.pack(side="left", padx=(4, 0))
+        btn_next = tk.Label(nav, text=">", bg=BG, fg=ACCENT, font=("Segoe UI", 13, "bold"), cursor="hand2")
+        btn_next.pack(side="right", padx=4)
+        btn_prev = tk.Label(nav, text="<", bg=BG, fg=ACCENT, font=("Segoe UI", 13, "bold"), cursor="hand2")
+        btn_prev.pack(side="right")
+        cal_canvas = tk.Canvas(parent, height=160, bg=BG, highlightthickness=0, bd=0)
+        cal_canvas.pack(fill="x", padx=6, pady=(0, 4))
+        NOMBRES_DIA = ["Lu", "Ma", "Mi", "Ju", "Vi", "Sa", "Do"]
+        MESES_ES = ["Enero","Febrero","Marzo","Abril","Mayo","Junio",
+                    "Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"]
+        def _dias_con_evento():
+            resultado = {}
+            for r in getattr(self, "recordatorios_cache", []):
+                fdt = r.get("_fecha_dt")
+                if fdt and fdt.year == estado["anio"] and fdt.month == estado["mes"]:
+                    d = fdt.date()
+                    resultado.setdefault(d, []).append(r)
+            return resultado
+        def _redibujar():
+            cal_canvas.delete("all")
+            lbl_mes_anio.config(text=f"{MESES_ES[estado['mes']-1]} {estado['anio']}")
+            dias_evento = _dias_con_evento()
+            CAL_W = cal_canvas.winfo_width()
+            if CAL_W < 14: CAL_W = 182
+            CELL_W = CAL_W // 7
+            CAL_H = cal_canvas.winfo_height()
+            if CAL_H < 14: CAL_H = 160
+            CELL_H = CAL_H // 7
+            for col, nombre in enumerate(NOMBRES_DIA):
+                x = col * CELL_W + CELL_W // 2
+                y = CELL_H // 2
+                color = DANGER if col == 6 else FG_DIM
+                cal_canvas.create_text(x, y, text=nombre, font=("Segoe UI", 7, "bold"), fill=color)
+            primer_dia = date(estado["anio"], estado["mes"], 1)
+            offset = primer_dia.weekday()
+            _, total_dias = calendar_mod.monthrange(estado["anio"], estado["mes"])
+            for num in range(1, total_dias + 1):
+                celda = num - 1 + offset
+                fila = celda // 7 + 1
+                col = celda % 7
+                x0 = col * CELL_W
+                y0 = fila * CELL_H
+                xc = x0 + CELL_W // 2
+                yc = y0 + CELL_H // 2
+                d = date(estado["anio"], estado["mes"], num)
+                es_hoy = (d == hoy)
+                es_sel = (estado["dia_sel"] == d)
+                tiene_ev = d in dias_evento
+                if es_sel:
+                    cal_canvas.create_rectangle(x0+1, y0+1, x0+CELL_W-1, y0+CELL_H-1,
+                                                fill=SEL_BG, outline="", tags=f"dia_{num}")
+                elif es_hoy:
+                    cal_canvas.create_rectangle(x0+1, y0+1, x0+CELL_W-1, y0+CELL_H-1,
+                                                fill=HOY_BG, outline="", tags=f"dia_{num}")
+                color_txt = ACCENT if es_hoy else (FG if col < 6 else DANGER)
+                peso = "bold" if es_hoy else "normal"
+                cal_canvas.create_text(xc, yc - 2, text=str(num),
+                                       font=("Segoe UI", 8, peso), fill=color_txt, tags=f"dia_{num}")
+                if tiene_ev:
+                    cal_canvas.create_oval(xc - 2, yc + 5, xc + 2, yc + 9,
+                                           fill=ACCENT, outline="", tags=f"dia_{num}")
+        def _dia_desde_xy(x, y):
+            w = cal_canvas.winfo_width()
+            h = cal_canvas.winfo_height()
+            if w < 14: w = 182
+            if h < 14: h = 160
+            cw = w // 7
+            ch = h // 7
+            col_c = x // cw
+            fila_c = y // ch
+            if fila_c == 0:
+                return None
+            primer_dia = date(estado["anio"], estado["mes"], 1)
+            off = primer_dia.weekday()
+            _, total = calendar_mod.monthrange(estado["anio"], estado["mes"])
+            idx = (fila_c - 1) * 7 + col_c - off + 1
+            if 1 <= idx <= total:
+                return date(estado["anio"], estado["mes"], idx)
+            return None
+        def _on_click(event):
+            d = _dia_desde_xy(event.x, event.y)
+            if d is None: return
+            estado["dia_sel"] = d
+            self._fecha_dia_sel = d
+            _redibujar()
+            self._renderizar_pendientes_hoy(fecha=d)
+            try:
+                self._actualizar_anillos_cumplimiento()
+            except Exception:
+                pass
+        def _on_right_click(event):
+            d = _dia_desde_xy(event.x, event.y)
+            if d is None: return
+            estado["dia_sel"] = d
+            self._fecha_dia_sel = d
+            _redibujar()
+            try:
+                self._actualizar_anillos_cumplimiento()
+            except Exception:
+                pass
+            self.abrir_agendar_recordatorio(fecha_inicial=d)
+        cal_canvas.bind("<Button-1>", _on_click)
+        cal_canvas.bind("<Button-3>", _on_right_click)
+        cal_canvas.bind("<Button-2>", _on_right_click)
+        cal_canvas.bind("<Configure>", lambda _e: _redibujar())
+        self._cal_redibujar = _redibujar
+        def _mes_anterior():
+            m, a = estado["mes"], estado["anio"]
+            if m == 1: estado["mes"], estado["anio"] = 12, a - 1
+            else: estado["mes"] = m - 1
+            estado["dia_sel"] = None
+            self._renderizar_pendientes_hoy()
+            _redibujar()
+        def _mes_siguiente():
+            m, a = estado["mes"], estado["anio"]
+            if m == 12: estado["mes"], estado["anio"] = 1, a + 1
+            else: estado["mes"] = m + 1
+            estado["dia_sel"] = None
+            self._renderizar_pendientes_hoy()
+            _redibujar()
+        btn_prev.bind("<Button-1>", lambda _e: _mes_anterior())
+        btn_next.bind("<Button-1>", lambda _e: _mes_siguiente())
+        _redibujar()
+
+    def _chequear_alarmas_agenda(self):
+        ahora = datetime.now()
+        for r in list(self.recordatorios_cache):
+            if str(r.get("Notificado", "")).strip().lower() in ("si", "yes", "true"):
+                continue
+            fecha_evento = r.get("_fecha_dt")
+            if fecha_evento is None:
+                continue
+            try:
+                anticipacion = int(float(r.get("Anticipacion (minutos)", 0) or 0))
+            except Exception:
+                anticipacion = 0
+            momento_alerta = fecha_evento - timedelta(minutes=anticipacion)
+            if momento_alerta <= ahora <= fecha_evento + timedelta(hours=2):
+                self._mostrar_alerta_agenda(r)
+                r["Notificado"] = "Si"
+                threading.Thread(target=marcar_recordatorio_notificado,
+                                 args=(self.worksheet_agenda, r.get("_fila")), daemon=True).start()
+
+    def _mostrar_alerta_agenda(self, registro):
+        if self.cfg.get("sonido_activado", True):
+            self._reproducir_sonido(critico=False)
+        BG = COLORS["card"]
+        popup = tk.Toplevel(self.root)
+        popup.title("Recordatorio de agenda")
+        popup.configure(bg=BG)
+        popup.attributes("-topmost", True)
+        configurar_ventana(popup, 400, 320, ancho_min=360, alto_min=280, centrar_en=self.root)
+        popup.grab_set()
+        popup.protocol("WM_DELETE_WINDOW", lambda: None)
+        tk.Frame(popup, bg=COLORS["accent"], height=5).pack(fill="x")
+        insignia_icono(popup, "bell", tam_caja=44, tam_icono=20, bg_caja=COLORS["card"],
+                      color_icono=COLORS["accent"], bg_exterior=BG).pack(pady=(16, 6))
+        tk.Label(popup, text="Recordatorio de agenda", bg=BG, fg=COLORS["accent"],
+                 font=("Segoe UI", 13, "bold"), justify="center").pack(padx=18)
+        fecha_evento = registro.get("_fecha_dt")
+        fecha_txt = fecha_evento.strftime("%d/%m/%Y %H:%M") if fecha_evento else "?"
+        tk.Label(popup, text=f"{titulo_evento(registro)}  -  {fecha_txt}",
+                 bg=BG, fg=COLORS["text"], font=FONT_LABEL_BOLD, wraplength=360,
+                 justify="center").pack(padx=18, pady=(4, 0))
+        tk.Label(popup, text=_formatear_detalle_recordatorio(registro),
+                 bg=BG, fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=360,
+                 justify="center").pack(padx=18, pady=(4, 10))
+        tk.Frame(popup, bg=COLORS["border"], height=1).pack(fill="x", padx=14, pady=(0, 10))
+        OPCIONES_POSPONER = [("1 min", 1), ("5 min", 5), ("10 min", 10),
+                             ("15 min", 15), ("30 min", 30), ("1 hora", 60)]
+        def _posponer(minutos):
+            popup.grab_release()
+            popup.destroy()
+            nueva_hora = datetime.now() + timedelta(minutes=minutos)
+            fila = registro.get("_fila")
+            ws = self.worksheet_agenda
+            def _actualizar():
+                try:
+                    if ws and fila:
+                        ws.update_cell(fila, AGENDA_HEADERS.index("Fecha y hora del evento") + 1,
+                                       nueva_hora.strftime("%Y-%m-%d %H:%M:%S"))
+                        ws.update_cell(fila, AGENDA_HEADERS.index("Anticipacion (minutos)") + 1, "0")
+                        ws.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "No")
+                        ws.update_cell(fila, AGENDA_HEADERS.index("Status") + 1, "Pendiente")
+                    registro["_fecha_dt"] = nueva_hora
+                    registro["Anticipacion (minutos)"] = 0
+                    registro["Notificado"] = "No"
+                    registro["Status"] = "Pendiente"
+                except Exception as e:
+                    log_evento(f"AGENDA: error al posponer: {e}")
+            threading.Thread(target=_actualizar, daemon=True).start()
+        fila_pos = tk.Frame(popup, bg=BG)
+        fila_pos.pack(pady=(0, 12))
+        tk.Label(fila_pos, text="Posponer:", bg=BG, fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).pack(side="left", padx=(0, 10))
+        var_posponer = tk.StringVar(value="Seleccionar tiempo...")
+        cb_posponer = ttk.Combobox(fila_pos, textvariable=var_posponer,
+                                   values=[t for t, _ in OPCIONES_POSPONER],
+                                   state="readonly", font=FONT_LABEL, width=18, justify="center")
+        cb_posponer.pack(side="left", ipady=3)
+        def _on_posponer(_evt=None):
+            sel = var_posponer.get()
+            for texto, mins in OPCIONES_POSPONER:
+                if sel == texto:
+                    _posponer(mins)
+                    return
+        cb_posponer.bind("<<ComboboxSelected>>", _on_posponer)
+        tk.Frame(popup, bg=COLORS["border"], height=1).pack(fill="x", padx=14, pady=(0, 10))
+        def _confirmar_atencion():
+            popup.grab_release()
+            popup.destroy()
+            self._dialogo_confirmar_atencion(registro)
+        boton_moderno(popup, "Confirmar atencion", _confirmar_atencion, primario=True,
+                     ancho=24, icono="check").pack(padx=18, pady=(0, 16))
+
+    def _dialogo_confirmar_atencion(self, registro):
+        BG = COLORS["bg"]
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Confirmar atencion")
+        dlg.configure(bg=BG)
+        configurar_ventana(dlg, 420, 320, ancho_min=360, alto_min=280, centrar_en=self.root)
+        dlg.grab_set()
+        dlg.transient(self.root)
+        dlg.attributes("-topmost", True)
+        badge = insignia_icono(dlg, "check", tam_caja=44, tam_icono=20, bg_caja=COLORS["card"],
+                              color_icono=COLORS["accent"], bg_exterior=BG)
+        badge.pack(pady=(16, 6))
+        tk.Label(dlg, text="Confirmar atencion", bg=BG, fg=COLORS["accent"],
+                 font=("Segoe UI", 13, "bold")).pack(padx=18)
+        fecha_evento = registro.get("_fecha_dt")
+        fecha_txt = fecha_evento.strftime("%d/%m/%Y %H:%M") if fecha_evento else "?"
+        tk.Label(dlg, text=f"{titulo_evento(registro)}  -  {fecha_txt}",
+                 bg=BG, fg=COLORS["text"], font=FONT_LABEL_BOLD, justify="center").pack(padx=18, pady=(2, 10))
+        tk.Label(dlg, text="Codigo de tipificacion de seguimiento *:",
+                 bg=BG, fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(anchor="w", padx=18)
+        e_tipificacion = campo_entry_moderno(dlg, ancho=38)
+        e_tipificacion.pack(fill="x", padx=18, ipady=5, pady=(4, 4))
+        tk.Label(dlg, text="Ingresa el codigo de tipificacion asignado a esta atencion.",
+                 bg=BG, fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", padx=18, pady=(0, 12))
+        lbl_estado = tk.Label(dlg, text="", bg=BG, fg=COLORS["text_dim"], font=FONT_LABEL)
+        lbl_estado.pack(anchor="w", padx=18)
+        def _guardar():
+            cod_tipificacion = e_tipificacion.get().strip()
+            if not cod_tipificacion:
+                messagebox.showwarning("Tipificacion requerida",
+                    "Debes ingresar el codigo de tipificacion.", parent=dlg)
+                return
+            lbl_estado.config(text="Confirmando atencion...", fg=COLORS["accent"])
+            dlg.update_idletasks()
+            fila = registro.get("_fila")
+            ws = self.worksheet_agenda
+            status = "Atencion confirmada"
+            enlace_tipificacion = f"Tipificacion: {cod_tipificacion}"
+            def _sheets():
+                try:
+                    if ws and fila:
+                        actualizar_status_agenda(ws, fila, status, enlace_tipificacion)
+                        ws.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "Si")
+                except Exception as e:
+                    log_evento(f"AGENDA: error al confirmar atencion: {e}")
+            threading.Thread(target=_sheets, daemon=True).start()
+            registro["Status"] = status
+            registro["Enlace evidencia"] = enlace_tipificacion
+            registro["Notificado"] = "Si"
+            lbl_estado.config(text="Atencion confirmada.", fg=COLORS["accent"])
+            dlg.update_idletasks()
+            self.root.after(300, lambda: (self._renderizar_pendientes_hoy(),
+                                          self._actualizar_donut_asesor_periodo(getattr(self, "_donut_periodo_actual", "dia"))))
+            dlg.after(1200, dlg.destroy)
+        boton_moderno(dlg, "Confirmar atencion", _guardar, primario=True,
+                     ancho=24, icono="check").pack(padx=18, pady=(0, 16))
+
+    def abrir_agendar_recordatorio(self, fecha_inicial=None, modo_supervisor=False, callback_refrescar=None):
+        """Crea un recordatorio nuevo. Ya guardado, un recordatorio no se
+        puede editar ni borrar (ver abrir_detalle_seguimiento) - por eso este
+        dialogo ya no recibe un 'registro' existente.
+        modo_supervisor=True agrega un selector de agente y marca el
+        recordatorio como prioritario/exclusivo para ese agente (se ve como
+        "Priorizado" en la vista del agente)."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Agendar pendiente para agente" if modo_supervisor else "Nuevo recordatorio")
+        dlg.configure(bg=COLORS["bg"])
+        configurar_ventana(dlg, 400, 740, ancho_min=360, alto_min=560, centrar_en=self.root)
+        dlg.grab_set()
+        dlg.transient(self.root)
+        encabezado_ventana(dlg, "calendar",
+                          "Agendar pendiente para agente" if modo_supervisor else "Nuevo recordatorio")
+        card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
+        card.pack(fill="both", expand=True, padx=16)
+        var_agente_destino = None
+        mapa_agentes = {}
+        if modo_supervisor:
+            if self.worksheet_agentes is None:
+                self.worksheet_agentes = conectar_hoja_agentes()
+            agentes = listar_agentes(self.worksheet_agentes, campana=self._campana_activa()) if self.worksheet_agentes else []
+            agentes_validos = [a for a in agentes if rol_de_registro(a) == ROL_AGENTE]
+            mapa_agentes = {f"{a.get('Usuario', '')} - {a.get('Nombre del Agente', '')}": a for a in agentes_validos}
+            tk.Label(card, text="Agente *", bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+            var_agente_destino = tk.StringVar(value="")
+            cb_agente = ttk.Combobox(card, textvariable=var_agente_destino, state="readonly",
+                                     values=list(mapa_agentes.keys()), font=FONT_LABEL)
+            cb_agente.pack(fill="x", ipady=4, pady=(0, 12))
+            tk.Label(card, text="Este pendiente se vera como \"Priorizado\" en la vista del agente.",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8),
+                     wraplength=340, justify="left").pack(fill="x", pady=(0, 8))
+        tk.Label(card, text="Titulo del recordatorio *", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+        e_titulo = campo_entry_moderno(card, ancho=30)
+        e_titulo.pack(fill="x", ipady=4, pady=(0, 12))
+        tk.Label(card, text="Tipo de seguimiento *", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+        var_tipo = tk.StringVar(value="Llamada")
+        cb_tipo = ttk.Combobox(card, textvariable=var_tipo, state="readonly",
+                               values=["Llamada", "Correo", "Visita", "Mensaje", "Otro"], font=FONT_LABEL)
+        cb_tipo.pack(fill="x", ipady=4, pady=(0, 12))
+        tk.Label(card, text="Fecha y hora del recordatorio", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+        if fecha_inicial is not None and isinstance(fecha_inicial, date):
+            _now = datetime.now()
+            fecha_inicial = datetime(fecha_inicial.year, fecha_inicial.month,
+                                     fecha_inicial.day, _now.hour, 0)
+        else:
+            fecha_inicial = datetime.now()
+        fila_fecha = tk.Frame(card, bg=COLORS["card"])
+        fila_fecha.pack(fill="x", pady=(0, 4))
+        var_dia = tk.StringVar(value=str(fecha_inicial.day))
+        var_mes = tk.StringVar(value=str(fecha_inicial.month))
+        var_anio = tk.StringVar(value=str(fecha_inicial.year))
+        cb_dia = ttk.Combobox(fila_fecha, textvariable=var_dia, values=[str(d) for d in range(1, 32)],
+                              width=4, state="readonly")
+        cb_mes = ttk.Combobox(fila_fecha, textvariable=var_mes, values=[str(m) for m in range(1, 13)],
+                              width=4, state="readonly")
+        cb_anio = ttk.Combobox(fila_fecha, textvariable=var_anio,
+                               values=[str(a) for a in range(date.today().year, date.today().year + 3)],
+                               width=6, state="readonly")
+        cb_dia.pack(side="left")
+        tk.Label(fila_fecha, text="/", bg=COLORS["card"], fg=COLORS["text_dim"]).pack(side="left", padx=2)
+        cb_mes.pack(side="left")
+        tk.Label(fila_fecha, text="/", bg=COLORS["card"], fg=COLORS["text_dim"]).pack(side="left", padx=2)
+        cb_anio.pack(side="left", padx=(0, 14))
+        var_hora = tk.StringVar(value=f"{fecha_inicial.hour:02d}")
+        var_min = tk.StringVar(value=f"{fecha_inicial.minute:02d}")
+        cb_hora = ttk.Combobox(fila_fecha, textvariable=var_hora, values=[f"{h:02d}" for h in range(24)],
+                               width=4, state="readonly")
+        cb_min = ttk.Combobox(fila_fecha, textvariable=var_min, values=[f"{m:02d}" for m in range(0, 60, 5)],
+                              width=4, state="readonly")
+        cb_hora.pack(side="left")
+        tk.Label(fila_fecha, text=":", bg=COLORS["card"], fg=COLORS["text_dim"]).pack(side="left", padx=2)
+        cb_min.pack(side="left")
+
+        # Campos especificos por tipo de recordatorio (se reconstruyen al
+        # cambiar el combo de Tipo). Reemplazan al viejo campo libre "Notas
+        # del evento" para no volver a pedir/guardar datos sin control.
+        frame_campos_tipo = tk.Frame(card, bg=COLORS["card"])
+        frame_campos_tipo.pack(fill="x", pady=(8, 0))
+        campos_widgets = {}
+
+        def _campo_entry(clave, etiqueta, ancho=30):
+            tk.Label(frame_campos_tipo, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+            e = campo_entry_moderno(frame_campos_tipo, ancho=ancho)
+            e.pack(fill="x", ipady=4, pady=(0, 10))
+            campos_widgets[clave] = e
+
+        def _campo_multilinea(clave, etiqueta, alto=4):
+            tk.Label(frame_campos_tipo, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+            t = campo_texto_transparente(frame_campos_tipo, COLORS["bg_alt"], alto=alto, ancho=30)
+            t.pack(fill="x", pady=(0, 10))
+            campos_widgets[clave] = t
+
+        def _reconstruir_campos_tipo(_evt=None):
+            for w in frame_campos_tipo.winfo_children():
+                w.destroy()
+            campos_widgets.clear()
+            tipo = var_tipo.get()
+            if tipo in ("Llamada", "Mensaje"):
+                _campo_entry("customer_id", "Customer ID (10 digitos numericos) *", ancho=16)
+                _campo_entry("contacto", "Contacto (30 digitos numericos) *", ancho=30)
+                _campo_entry("motivo", "Motivo *")
+            elif tipo == "Correo":
+                _campo_entry("asunto", "Asunto *")
+                _campo_entry("motivo", "Motivo *")
+            elif tipo == "Visita":
+                _campo_entry("sot", "Nro de SOT (10 caracteres) *", ancho=16)
+                _campo_entry("motivo", "Motivo *")
+            else:  # Otro
+                _campo_entry("motivo", "Motivo *")
+                _campo_multilinea("detalle", "Detalle (max. 500 caracteres)", alto=5)
+        cb_tipo.bind("<<ComboboxSelected>>", _reconstruir_campos_tipo)
+        _reconstruir_campos_tipo()
+
+        tk.Label(card, text="Anticipacion (minutos antes para avisar)", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
+        e_anticipacion = campo_entry_moderno(card, ancho=10)
+        e_anticipacion.insert(0, "15")
+        e_anticipacion.pack(anchor="w", ipady=4)
+
+        def _valor_campo(clave):
+            w = campos_widgets.get(clave)
+            if w is None:
+                return ""
+            if isinstance(w, tk.Text):
+                return w.get("1.0", "end").strip()
+            return w.get().strip()
+
+        def guardar():
+            tipo = var_tipo.get().strip()
+            titulo = e_titulo.get().strip()
+            agente_sel = None
+            if modo_supervisor:
+                agente_sel = mapa_agentes.get(var_agente_destino.get())
+                if not agente_sel:
+                    messagebox.showwarning("Validacion", "Selecciona el agente para el que agendas este pendiente.", parent=dlg)
+                    return
+            if not titulo:
+                messagebox.showwarning("Validacion", "Escribe un titulo para identificar el recordatorio.", parent=dlg)
+                return
+            if not tipo:
+                messagebox.showwarning("Validacion", "Selecciona un tipo de seguimiento.", parent=dlg)
+                return
+            try:
+                fecha_evento = datetime(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()),
+                                        int(var_hora.get()), int(var_min.get()))
+            except Exception:
+                messagebox.showwarning("Validacion", "La fecha/hora no es valida.", parent=dlg)
+                return
+            try:
+                anticipacion = int(e_anticipacion.get().strip())
+                if anticipacion < 0: raise ValueError
+            except ValueError:
+                messagebox.showwarning("Validacion", "La anticipacion debe ser un entero.", parent=dlg)
+                return
+            customer_id = _valor_campo("customer_id")
+            contacto = _valor_campo("contacto")
+            asunto = _valor_campo("asunto")
+            sot = _valor_campo("sot")
+            motivo = _valor_campo("motivo")
+            detalle = _valor_campo("detalle")
+            if tipo in ("Llamada", "Mensaje"):
+                if not (customer_id.isdigit() and len(customer_id) <= 10):
+                    messagebox.showwarning("Validacion", "Customer ID debe ser solo digitos (maximo 10).", parent=dlg)
+                    return
+                if not (contacto.isdigit() and len(contacto) <= 30):
+                    messagebox.showwarning("Validacion", "Contacto debe ser solo digitos (maximo 30).", parent=dlg)
+                    return
+                if not motivo:
+                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    return
+            elif tipo == "Correo":
+                if not asunto:
+                    messagebox.showwarning("Validacion", "Escribe el asunto.", parent=dlg)
+                    return
+                if not motivo:
+                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    return
+            elif tipo == "Visita":
+                if not sot or len(sot) > 10:
+                    messagebox.showwarning("Validacion", "El numero de SOT debe tener maximo 10 caracteres.", parent=dlg)
+                    return
+                if not motivo:
+                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    return
+            else:  # Otro
+                if not motivo:
+                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    return
+                if len(detalle) > 500:
+                    messagebox.showwarning("Validacion", "El detalle no puede superar 500 caracteres.", parent=dlg)
+                    return
+            if self.worksheet_agenda is None:
+                self.worksheet_agenda = conectar_hoja_agenda()
+            if self.worksheet_agenda is None:
+                messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.", parent=dlg)
+                return
+            if modo_supervisor:
+                usuario_destino = agente_sel.get("Usuario", "")
+                nombre_destino = agente_sel.get("Nombre del Agente", "")
+                prioridad, asignado_por = "Si", self.usuario
+            else:
+                usuario_destino = self.usuario
+                nombre_destino = self.nombre_agente
+                prioridad, asignado_por = "", ""
+            ok = crear_recordatorio(self.worksheet_agenda, usuario_destino, nombre_destino,
+                                    tipo, fecha_evento, anticipacion, titulo=titulo,
+                                    customer_id=customer_id, contacto=contacto, asunto=asunto,
+                                    sot=sot, motivo=motivo, detalle=detalle,
+                                    prioridad=prioridad, asignado_por=asignado_por)
+            if ok:
+                dlg.destroy()
+                if modo_supervisor:
+                    self._cache_agenda_todos.clear()
+                    if callback_refrescar:
+                        callback_refrescar()
+                else:
+                    self._refrescar_agenda_desde_sheet()
+            else:
+                messagebox.showerror("Error", "No se pudo guardar el recordatorio.", parent=dlg)
+        boton_moderno(card, "Guardar recordatorio", guardar, primario=True, ancho=26, icono="check").pack(pady=(16, 0), fill="x")
+
+    def abrir_detalle_seguimiento(self, registro):
+        """Muestra un recordatorio ya guardado en modo solo lectura y permite
+        agregar comentarios de seguimiento (avance), sin modificar nunca los
+        datos originales ni poder borrar el registro."""
+        fila = registro.get("_fila")
+        win = tk.Toplevel(self.root)
+        win.title("Seguimiento del recordatorio")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 460, 620, ancho_min=380, alto_min=480, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "calendar", titulo_evento(registro), "Datos originales (solo lectura)")
+        card_ext, card = tarjeta_redondeada(win, COLORS["bg"], COLORS["card"], radio=14,
+                                            borde=COLORS["border"], grosor_borde=1)
+        card_ext.pack(fill="x", padx=18)
+        interior = tk.Frame(card, bg=COLORS["card"], padx=14, pady=12)
+        interior.pack(fill="x")
+        fdt = registro.get("_fecha_dt")
+        fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
+        tk.Label(interior, text=f"Fecha y hora: {fecha_txt}", bg=COLORS["card"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD, anchor="w", justify="left").pack(fill="x")
+        tk.Label(interior, text=_formatear_detalle_recordatorio(registro), bg=COLORS["card"],
+                 fg=COLORS["text_dim"], font=FONT_LABEL, anchor="w", justify="left",
+                 wraplength=380).pack(fill="x", pady=(6, 0))
+        tk.Label(win, text="Seguimiento (comentarios de avance)", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", padx=18, pady=(14, 4))
+        marco_lista_ext, marco_lista = tarjeta_redondeada(win, COLORS["bg"], COLORS["card"], radio=14,
+                                                          borde=COLORS["border"], grosor_borde=1)
+        marco_lista_ext.pack(fill="both", expand=True, padx=18)
+        frame_lista = ctk.CTkScrollableFrame(marco_lista, fg_color=COLORS["card"], corner_radius=0)
+        frame_lista.pack(fill="both", expand=True, padx=6, pady=6)
+        ws_seguimiento_holder = {"ws": getattr(self, "worksheet_seguimiento", None)}
+        def _refrescar_seguimientos():
+            for w in frame_lista.winfo_children():
+                w.destroy()
+            if ws_seguimiento_holder["ws"] is None:
+                ws_seguimiento_holder["ws"] = conectar_hoja_seguimiento()
+                self.worksheet_seguimiento = ws_seguimiento_holder["ws"]
+            if ws_seguimiento_holder["ws"] is None:
+                tk.Label(frame_lista, text="Sin conexion con el seguimiento.", bg=COLORS["card"],
+                         fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
+                return
+            seguimientos = listar_seguimientos(ws_seguimiento_holder["ws"], fila)
+            if not seguimientos:
+                tk.Label(frame_lista, text="Sin seguimientos aun.", bg=COLORS["card"],
+                         fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
+                return
+            for s in seguimientos:
+                fila_s = tk.Frame(frame_lista, bg=COLORS["card"])
+                fila_s.pack(fill="x", padx=4, pady=3)
+                tk.Label(fila_s, text=f"{s.get('Fecha y hora', '')} - {s.get('Nombre del agente', '') or s.get('Usuario', '')}",
+                         bg=COLORS["card"], fg=COLORS["text_dim"], font=("Segoe UI", 7, "bold"),
+                         anchor="w").pack(fill="x")
+                tk.Label(fila_s, text=s.get("Comentario", ""), bg=COLORS["card"], fg=COLORS["text"],
+                         font=FONT_LABEL, anchor="w", justify="left", wraplength=380).pack(fill="x")
+        _refrescar_seguimientos()
+        cab_nuevo = tk.Frame(win, bg=COLORS["bg"])
+        cab_nuevo.pack(fill="x", padx=18, pady=(12, 4))
+        tk.Label(cab_nuevo, text="Agregar seguimiento", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(side="left")
+        t_nuevo = campo_texto_transparente(win, COLORS["bg_alt"], alto=3, ancho=30)
+        t_nuevo.pack(fill="x", padx=18)
+        def _agregar():
+            comentario = t_nuevo.get("1.0", "end").strip()
+            if not comentario:
+                messagebox.showwarning("Validacion", "Escribe un comentario de seguimiento.", parent=win)
+                return
+            if ws_seguimiento_holder["ws"] is None:
+                ws_seguimiento_holder["ws"] = conectar_hoja_seguimiento()
+                self.worksheet_seguimiento = ws_seguimiento_holder["ws"]
+            if ws_seguimiento_holder["ws"] is None:
+                messagebox.showerror("Sin conexion", "No se pudo conectar con el seguimiento.", parent=win)
+                return
+            ok = agregar_seguimiento(ws_seguimiento_holder["ws"], fila, self.usuario, self.nombre_agente, comentario)
+            if ok:
+                t_nuevo.delete("1.0", "end")
+                _refrescar_seguimientos()
+            else:
+                messagebox.showerror("Error", "No se pudo guardar el seguimiento.", parent=win)
+        boton_moderno(win, "Agregar seguimiento", _agregar, primario=True, ancho=22, icono="check").pack(
+            padx=18, pady=(8, 16), anchor="e")
+
+    # -------------------------------------------------
+    # DONUT ASESOR (dia/semana/mes)
+    # -------------------------------------------------
+    def _actualizar_donut_asesor_periodo(self, periodo="dia"):
+        """Compatibilidad con el codigo existente: el cumplimiento ahora se
+        muestra con 4 anillos (hoy / semana / mes / dia seleccionado)."""
+        self._donut_periodo_actual = periodo
+        self._actualizar_anillos_cumplimiento()
+
+    def _pct_rango_cumplimiento(self, fecha_ini, fecha_fin):
+        atendidos = 0
+        pendientes = 0
+        for r in getattr(self, "recordatorios_cache", []):
+            fdt = r.get("_fecha_dt")
+            if fdt and fecha_ini <= fdt < fecha_fin:
+                if str(r.get("Status", "")).strip().lower().startswith("atenci"):
+                    atendidos += 1
+                else:
+                    pendientes += 1
+        total = atendidos + pendientes
+        pct = (atendidos * 100.0 / total) if total else 0.0
+        return pct, atendidos, pendientes
+
+    def _actualizar_anillos_cumplimiento(self):
+        cont = getattr(self, "frame_anillos_cumplimiento", None)
+        if cont is None or not cont.winfo_exists():
+            return
+        for w in cont.winfo_children():
+            w.destroy()
+        ahora = datetime.now()
+        hoy0 = datetime(ahora.year, ahora.month, ahora.day)
+        sem0 = hoy0 - timedelta(days=ahora.weekday())
+        mes0 = datetime(ahora.year, ahora.month, 1)
+        mes1 = datetime(ahora.year + 1, 1, 1) if ahora.month == 12 else datetime(ahora.year, ahora.month + 1, 1)
+        dia_sel = getattr(self, "_fecha_dia_sel", None) or date.today()
+        sel0 = datetime(dia_sel.year, dia_sel.month, dia_sel.day)
+        rangos = [
+            ("Hoy", hoy0, hoy0 + timedelta(days=1), COLORS["accent"]),
+            ("Semana", sem0, sem0 + timedelta(days=7), COLORS["jade_light"]),
+            ("Mes", mes0, mes1, COLORS["warning"]),
+            (sel0.strftime("Dia %d/%m"), sel0, sel0 + timedelta(days=1), COLORS["accent_dim"]),
+        ]
+        cont.columnconfigure(0, weight=1)
+        cont.columnconfigure(1, weight=1)
+        at_hoy = pe_hoy = 0
+        for i, (titulo, f_ini, f_fin, color) in enumerate(rangos):
+            pct, at, pe = self._pct_rango_cumplimiento(f_ini, f_fin)
+            if i == 0:
+                at_hoy, pe_hoy = at, pe
+            anillo_widget(cont, pct, color, tam=62, titulo=titulo,
+                          bg=COLORS["card"]).grid(row=i // 2, column=i % 2, padx=4, pady=4)
+        tk.Label(cont, text=f"Hoy: {at_hoy} atendidos - {pe_hoy} pendientes",
+                 bg=COLORS["card"], fg=COLORS["text_muted"],
+                 font=FONT_SMALL).grid(row=2, column=0, columnspan=2, pady=(2, 4))
+
+    # -------------------------------------------------
+    # SUPERVISOR
+    # -------------------------------------------------
+    def _construir_pantalla_supervisor(self):
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.root.geometry("1160x720")
+        self.root.resizable(True, True)
+        self.root.minsize(960, 600)
+
+        cascaron = tk.Frame(self.root, bg=COLORS["bg"])
+        cascaron.pack(fill="both", expand=True)
+
+        sidebar = tk.Frame(cascaron, bg=COLORS["card"], width=64)
+        sidebar.pack(side="left", fill="y")
+        sidebar.pack_propagate(False)
+        tk.Frame(cascaron, bg=COLORS["border"], width=1).pack(side="left", fill="y")
+
+        contenido_wrap = tk.Frame(cascaron, bg=COLORS["bg"])
+        contenido_wrap.pack(side="left", fill="both", expand=True)
+
+        if self.rol_actual == ROL_EJECUTIVO:
+            barra_campana = tk.Frame(contenido_wrap, bg=COLORS["bg_header"], height=44)
+            barra_campana.pack(fill="x", side="top")
+            barra_campana.pack_propagate(False)
+            tk.Label(barra_campana, text="Campana:", bg=COLORS["bg_header"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD).pack(side="left", padx=(16, 8))
+            agentes_todos = listar_agentes(self.worksheet_agentes) if self.worksheet_agentes else []
+            campanas = sorted({str(a.get("Campana", "")).strip() for a in agentes_todos
+                               if str(a.get("Campana", "")).strip()})
+            var_campana_ejecutivo = tk.StringVar(value="Todas agrupadas")
+            cb_campana_ejecutivo = ttk.Combobox(barra_campana, textvariable=var_campana_ejecutivo,
+                                                state="readonly", values=["Todas agrupadas"] + campanas,
+                                                font=FONT_LABEL, width=26)
+            cb_campana_ejecutivo.pack(side="left", pady=8)
+            def _cambiar_campana_ejecutivo(_e=None):
+                seleccion = var_campana_ejecutivo.get()
+                self.campana_seleccionada = None if seleccion == "Todas agrupadas" else seleccion
+                self._cache_agenda_todos.clear()
+                self._mostrar_home_supervisor(contenido)
+            cb_campana_ejecutivo.bind("<<ComboboxSelected>>", _cambiar_campana_ejecutivo)
+
+        contenido = tk.Frame(contenido_wrap, bg=COLORS["bg"])
+        contenido.pack(fill="both", expand=True)
+
+        insignia_icono(sidebar, "bell", tam_caja=34, tam_icono=16, bg_caja=COLORS["accent"],
+                      color_icono=COLORS["on_accent"], bg_exterior=COLORS["card"]).pack(pady=(16, 18))
+
+        def icono_sidebar(tipo, comando, activo=False, tooltip=""):
+            btn = ctk.CTkButton(
+                sidebar, text="", command=comando, width=40, height=40, corner_radius=12,
+                fg_color=(COLORS["accent_dark"] if activo else "transparent"),
+                hover_color=COLORS["card_alt"],
+                image=ctk_icono(tipo, COLORS["accent"] if activo else COLORS["text_dim"], 18),
+                bg_color=COLORS["card"],
+            )
+            btn.pack(pady=5)
+            return btn
+
+        icono_sidebar("chart", lambda: self._mostrar_home_supervisor(contenido), activo=True)
+        icono_sidebar("calendar", self.abrir_agenda_campana)
+        icono_sidebar("alert", self.abrir_semaforo_campana)
+        icono_sidebar("check", self.abrir_bitacoras_personal)
+        icono_sidebar("clock", self.abrir_registros_tme)
+
+        estado_submenu = {"abierto": False}
+        cont_submenu = tk.Frame(sidebar, bg=COLORS["card"])
+
+        def _alternar_submenu():
+            estado_submenu["abierto"] = not estado_submenu["abierto"]
+            if estado_submenu["abierto"]:
+                cont_submenu.pack(pady=(0, 4))
+            else:
+                cont_submenu.pack_forget()
+
+        ctk.CTkButton(
+            sidebar, text="\u2022\u2022\u2022", command=_alternar_submenu, width=40, height=24, corner_radius=8,
+            fg_color="transparent", hover_color=COLORS["card_alt"], text_color=COLORS["text_muted"],
+            font=("Segoe UI", 12, "bold"), bg_color=COLORS["card"],
+        ).pack(pady=(6, 2))
+        icono_sidebar_en = lambda parent, tipo, comando: ctk.CTkButton(
+            parent, text="", command=comando, width=40, height=40, corner_radius=12,
+            fg_color="transparent", hover_color=COLORS["card_alt"],
+            image=ctk_icono(tipo, COLORS["text_dim"], 18), bg_color=COLORS["card"],
+        ).pack(pady=5)
+        icono_sidebar_en(cont_submenu, "chart", self.abrir_cumplimiento_campana)
+        icono_sidebar_en(cont_submenu, "plus", self.abrir_alta_personal)
+
+        tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
+        ctk.CTkButton(
+            sidebar, text="", command=self._cerrar_sesion_supervisor, width=40, height=40, corner_radius=12,
+            fg_color="transparent", hover_color=COLORS["card_alt"],
+            image=ctk_icono("lock", COLORS["text_muted"], 18), bg_color=COLORS["card"],
+        ).pack(pady=(5, 16))
+
+        self._mostrar_home_supervisor(contenido)
+        self._iniciar_monitor_mute_supervisor()
+
+    def _iniciar_monitor_mute_supervisor(self):
+        """Sondeo casi en tiempo real (cada 7s) del estado de mute de los
+        agentes visibles (segun campana activa), con un popup la primera vez
+        que un agente entra en mute - no se repite mientras siga muteado."""
+        self._agentes_en_mute_notificados = set()
+        self._verificar_mute_supervisor()
+
+    def _verificar_mute_supervisor(self):
+        if self.rol_actual not in (ROL_SUPERVISOR, ROL_EJECUTIVO):
+            return  # se cerro sesion o cambio de pantalla, no seguir sondeando
+        campana = self._campana_activa()
+        def _trabajo():
+            if self.worksheet_estado_en_vivo is None:
+                self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
+            estados = (listar_estado_en_vivo(self.worksheet_estado_en_vivo, campana=campana)
+                      if self.worksheet_estado_en_vivo else [])
+            self.root.after(0, lambda: self._procesar_estados_mute(estados))
+        threading.Thread(target=_trabajo, daemon=True).start()
+        self.root.after(7000, self._verificar_mute_supervisor)
+
+    def _procesar_estados_mute(self, estados):
+        actuales_muteados = set()
+        for e in estados:
+            usuario = str(e.get("Usuario", "")).strip()
+            if not usuario:
+                continue
+            en_mute = str(e.get("En mute", "")).strip().lower() in ("si", "sí", "yes", "true")
+            if en_mute and self._agente_conectado_ahora(e):
+                actuales_muteados.add(usuario)
+                if usuario not in self._agentes_en_mute_notificados:
+                    self._mostrar_popup_mute_supervisor(usuario, e.get("Nombre del agente", ""))
+        self._agentes_en_mute_notificados = actuales_muteados
+        self._ultimos_estados_mute = estados
+        self._pintar_agentes_mute_vivo(estados)
+
+    def _agente_conectado_ahora(self, estado):
+        """True si el ultimo latido de este agente (ver _latido_estado_en_vivo)
+        es reciente. Una fila de ESTADO_EN_VIVO sin latido reciente (agente
+        cerro la app o crasheo mientras estaba muteado, o es una fila vieja
+        de antes de que existiera esta columna) se trata como desconectada,
+        para no seguir alertando/mostrando un mute que ya no es real."""
+        try:
+            latido = datetime.strptime(str(estado.get("Ultimo latido", "")).strip(), "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return False
+        return (datetime.now() - latido).total_seconds() <= UMBRAL_LATIDO_SEG
+
+    def _pintar_agentes_mute_vivo(self, estados):
+        """Repinta el bloque 'Agentes en mute (tiempo real)' del home de
+        supervisor/ejecutivo si esta visible en este momento (se llama en
+        cada sondeo de 7s, sin importar que pantalla de supervisor este
+        activa - por eso valida winfo_exists antes de tocar los widgets)."""
+        frame = getattr(self, "_frame_mute_vivo", None)
+        if frame is None or not frame.winfo_exists():
+            return
+        for w in frame.winfo_children():
+            w.destroy()
+        muteados = [e for e in estados
+                   if str(e.get("En mute", "")).strip().lower() in ("si", "sí", "yes", "true")
+                   and self._agente_conectado_ahora(e)]
+        dot = getattr(self, "_dot_mute_vivo", None)
+        if dot is not None and dot.winfo_exists():
+            try:
+                dot.configure(bg=COLORS["danger"] if muteados else COLORS["text_muted"])
+            except Exception:
+                pass
+        if not muteados:
+            tk.Label(frame, text="Ningun agente en mute en este momento.",
+                     bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=4)
+            return
+        for e in muteados:
+            fila = tk.Frame(frame, bg=COLORS["bg_alt"])
+            fila.pack(fill="x", pady=2)
+            info = tk.Frame(fila, bg=COLORS["bg_alt"], padx=10, pady=6)
+            info.pack(fill="x")
+            nombre = e.get("Nombre del agente", "") or e.get("Usuario", "")
+            usuario = e.get("Usuario", "")
+            tk.Label(info, text=f"{nombre} ({usuario})", bg=COLORS["bg_alt"], fg=COLORS["text"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
+            tiempo_txt = self._tiempo_transcurrido_desde(e.get("Ultima actualizacion", ""))
+            tk.Label(info, text=f"En mute hace {tiempo_txt}", bg=COLORS["bg_alt"], fg=COLORS["danger"],
+                     font=FONT_SMALL, anchor="w").pack(fill="x")
+
+    def _tiempo_transcurrido_desde(self, marca_texto):
+        """Convierte una marca de tiempo 'YYYY-MM-DD HH:MM:SS' (la de
+        'Ultima actualizacion' en ESTADO_EN_VIVO, que solo se reescribe en
+        transiciones - o sea, es el instante en que empezo el mute actual)
+        en un texto de duracion transcurrida tipo 'm:ss' o 'h:mm:ss'."""
+        try:
+            inicio = datetime.strptime(str(marca_texto).strip(), "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return "?"
+        segundos = max(0, int((datetime.now() - inicio).total_seconds()))
+        m, s = divmod(segundos, 60)
+        h, m = divmod(m, 60)
+        return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+    def _mostrar_popup_mute_supervisor(self, usuario, nombre_agente):
+        popup = tk.Toplevel(self.root)
+        popup.title("Agente en mute")
+        popup.configure(bg=COLORS["warning_dim"])
+        popup.attributes("-topmost", True)
+        ancho_p, alto_p = 340, 150
+        pantalla_w = popup.winfo_screenwidth()
+        pantalla_h = popup.winfo_screenheight()
+        popup.geometry(f"{ancho_p}x{alto_p}+{pantalla_w - ancho_p - 20}+{pantalla_h - alto_p - 60}")
+        popup.overrideredirect(True)
+        tk.Frame(popup, bg=COLORS["warning"], height=5).pack(fill="x")
+        contenido = tk.Frame(popup, bg=COLORS["warning_dim"])
+        contenido.pack(fill="both", expand=True, padx=18, pady=14)
+        tk.Label(contenido, text="Agente en mute", bg=COLORS["warning_dim"], fg="#FFFFFF",
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        tk.Label(contenido, text=f"{nombre_agente or usuario} ({usuario})", bg=COLORS["warning_dim"],
+                 fg="#FFF3DD", font=FONT_LABEL_BOLD, wraplength=280, justify="left").pack(anchor="w", pady=(6, 10))
+        boton_moderno(contenido, "Entendido", popup.destroy, primario=True, ancho=14).pack(anchor="e")
+        self._programar_desvanecimiento(popup, 8000)
+
+    def _campana_activa(self):
+        """Campana por la que se debe filtrar la vista actual (None = sin
+        filtrar, solo aplica a un Ejecutivo mirando 'Todas agrupadas')."""
+        if self.rol_actual == ROL_SUPERVISOR:
+            return self.campana or None
+        if self.rol_actual == ROL_EJECUTIVO:
+            return self.campana_seleccionada or None
+        return None
+
+    def _usuarios_permitidos_activos(self):
+        """Conjunto de usuarios de la campana activa, o None si no hay que
+        filtrar. La agenda/bitacora no tienen columna propia de campana, asi
+        que se filtra por pertenencia de usuario contra la hoja de agentes."""
+        campana = self._campana_activa()
+        if not campana:
+            return None
+        if self.worksheet_agentes is None:
+            self.worksheet_agentes = conectar_hoja_agentes()
+        agentes = listar_agentes(self.worksheet_agentes, campana=campana) if self.worksheet_agentes else []
+        return {str(a.get("Usuario", "")).strip() for a in agentes if str(a.get("Usuario", "")).strip()}
+
+    def _obtener_agenda_todos(self, forzar=False, ttl_seg=25):
+        """Trae los recordatorios visibles para la campana activa (todos si
+        no hay filtro), pero reutiliza el resultado por unos segundos en vez
+        de volver a leer la hoja completa cada vez que se abre/refresca una
+        pantalla. Esto evita golpear la cuota de la API de Sheets con
+        lecturas repetidas en poco tiempo, que es lo que hace que TODA
+        conexion con Sheets se sienta lenta. El cache es por campana para que
+        cambiar de campana (Ejecutivo) no muestre datos de otra."""
+        clave = self._campana_activa() or "__todas__"
+        ahora = time.time()
+        cache = self._cache_agenda_todos.setdefault(clave, {"datos": None, "ts": 0.0})
+        if not forzar and cache["datos"] is not None and (ahora - cache["ts"]) < ttl_seg:
+            return cache["datos"]
+        try:
+            datos = listar_recordatorios_todos(self.worksheet_agenda,
+                                               usuarios_permitidos=self._usuarios_permitidos_activos())
+        except Exception:
+            datos = cache["datos"] or []
+        cache["datos"] = datos
+        cache["ts"] = ahora
+        return datos
+
+    def _mostrar_home_supervisor(self, contenido):
+        for w in contenido.winfo_children():
+            w.destroy()
+        if self.worksheet_agenda is None:
+            self.worksheet_agenda = conectar_hoja_agenda()
+
+        fila_dividida = tk.Frame(contenido, bg=COLORS["bg"])
+        fila_dividida.pack(fill="both", expand=True)
+        fila_dividida.columnconfigure(0, weight=1)
+        fila_dividida.columnconfigure(1, weight=0, minsize=270)
+        fila_dividida.rowconfigure(0, weight=1)
+
+        scroll = tk.Frame(fila_dividida, bg=COLORS["bg"])
+        scroll.grid(row=0, column=0, sticky="nsew", padx=(22, 10), pady=18)
+
+        panel_lateral = tk.Frame(fila_dividida, bg=COLORS["bg"])
+        panel_lateral.grid(row=0, column=1, sticky="nsew", padx=(10, 22), pady=18)
+
+        # --- Agentes en mute (tiempo real), columna lateral derecha ---
+        # Alimentado por el mismo sondeo de 7s de
+        # _verificar_mute_supervisor/_procesar_estados_mute.
+        cont_mute_vivo, int_mute_vivo = tarjeta_redondeada(panel_lateral, COLORS["bg"], COLORS["card"], radio=14)
+        cont_mute_vivo.pack(fill="both", expand=True)
+        cab_mute_vivo = tk.Frame(int_mute_vivo, bg=COLORS["card"])
+        cab_mute_vivo.pack(fill="x", padx=14, pady=(14, 4))
+        tk.Label(cab_mute_vivo, text="Agentes en mute", bg=COLORS["card"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(side="left")
+        self._dot_mute_vivo = tk.Frame(cab_mute_vivo, bg=COLORS["text_muted"], width=8, height=8)
+        self._dot_mute_vivo.pack(side="right", pady=3)
+        tk.Label(int_mute_vivo, text="Tiempo real", bg=COLORS["card"], fg=COLORS["text_muted"],
+                 font=FONT_SMALL, anchor="w").pack(fill="x", padx=14, pady=(0, 6))
+        self._frame_mute_vivo = tk.Frame(int_mute_vivo, bg=COLORS["card"])
+        self._frame_mute_vivo.pack(fill="both", expand=True, padx=12, pady=(0, 14))
+        self._pintar_agentes_mute_vivo(getattr(self, "_ultimos_estados_mute", []))
+
+        fila_encabezado = tk.Frame(scroll, bg=COLORS["bg"])
+        fila_encabezado.pack(fill="x")
+        col_titulos = tk.Frame(fila_encabezado, bg=COLORS["bg"])
+        col_titulos.pack(side="left", fill="x", expand=True)
+        tk.Label(col_titulos, text=f"Hola, {self.nombre_agente or self.usuario}", bg=COLORS["bg"],
+                 fg=COLORS["text"], font=FONT_TITLE, anchor="w").pack(fill="x")
+        tk.Label(col_titulos, text="Resumen de casos pendientes", bg=COLORS["bg"],
+                 fg=COLORS["text_dim"], font=FONT_LABEL, anchor="w").pack(fill="x", pady=(0, 8))
+        col_refrescar = tk.Frame(fila_encabezado, bg=COLORS["bg"])
+        col_refrescar.pack(side="right", anchor="ne")
+        lbl_ultima_act = tk.Label(col_refrescar, text="", bg=COLORS["bg"],
+                                  fg=COLORS["text_muted"], font=FONT_SMALL)
+        lbl_ultima_act.pack(anchor="e")
+        boton_moderno(col_refrescar, "Actualizar", lambda: cargar(forzar=True),
+                     primario=False, ancho=14, icono="refresh").pack(anchor="e", pady=(4, 0))
+
+        fila_filtro = tk.Frame(scroll, bg=COLORS["bg"])
+        fila_filtro.pack(fill="x", pady=(0, 8))
+        var_periodo_flags = tk.StringVar(value="Dia en curso")
+        seg_periodo = ctk.CTkSegmentedButton(
+            fila_filtro, values=["Dia en curso", "Semana en curso", "Mes en curso"], variable=var_periodo_flags,
+            fg_color=COLORS["card_alt"], selected_color=COLORS["accent"],
+            selected_hover_color=COLORS["accent_hover"], unselected_color=COLORS["card_alt"],
+            text_color=COLORS["text"], text_color_disabled=COLORS["text_dim"],
+            bg_color=COLORS["bg"], font=FONT_LABEL,
+        )
+        seg_periodo.pack(anchor="w")
+
+        fila_metricas = tk.Frame(scroll, bg=COLORS["bg"])
+        fila_metricas.pack(fill="x", pady=(0, 12))
+        fila_metricas.columnconfigure((0, 1, 2), weight=1, uniform="m")
+
+        def tarjeta_metrica(col, titulo, bg_tinte, fg_tinte):
+            cont, inner = tarjeta_redondeada(fila_metricas, COLORS["bg"], bg_tinte, radio=12, grosor_borde=0)
+            cont.grid(row=0, column=col, sticky="nsew", padx=6)
+            cont.configure(height=64)
+            lbl_val = tk.Label(inner, text="--", bg=bg_tinte, fg=fg_tinte, font=("Segoe UI", 17, "bold"))
+            lbl_val.pack(pady=(10, 0))
+            tk.Label(inner, text=titulo, bg=bg_tinte, fg=fg_tinte, font=FONT_SMALL).pack()
+            return lbl_val
+
+        lbl_pendientes = tarjeta_metrica(0, "Pendientes", COLORS["card_alt"], COLORS["text"])
+        lbl_por_vencer = tarjeta_metrica(1, "Por vencer", "#FBF0DA", "#8C5B10")
+        lbl_vencidos = tarjeta_metrica(2, "Vencidos", "#FBE7E5", "#8C2E27")
+
+        # --- Atendidos vs pendientes: anillos por periodo + rango personalizado ---
+        cont_anillos, int_anillos = tarjeta_redondeada(scroll, COLORS["bg"], COLORS["card"], radio=14)
+        cont_anillos.pack(fill="x", pady=(0, 12))
+        cab_an = tk.Frame(int_anillos, bg=COLORS["card"])
+        cab_an.pack(fill="x", padx=16, pady=(14, 4))
+        tk.Label(cab_an, text="Atendidos vs pendientes", bg=COLORS["card"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(side="left")
+        var_modo = tk.StringVar(value="Estandar")
+        seg_modo = ctk.CTkSegmentedButton(
+            cab_an, values=["Estandar", "Rango personalizado"], variable=var_modo,
+            fg_color=COLORS["card_alt"], selected_color=COLORS["accent"],
+            selected_hover_color=COLORS["accent_hover"], unselected_color=COLORS["card_alt"],
+            text_color=COLORS["text"], text_color_disabled=COLORS["text_dim"],
+            bg_color=COLORS["card"], font=FONT_LABEL,
+        )
+        seg_modo.pack(side="right")
+
+        fila_anillos_std = tk.Frame(int_anillos, bg=COLORS["card"])
+        fila_anillos_std.pack(fill="x", padx=16, pady=(4, 14))
+        cont_dia = tk.Frame(fila_anillos_std, bg=COLORS["card"])
+        cont_dia.pack(side="left", expand=True)
+        cont_sem = tk.Frame(fila_anillos_std, bg=COLORS["card"])
+        cont_sem.pack(side="left", expand=True)
+        cont_mes = tk.Frame(fila_anillos_std, bg=COLORS["card"])
+        cont_mes.pack(side="left", expand=True)
+
+        fila_rango = tk.Frame(int_anillos, bg=COLORS["card"])
+        campos_rango = tk.Frame(fila_rango, bg=COLORS["card"])
+        campos_rango.pack(fill="x", pady=(0, 10))
+        tk.Label(campos_rango, text="Desde (DD/MM/AAAA)", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL).pack(side="left", padx=(0, 6))
+        e_desde = campo_entry_moderno(campos_rango, ancho=12)
+        e_desde.insert(0, date.today().replace(day=1).strftime("%d/%m/%Y"))
+        e_desde.pack(side="left", padx=(0, 14))
+        tk.Label(campos_rango, text="Hasta (DD/MM/AAAA)", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL).pack(side="left", padx=(0, 6))
+        e_hasta = campo_entry_moderno(campos_rango, ancho=12)
+        e_hasta.insert(0, date.today().strftime("%d/%m/%Y"))
+        e_hasta.pack(side="left", padx=(0, 14))
+        boton_moderno(campos_rango, "Ver", lambda: _calcular_rango(), primario=True, ancho=8).pack(side="left")
+        cont_anillo_rango = tk.Frame(fila_rango, bg=COLORS["card"])
+        cont_anillo_rango.pack(fill="x", padx=16, pady=(0, 14))
+
+        def _alternar_modo(_valor=None):
+            if var_modo.get() == "Rango personalizado":
+                fila_anillos_std.pack_forget()
+                fila_rango.pack(fill="x", padx=16, pady=(4, 4))
+            else:
+                fila_rango.pack_forget()
+                fila_anillos_std.pack(fill="x", padx=16, pady=(4, 14))
+        seg_modo.configure(command=_alternar_modo)
+
+        fila_baja = tk.Frame(scroll, bg=COLORS["bg"])
+        fila_baja.pack(fill="both", expand=True)
+        cont_cal2 = tk.Frame(fila_baja, bg=COLORS["bg"])
+        cont_cal2.pack(side="left", fill="both", padx=(0, 8))
+        cont_lista2 = tk.Frame(fila_baja, bg=COLORS["bg"])
+        cont_lista2.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        cont_cal, int_cal = tarjeta_redondeada(cont_cal2, COLORS["bg"], COLORS["card"], radio=14)
+        cont_cal.pack(fill="both")
+        cont_cal.configure(width=260)
+        cont_lista, lista_int = tarjeta_redondeada(cont_lista2, COLORS["bg"], COLORS["card"], radio=14)
+        cont_lista.pack(fill="both", expand=True)
+
+        tk.Label(int_cal, text="Calendario de casos", bg=COLORS["card"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", padx=14, pady=(12, 4))
+        frame_cal_grid = tk.Frame(int_cal, bg=COLORS["card"])
+        frame_cal_grid.pack(fill="x", padx=12, pady=(0, 10))
+        leyenda = tk.Frame(int_cal, bg=COLORS["card"])
+        leyenda.pack(fill="x", padx=14, pady=(0, 12))
+        for texto, color in [("A tiempo", COLORS["semaforo_verde"]), ("Por vencer", COLORS["semaforo_amarillo"]),
+                             ("Vencido", COLORS["semaforo_rojo"])]:
+            fila_ley = tk.Frame(leyenda, bg=COLORS["card"])
+            fila_ley.pack(anchor="w")
+            tk.Frame(fila_ley, bg=color, width=8, height=8).pack(side="left", pady=2)
+            tk.Label(fila_ley, text=" " + texto, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_SMALL).pack(side="left")
+
+        cab = tk.Frame(lista_int, bg=COLORS["card"])
+        cab.pack(fill="x", padx=16, pady=(14, 6))
+        tk.Label(cab, text="Semaforo - casos no atendidos", bg=COLORS["card"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(side="left")
+
+        frame_filas = ctk.CTkScrollableFrame(
+            lista_int, fg_color=COLORS["card"], bg_color=COLORS["card"],
+            scrollbar_button_color=COLORS["border_light"],
+            scrollbar_button_hover_color=COLORS["text_muted"],
+            corner_radius=0,
+        )
+        frame_filas.pack(fill="both", expand=True, padx=(12, 4), pady=(0, 12))
+
+        estado_datos = {"todos": [], "periodos": {}}
+
+        def _pct_atendidos(registros):
+            if not registros:
+                return 0.0
+            atendidos = sum(1 for r in registros
+                            if clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)[0]
+                            == COLORS["semaforo_gris"])
+            return atendidos / len(registros) * 100.0
+
+        def _calcular_rango():
+            for w in cont_anillo_rango.winfo_children():
+                w.destroy()
+            try:
+                d1 = datetime.strptime(e_desde.get().strip(), "%d/%m/%Y").date()
+                d2 = datetime.strptime(e_hasta.get().strip(), "%d/%m/%Y").date()
+            except Exception:
+                tk.Label(cont_anillo_rango, text="Formato de fecha invalido (usa DD/MM/AAAA).",
+                         bg=COLORS["card"], fg=COLORS["danger"], font=FONT_LABEL).pack()
+                return
+            en_rango = [r for r in estado_datos["todos"]
+                       if r.get("_fecha_dt") and d1 <= r["_fecha_dt"].date() <= d2]
+            pct = _pct_atendidos(en_rango)
+            fila_r = tk.Frame(cont_anillo_rango, bg=COLORS["card"])
+            fila_r.pack()
+            anillo_widget(fila_r, pct, COLORS["accent"], titulo="", bg=COLORS["card"]).pack(side="left")
+            tk.Label(fila_r, text=f"{int(round(pct))}% atendidos a tiempo\nen el rango ({len(en_rango)} casos)",
+                     bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, justify="left").pack(
+                     side="left", padx=14)
+
+        def _redibujar_calendario(dias_estado):
+            for w in frame_cal_grid.winfo_children():
+                w.destroy()
+            hoy = date.today()
+            _, total_dias = calendar_mod.monthrange(hoy.year, hoy.month)
+            offset = date(hoy.year, hoy.month, 1).weekday()
+            nombres = ["L", "M", "M", "J", "V", "S", "D"]
+            for col, n in enumerate(nombres):
+                tk.Label(frame_cal_grid, text=n, bg=COLORS["card"],
+                         fg=(COLORS["danger"] if col == 6 else COLORS["text_muted"]),
+                         font=("Segoe UI", 8)).grid(row=0, column=col, padx=1, pady=1)
+            for num in range(1, total_dias + 1):
+                celda = num - 1 + offset
+                fila_n = celda // 7 + 1
+                col_n = celda % 7
+                d = date(hoy.year, hoy.month, num)
+                color_fondo = COLORS["card"]
+                color_txt = COLORS["text"]
+                if d in dias_estado:
+                    peor = dias_estado[d]
+                    color_fondo = peor
+                    color_txt = "#FFFFFF" if peor != COLORS["semaforo_amarillo"] else "#5A3B08"
+                if d == hoy:
+                    color_txt = COLORS["accent"]
+                tk.Label(frame_cal_grid, text=str(num), bg=color_fondo, fg=color_txt,
+                         font=("Segoe UI", 8, "bold" if d == hoy else "normal"),
+                         width=2).grid(row=fila_n, column=col_n, padx=1, pady=1, sticky="nsew")
+
+        CLAVE_PERIODO = {"Dia en curso": "dia", "Semana en curso": "semana", "Mes en curso": "mes"}
+
+        def _pintar_periodo(_valor=None):
+            clave = CLAVE_PERIODO.get(var_periodo_flags.get(), "dia")
+            datos = estado_datos["periodos"].get(clave)
+            if datos is None:
+                return
+            lbl_pendientes.configure(text=str(datos["pendientes"]))
+            lbl_por_vencer.configure(text=str(datos["amarillo"]))
+            lbl_vencidos.configure(text=str(datos["rojo"]))
+            for w in frame_filas.winfo_children():
+                w.destroy()
+            if not datos["urgentes"]:
+                tk.Label(frame_filas, text="No hay casos pendientes sin atender en este periodo.",
+                         bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(pady=20)
+            for r, color, etiqueta in datos["urgentes"][:150]:
+                fila_ext, fila = fila_borde_solido(frame_filas, COLORS["bg_alt"], color, border_width=2)
+                fila_ext.pack(fill="x", padx=2, pady=3)
+                info = tk.Frame(fila, bg=COLORS["bg_alt"], padx=10, pady=7)
+                info.pack(side="left", fill="x", expand=True)
+                agente_txt = f"{r.get('Nombre del agente', '') or r.get('Usuario', '')}"
+                fdt = r.get("_fecha_dt")
+                hora_txt = fdt.strftime("%d/%m %H:%M") if fdt else "??"
+                tk.Label(info, text=f"{agente_txt}  -  {hora_txt}", bg=COLORS["bg_alt"],
+                         fg=COLORS["text"], font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
+                tk.Label(info, text=f"{etiqueta} - {titulo_evento(r)}",
+                         bg=COLORS["bg_alt"], fg=COLORS["text_dim"], font=FONT_SMALL,
+                         anchor="w").pack(fill="x")
+                boton_moderno(fila, "Reasignar",
+                             lambda reg=r: self._dialogo_reasignar_pendiente(
+                                 reg, self.root, lambda: cargar(forzar=True)),
+                             primario=True, ancho=12, icono="user").pack(side="right", padx=(4, 10), pady=8)
+                boton_moderno(fila, "Ver detalle",
+                             lambda reg=r: self._dialogo_detalle_pendiente_sup(
+                                 reg, self.root, lambda: cargar(forzar=True)),
+                             primario=False, ancho=12, icono="chart").pack(side="right", padx=4, pady=8)
+
+        seg_periodo.configure(command=_pintar_periodo)
+
+        def cargar(forzar=False):
+            def trabajo():
+                todos = self._obtener_agenda_todos(forzar=forzar)
+                def pintar():
+                    self._procesar_home_supervisor(todos, estado_datos, cont_dia, cont_sem, cont_mes,
+                                                   lbl_pendientes, lbl_por_vencer, lbl_vencidos,
+                                                   _redibujar_calendario, _pintar_periodo)
+                    try:
+                        lbl_ultima_act.configure(text=f"Actualizado {datetime.now().strftime('%H:%M:%S')}")
+                    except Exception:
+                        pass
+                self.root.after(0, pintar)
+            threading.Thread(target=trabajo, daemon=True).start()
+        cargar()
+
+        def _auto_refrescar_home():
+            # Se reprograma a si misma cada 60s, pero se detiene sola en cuanto
+            # el supervisor navega a otra pantalla (esta se destruye entonces).
+            if not scroll.winfo_exists():
+                return
+            cargar(forzar=True)
+            self.root.after(60000, _auto_refrescar_home)
+        self.root.after(60000, _auto_refrescar_home)
+
+    def _procesar_home_supervisor(self, todos, estado_datos, cont_dia, cont_sem, cont_mes,
+                                  lbl_pendientes, lbl_por_vencer, lbl_vencidos,
+                                  _redibujar_calendario, _pintar_periodo):
+        """Envoltorio con manejo de errores visible: si algo falla calculando
+        las metricas, se muestra un aviso en los anillos en vez de dejarlos
+        vacios sin explicacion (que es lo que pasaba antes)."""
+        try:
+            self._procesar_home_supervisor_impl(
+                todos, estado_datos, cont_dia, cont_sem, cont_mes,
+                lbl_pendientes, lbl_por_vencer, lbl_vencidos,
+                _redibujar_calendario, _pintar_periodo)
+        except Exception as e:
+            import traceback
+            tb_texto = traceback.format_exc()
+            traceback.print_exc()
+            try:
+                log_evento("ERROR home supervisor:\n" + tb_texto)
+            except Exception:
+                pass
+            for c in (cont_dia, cont_sem, cont_mes):
+                for w in c.winfo_children():
+                    w.destroy()
+            ultima_linea = [l for l in tb_texto.strip().splitlines() if l.strip()][-1]
+            linea_origen = ""
+            for l in reversed(tb_texto.strip().splitlines()):
+                if l.strip().startswith("File") and "mdy_call_reminder" in l:
+                    linea_origen = l.strip()
+                    break
+            tk.Label(cont_dia, text="No se pudo calcular\nlas metricas.\n\n"
+                     + type(e).__name__ + ": " + str(e)[:120] + "\n\n" + linea_origen,
+                     bg=COLORS["card"], fg=COLORS["danger"], font=FONT_SMALL,
+                     justify="center", wraplength=160).pack(pady=10)
+
+    def _procesar_home_supervisor_impl(self, todos, estado_datos, cont_dia, cont_sem, cont_mes,
+                                  lbl_pendientes, lbl_por_vencer, lbl_vencidos,
+                                  _redibujar_calendario, _pintar_periodo):
+        """Calcula los 3 periodos (dia/semana/mes) a partir de los datos YA
+        descargados y repinta anillos + calendario. No hace ninguna llamada a
+        Sheets: separar esto de cargar() es lo que permite que el selector
+        Dia/Semana/Mes cambie de vista al instante."""
+        estado_datos["todos"] = todos
+
+        def _pct_atendidos(registros):
+            if not registros:
+                return 0.0
+            atendidos = sum(1 for r in registros
+                            if clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)[0]
+                            == COLORS["semaforo_gris"])
+            return atendidos / len(registros) * 100.0
+
+        hoy = date.today()
+        inicio_semana = hoy - timedelta(days=hoy.weekday())
+        fin_semana = inicio_semana + timedelta(days=6)
+        de_hoy = [r for r in todos if r.get("_fecha_dt") and r["_fecha_dt"].date() == hoy]
+        de_semana = [r for r in todos if r.get("_fecha_dt")
+                    and inicio_semana <= r["_fecha_dt"].date() <= fin_semana]
+        de_mes = [r for r in todos if r.get("_fecha_dt")
+                 and r["_fecha_dt"].year == hoy.year and r["_fecha_dt"].month == hoy.month]
+
+        pct_dia = _pct_atendidos(de_hoy)
+        pct_semana = _pct_atendidos(de_semana)
+        pct_mes = _pct_atendidos(de_mes)
+
+        orden_severidad = {COLORS["semaforo_rojo"]: 2, COLORS["semaforo_amarillo"]: 1,
+                           COLORS["semaforo_verde"]: 0}
+        dias_estado = {}
+        for r in de_mes:
+            color, _ = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+            d = r["_fecha_dt"].date()
+            if color in orden_severidad:
+                if d not in dias_estado or orden_severidad[color] > orden_severidad.get(dias_estado[d], -1):
+                    dias_estado[d] = color
+
+        def _clasificar_periodo(registros):
+            pendientes = amarillo = rojo = 0
+            urgentes = []
+            for r in registros:
+                color, etiqueta = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+                if color == COLORS["semaforo_gris"]:
+                    continue
+                pendientes += 1
+                if color == COLORS["semaforo_amarillo"]:
+                    amarillo += 1
+                    urgentes.append((r, color, etiqueta))
+                elif color == COLORS["semaforo_rojo"]:
+                    rojo += 1
+                    urgentes.append((r, color, etiqueta))
+            urgentes.sort(key=lambda t: 0 if t[1] == COLORS["semaforo_rojo"] else 1)
+            return {"pendientes": pendientes, "amarillo": amarillo, "rojo": rojo, "urgentes": urgentes}
+
+        estado_datos["periodos"] = {
+            "dia": _clasificar_periodo(de_hoy),
+            "semana": _clasificar_periodo(de_semana),
+            "mes": _clasificar_periodo(de_mes),
+        }
+
+        for c in (cont_dia, cont_sem, cont_mes):
+            for w in c.winfo_children():
+                w.destroy()
+        anillo_widget(cont_dia, pct_dia, COLORS["accent"], titulo=f"Diario ({len(de_hoy)} casos)", bg=COLORS["card"]).pack()
+        anillo_widget(cont_sem, pct_semana, COLORS["warning"], titulo=f"Semanal ({len(de_semana)} casos)", bg=COLORS["card"]).pack()
+        anillo_widget(cont_mes, pct_mes, COLORS["accent"], titulo=f"Mes en curso ({len(de_mes)} casos)", bg=COLORS["card"]).pack()
+        _redibujar_calendario(dias_estado)
+        _pintar_periodo()
+
+
+    def _cerrar_sesion_supervisor(self):
+        self.usuario = ""
+        self.nombre_agente = ""
+        self.campana = ""
+        self.campana_seleccionada = None
+        self.rol_actual = ROL_AGENTE
+        self.root.resizable(False, False)
+        self._construir_pantalla_login()
+
+    # -------------------------------------------------
+    # SUPERVISOR: BITACORAS
+    # -------------------------------------------------
+    def abrir_bitacoras_personal(self):
+        if self.worksheet_bitacora is None:
+            self.worksheet_bitacora = conectar_hoja_bitacora()
+        if self.worksheet_bitacora is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de bitacora.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Bitacoras de personal - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 980, 580, ancho_min=760, alto_min=440, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "chart", "Bitacoras de personal",
+                          "Vista de solo lectura de las bitacoras de todos los agentes")
+        filtros = tk.Frame(win, bg=COLORS["bg"])
+        filtros.pack(fill="x", padx=18, pady=(0, 10))
+        hoy = date.today()
+        var_filtrar_fecha = tk.BooleanVar(value=False)
+        var_dia = tk.StringVar(value=str(hoy.day))
+        var_mes = tk.StringVar(value=str(hoy.month))
+        var_anio = tk.StringVar(value=str(hoy.year))
+        tk.Label(filtros, text="Filtrar por fecha:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        chk_fecha = tk.Checkbutton(filtros, variable=var_filtrar_fecha, bg=COLORS["bg"],
+                                   activebackground=COLORS["bg"], selectcolor=COLORS["card"])
+        chk_fecha.grid(row=0, column=1, sticky="w")
+        dias = [str(d) for d in range(1, 32)]
+        meses = [str(m) for m in range(1, 13)]
+        anios = [str(a) for a in range(hoy.year - 3, hoy.year + 1)]
+        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia.grid(row=0, column=2, padx=2)
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
+        cb_mes.grid(row=0, column=4, padx=2)
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=5)
+        cb_anio.grid(row=0, column=6, padx=(2, 10))
+        def ajustar_dias_disponibles():
+            try:
+                _, ultimo_dia = calendar_mod.monthrange(int(var_anio.get()), int(var_mes.get()))
+            except Exception:
+                ultimo_dia = 31
+            cb_dia["values"] = [str(d) for d in range(1, ultimo_dia + 1)]
+            if int(var_dia.get() or 1) > ultimo_dia:
+                var_dia.set(str(ultimo_dia))
+        tk.Label(filtros, text="Usuario:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=7, sticky="w", padx=(10, 8))
+        e_filtro_usuario = campo_entry_moderno(filtros, ancho=14)
+        e_filtro_usuario.grid(row=0, column=8, padx=(0, 10))
+        tk.Label(filtros, text="SN de llamada:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=9, sticky="w", padx=(10, 8))
+        e_filtro_llamante = campo_entry_moderno(filtros, ancho=14)
+        e_filtro_llamante.grid(row=0, column=10, padx=(0, 10))
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("BitacoraSup.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
+                        foreground=COLORS["text"], rowheight=26, borderwidth=0, font=FONT_LABEL)
+        style.configure("BitacoraSup.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
+                        font=FONT_LABEL_BOLD, relief="flat")
+        style.map("BitacoraSup.Treeview", background=[("selected", COLORS["card_selected"])])
+        cols = ("usuario", "guardado", "modificado", "llamante", "customer_id", "motivo", "notas", "solucion")
+        encabezados = {"usuario": "Usuario", "guardado": "Fecha de guardado", "modificado": "Ult. modificacion",
+                       "llamante": "SN de llamada", "customer_id": "Customer ID",
+                       "motivo": "Motivo", "notas": "Notas", "solucion": "solucion"}
+        anchos = {"usuario": 90, "guardado": 130, "modificado": 130, "llamante": 100, "customer_id": 90,
+                  "motivo": 130, "notas": 170, "solucion": 130}
+        tabla_frame = tk.Frame(win, bg=COLORS["bg"])
+        tabla_frame.pack(fill="both", expand=True, padx=18)
+        tabla = ttk.Treeview(tabla_frame, columns=cols, show="headings", style="BitacoraSup.Treeview", height=14)
+        for c in cols:
+            tabla.heading(c, text=encabezados[c])
+            tabla.column(c, width=anchos[c], anchor="w")
+        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        tabla.configure(yscrollcommand=scroll_y.set)
+        tabla.pack(side="left", fill="both", expand=True)
+        scroll_y.pack(side="right", fill="y")
+        lbl_vacio = tk.Label(win, text="No hay registros para los filtros seleccionados.",
+                             bg=COLORS["bg"], fg=COLORS["text_muted"], font=FONT_LABEL)
+        def refrescar_tabla():
+            tabla.delete(*tabla.get_children())
+            lbl_vacio.pack_forget()
+            fecha_filtro = None
+            if var_filtrar_fecha.get():
+                try:
+                    fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
+                except Exception:
+                    messagebox.showwarning("Fecha invalida", "La fecha no es valida.", parent=win)
+                    return
+            registros = listar_bitacora_todos(self.worksheet_bitacora, fecha=fecha_filtro,
+                                              usuario=e_filtro_usuario.get().strip() or None,
+                                              sn_llamada=e_filtro_llamante.get().strip() or None,
+                                              usuarios_permitidos=self._usuarios_permitidos_activos())
+            for r in registros:
+                tabla.insert("", "end", values=(
+                    r.get("Usuario", ""), r.get("Fecha y hora de guardado", ""),
+                    r.get("Fecha de ultima modificacion", ""), r.get("SN de llamada", ""),
+                    r.get("Customer ID", ""),
+                    r.get("Motivo de llamada", ""), r.get("Notas de la llamada", ""),
+                    r.get("solucion", "")))
+            if not registros:
+                lbl_vacio.pack(anchor="w", padx=18, pady=(4, 0))
+        refrescar_tabla()
+        def on_cambio_mes_o_anio(_evt=None):
+            ajustar_dias_disponibles()
+            refrescar_tabla()
+        cb_dia.bind("<<ComboboxSelected>>", lambda _e: refrescar_tabla())
+        cb_mes.bind("<<ComboboxSelected>>", on_cambio_mes_o_anio)
+        cb_anio.bind("<<ComboboxSelected>>", on_cambio_mes_o_anio)
+        chk_fecha.config(command=refrescar_tabla)
+        e_filtro_usuario.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        e_filtro_llamante.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        boton_moderno(win, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(anchor="w", padx=18, pady=(8, 16))
+
+    # -------------------------------------------------
+    # SUPERVISOR: TME
+    # -------------------------------------------------
+    def abrir_registros_tme(self):
+        if self.worksheet is None:
+            self.worksheet = conectar_sheets()
+        if self.worksheet is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de eventos (TME).")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Registros de TME - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 820, 580, ancho_min=660, alto_min=440, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "clock", "Registros de TME",
+                          "Eventos registrados por todos los agentes (solo lectura)")
+        filtros = tk.Frame(win, bg=COLORS["bg"])
+        filtros.pack(fill="x", padx=18, pady=(0, 6))
+        filtros2 = tk.Frame(win, bg=COLORS["bg"])
+        filtros2.pack(fill="x", padx=18, pady=(0, 10))
+        hoy = date.today()
+        var_filtrar_fecha = tk.BooleanVar(value=False)
+        var_dia = tk.StringVar(value=str(hoy.day))
+        var_mes = tk.StringVar(value=str(hoy.month))
+        var_anio = tk.StringVar(value=str(hoy.year))
+        tk.Label(filtros, text="Filtrar por fecha:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        chk_fecha = tk.Checkbutton(filtros, variable=var_filtrar_fecha, bg=COLORS["bg"],
+                                   activebackground=COLORS["bg"], selectcolor=COLORS["card"])
+        chk_fecha.grid(row=0, column=1, sticky="w")
+        dias = [str(d) for d in range(1, 32)]
+        meses = [str(m) for m in range(1, 13)]
+        anios = [str(a) for a in range(hoy.year - 3, hoy.year + 1)]
+        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia.grid(row=0, column=2, padx=2)
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
+        cb_mes.grid(row=0, column=4, padx=2)
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=5)
+        cb_anio.grid(row=0, column=6, padx=(2, 10))
+        def ajustar_dias_disponibles():
+            try:
+                _, ultimo_dia = calendar_mod.monthrange(int(var_anio.get()), int(var_mes.get()))
+            except Exception:
+                ultimo_dia = 31
+            cb_dia["values"] = [str(d) for d in range(1, ultimo_dia + 1)]
+            if int(var_dia.get() or 1) > ultimo_dia:
+                var_dia.set(str(ultimo_dia))
+        tk.Label(filtros, text="Usuario:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=7, sticky="w", padx=(10, 8))
+        e_filtro_usuario = campo_entry_moderno(filtros, ancho=14)
+        e_filtro_usuario.grid(row=0, column=8, padx=(0, 10))
+        tk.Label(filtros2, text="Status:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).pack(side="left", padx=(0, 8))
+        var_status = tk.StringVar(value="Todos")
+        cb_status = ttk.Combobox(filtros2, textvariable=var_status, values=["Todos"],
+                                 width=18, state="readonly")
+        cb_status.pack(side="left", padx=(0, 10))
+        def refrescar_opciones_status():
+            disponibles = listar_status_disponibles(self.worksheet)
+            cb_status["values"] = ["Todos"] + disponibles
+            if var_status.get() not in (["Todos"] + disponibles):
+                var_status.set("Todos")
+        refrescar_opciones_status()
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("TmeSup.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
+                        foreground=COLORS["text"], rowheight=26, borderwidth=0, font=FONT_LABEL)
+        style.configure("TmeSup.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
+                        font=FONT_LABEL_BOLD, relief="flat")
+        style.map("TmeSup.Treeview", background=[("selected", COLORS["card_selected"])])
+        cols = ("usuario", "nombre", "campana", "fecha", "status", "tiempo")
+        encabezados = {"usuario": "Usuario", "nombre": "Nombre del agente", "campana": "Nombre de la campana",
+                       "fecha": "Fecha_Hora", "status": "Status", "tiempo": "Tiempo en espera (s)"}
+        anchos = {"usuario": 95, "nombre": 150, "campana": 130, "fecha": 140, "status": 110, "tiempo": 130}
+        tabla_frame = tk.Frame(win, bg=COLORS["bg"])
+        tabla_frame.pack(fill="both", expand=True, padx=18)
+        tabla = ttk.Treeview(tabla_frame, columns=cols, show="headings", style="TmeSup.Treeview", height=14)
+        for c in cols:
+            tabla.heading(c, text=encabezados[c])
+            tabla.column(c, width=anchos[c], anchor="w")
+        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        tabla.configure(yscrollcommand=scroll_y.set)
+        tabla.pack(side="left", fill="both", expand=True)
+        scroll_y.pack(side="right", fill="y")
+        lbl_vacio = tk.Label(win, text="No hay registros para los filtros seleccionados.",
+                             bg=COLORS["bg"], fg=COLORS["text_muted"], font=FONT_LABEL)
+        lbl_promedio = tk.Label(win, text="", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD)
+        def refrescar_tabla():
+            tabla.delete(*tabla.get_children())
+            lbl_vacio.pack_forget()
+            fecha_filtro = None
+            if var_filtrar_fecha.get():
+                try:
+                    fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
+                except Exception:
+                    messagebox.showwarning("Fecha invalida", "La fecha no es valida.", parent=win)
+                    return
+            fecha_txt = fecha_filtro.strftime("%Y-%m-%d") if fecha_filtro else None
+            status_filtro = var_status.get()
+            registros = listar_eventos(self.worksheet, fecha=fecha_txt,
+                                       usuario=e_filtro_usuario.get().strip() or None,
+                                       status=status_filtro if status_filtro != "Todos" else None,
+                                       campana=self._campana_activa())
+            duraciones = []
+            for r in registros:
+                tiempo_txt = _valor_evento(r, "tiempo_espera")
+                tabla.insert("", "end", values=(
+                    _valor_evento(r, "usuario"), _valor_evento(r, "nombre_agente"),
+                    _valor_evento(r, "campana"), _valor_evento(r, "fecha_hora"),
+                    _valor_evento(r, "status"), tiempo_txt))
+                try:
+                    if str(_valor_evento(r, "status")).strip().upper() == "ESPERA":
+                        duraciones.append(float(tiempo_txt))
+                except Exception:
+                    pass
+            if not registros:
+                lbl_vacio.pack(anchor="w", padx=18, pady=(4, 0))
+                lbl_promedio.config(text="")
+            else:
+                promedio = sum(duraciones) / len(duraciones) if duraciones else 0
+                texto_promedio = f"Total de registros: {len(registros)}"
+                if duraciones:
+                    texto_promedio += f"   -   TME promedio (espera): {promedio:.1f}s"
+                lbl_promedio.config(text=texto_promedio)
+        refrescar_tabla()
+        def on_cambio_mes_o_anio(_evt=None):
+            ajustar_dias_disponibles()
+            refrescar_tabla()
+        cb_dia.bind("<<ComboboxSelected>>", lambda _e: refrescar_tabla())
+        cb_mes.bind("<<ComboboxSelected>>", on_cambio_mes_o_anio)
+        cb_anio.bind("<<ComboboxSelected>>", on_cambio_mes_o_anio)
+        chk_fecha.config(command=refrescar_tabla)
+        e_filtro_usuario.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        cb_status.bind("<<ComboboxSelected>>", lambda _e: refrescar_tabla())
+        e_filtro_titulo.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        lbl_promedio.pack(anchor="w", padx=18, pady=(8, 0))
+        botonera_final = tk.Frame(win, bg=COLORS["bg"])
+        botonera_final.pack(anchor="w", padx=18, pady=(6, 16))
+        boton_moderno(botonera_final, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=(0, 6))
+        boton_moderno(botonera_final, "Actualizar opciones de Status",
+                      refrescar_opciones_status, primario=False, ancho=24).pack(side="left")
+
+    # -------------------------------------------------
+    # SUPERVISOR: ALTA DE PERSONAL
+    # -------------------------------------------------
+    def abrir_alta_personal(self):
+        if self.worksheet_agentes is None:
+            self.worksheet_agentes = conectar_hoja_agentes()
+        if self.worksheet_agentes is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
+            return
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Alta de personal - MDY Call Reminder")
+        dlg.configure(bg=COLORS["bg"])
+        configurar_ventana(dlg, 380, 560, ancho_min=340, alto_min=460, centrar_en=self.root)
+        dlg.grab_set()
+        dlg.transient(self.root)
+        encabezado_ventana(dlg, "plus", "Alta de personal")
+        card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
+        card.pack(fill="both", expand=True, padx=16)
+        def campo(etiqueta):
+            tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
+            e = campo_entry_moderno(card, ancho=28)
+            e.pack(fill="x", ipady=5)
+            return e
+        e_usuario = campo("Usuario")
+        e_nombre = campo("Nombre completo")
+        e_campana = campo("Campana")
+        e_clave = campo("Contrasena generica inicial")
+        e_clave.configure(show="*")
+        tk.Label(card, text="Debera cambiarla en su primer inicio de sesion.",
+                 bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+        tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
+        var_rol = tk.StringVar(value=ROL_AGENTE)
+        cb_rol = ttk.Combobox(card, textvariable=var_rol, values=[ROL_AGENTE, ROL_SUPERVISOR],
+                              state="readonly", font=FONT_LABEL)
+        cb_rol.pack(fill="x", ipady=3)
+        def guardar():
+            usuario = e_usuario.get().strip()
+            nombre = e_nombre.get().strip()
+            campana_v = e_campana.get().strip()
+            clave = e_clave.get().strip()
+            rol_v = var_rol.get()
+            if not usuario or not nombre or not campana_v or not clave:
+                messagebox.showwarning("Validacion", "Completa todos los campos.", parent=dlg)
+                return
+            fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
+            if fila_existente is not None:
+                messagebox.showerror("Usuario existente", "Ya existe una cuenta con ese usuario.", parent=dlg)
+                return
+            ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v)
+            if ok:
+                messagebox.showinfo("Personal creado",
+                                    f"Cuenta creada.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
+                                    parent=dlg)
+                dlg.destroy()
+            else:
+                messagebox.showerror("Error", "No se pudo crear la cuenta.", parent=dlg)
+        boton_moderno(card, "Crear cuenta", guardar, primario=True, ancho=26, icono="plus").pack(pady=(16, 0), fill="x")
+
+    # -------------------------------------------------
+    # SUPERVISOR: AGENDA DE CAMPAÑA (con reasignacion)
+    # -------------------------------------------------
+    def abrir_agenda_campana(self):
+        if self.worksheet_agenda is None:
+            self.worksheet_agenda = conectar_hoja_agenda()
+        if self.worksheet_agenda is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.")
+            return
+        if self.worksheet_agentes is None:
+            self.worksheet_agentes = conectar_hoja_agentes()
+        win = tk.Toplevel(self.root)
+        win.title("Agenda de campana - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 1100, 640, ancho_min=900, alto_min=500, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "calendar", "Agenda de campana",
+                          "Pendientes de todos los agentes. Clic en un pendiente para reasignar.")
+        filtros = tk.Frame(win, bg=COLORS["bg"])
+        filtros.pack(fill="x", padx=18, pady=(0, 10))
+        hoy = date.today()
+        var_filtrar_fecha = tk.BooleanVar(value=True)
+        var_dia = tk.StringVar(value=str(hoy.day))
+        var_mes = tk.StringVar(value=str(hoy.month))
+        var_anio = tk.StringVar(value=str(hoy.year))
+        tk.Label(filtros, text="Fecha:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        chk_fecha = tk.Checkbutton(filtros, variable=var_filtrar_fecha, bg=COLORS["bg"],
+                                   activebackground=COLORS["bg"], selectcolor=COLORS["card"])
+        chk_fecha.grid(row=0, column=1, sticky="w")
+        dias = [str(d) for d in range(1, 32)]
+        meses = [str(m) for m in range(1, 13)]
+        anios = [str(a) for a in range(hoy.year - 1, hoy.year + 2)]
+        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia.grid(row=0, column=2, padx=2)
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
+        cb_mes.grid(row=0, column=4, padx=2)
+        tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=5)
+        cb_anio.grid(row=0, column=6, padx=(2, 10))
+        tk.Label(filtros, text="Agente:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=7, sticky="w", padx=(10, 8))
+        e_filtro_usuario = campo_entry_moderno(filtros, ancho=14)
+        e_filtro_usuario.grid(row=0, column=8, padx=(0, 10))
+        tk.Label(filtros, text="Estado:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=9, sticky="w", padx=(10, 8))
+        var_status = tk.StringVar(value="Todos")
+        cb_status = ttk.Combobox(filtros, textvariable=var_status,
+                                 values=["Todos", "Pendiente", "Atencion confirmada"],
+                                 width=18, state="readonly")
+        cb_status.grid(row=0, column=10, padx=(0, 10))
+        tk.Label(filtros, text="Titulo:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD).grid(row=0, column=11, sticky="w", padx=(10, 8))
+        e_filtro_titulo = campo_entry_moderno(filtros, ancho=14)
+        e_filtro_titulo.grid(row=0, column=12, padx=(0, 10))
+        style = ttk.Style(win)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("AgendaSup.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
+                        foreground=COLORS["text"], rowheight=28, borderwidth=0, font=FONT_LABEL)
+        style.configure("AgendaSup.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
+                        font=FONT_LABEL_BOLD, relief="flat")
+        style.map("AgendaSup.Treeview", background=[("selected", COLORS["card_selected"])])
+        cols = ("semaforo", "fecha", "agente", "tipo", "notas", "status")
+        encabezados = {"semaforo": "*", "fecha": "Fecha y hora", "agente": "Agente",
+                       "tipo": "Titulo (Tipo)", "notas": "Notas", "status": "Estado"}
+        anchos = {"semaforo": 40, "fecha": 140, "agente": 130, "tipo": 160, "notas": 230, "status": 120}
+        tabla_frame = tk.Frame(win, bg=COLORS["bg"])
+        tabla_frame.pack(fill="both", expand=True, padx=18)
+        tabla = ttk.Treeview(tabla_frame, columns=cols, show="headings", style="AgendaSup.Treeview", height=16)
+        for c in cols:
+            tabla.heading(c, text=encabezados[c])
+            tabla.column(c, width=anchos[c], anchor="w")
+        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        tabla.configure(yscrollcommand=scroll_y.set)
+        tabla.pack(side="left", fill="both", expand=True)
+        scroll_y.pack(side="right", fill="y")
+        lbl_vacio = tk.Label(win, text="No hay pendientes para los filtros seleccionados.",
+                             bg=COLORS["bg"], fg=COLORS["text_muted"], font=FONT_LABEL)
+        lbl_resumen = tk.Label(win, text="", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD)
+        registros_actuales = {}
+        def ajustar_dias_disponibles():
+            try:
+                _, ultimo_dia = calendar_mod.monthrange(int(var_anio.get()), int(var_mes.get()))
+            except Exception:
+                ultimo_dia = 31
+            cb_dia["values"] = [str(d) for d in range(1, ultimo_dia + 1)]
+            if int(var_dia.get() or 1) > ultimo_dia:
+                var_dia.set(str(ultimo_dia))
+        def refrescar_tabla():
+            tabla.delete(*tabla.get_children())
+            registros_actuales.clear()
+            lbl_vacio.pack_forget()
+            fecha_filtro = None
+            if var_filtrar_fecha.get():
+                try:
+                    fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
+                except Exception:
+                    messagebox.showwarning("Fecha invalida", "La fecha no es valida.", parent=win)
+                    return
+            status_filtro = var_status.get()
+            status_param = None if status_filtro == "Todos" else status_filtro
+            registros = listar_recordatorios_todos(
+                self.worksheet_agenda, fecha=fecha_filtro,
+                usuario=e_filtro_usuario.get().strip() or None,
+                status=status_param, usuarios_permitidos=self._usuarios_permitidos_activos())
+            titulo_filtro = e_filtro_titulo.get().strip().lower()
+            if titulo_filtro:
+                registros = [r for r in registros if titulo_filtro in titulo_evento(r).lower()]
+            conteo = {"verde": 0, "amarillo": 0, "rojo": 0, "gris": 0}
+            def orden_semaforo(r):
+                color, _ = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+                orden = {COLORS["semaforo_rojo"]: 0, COLORS["semaforo_amarillo"]: 1,
+                         COLORS["semaforo_verde"]: 2, COLORS["semaforo_gris"]: 3}
+                return (orden.get(color, 4), r.get("_fecha_dt") or datetime.max)
+            registros.sort(key=orden_semaforo)
+            for r in registros:
+                color, etiqueta = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+                if color == COLORS["semaforo_verde"]: conteo["verde"] += 1
+                elif color == COLORS["semaforo_amarillo"]: conteo["amarillo"] += 1
+                elif color == COLORS["semaforo_rojo"]: conteo["rojo"] += 1
+                else: conteo["gris"] += 1
+                iid = str(r["_fila"])
+                fdt = r.get("_fecha_dt")
+                fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
+                agente_txt = f"{r.get('Usuario', '')} - {r.get('Nombre del agente', '')}"
+                notas_txt = _formatear_detalle_recordatorio(r).replace("\n", " | ")[:60]
+                tabla.insert("", "end", iid=iid, values=(
+                    "*", fecha_txt, agente_txt,
+                    titulo_evento(r),
+                    notas_txt, r.get("Status", "Pendiente")))
+                registros_actuales[iid] = {"registro": r, "color": color, "etiqueta": etiqueta}
+                tabla.tag_configure(iid, foreground=color)
+                tabla.item(iid, tags=(iid,))
+            if not registros:
+                lbl_vacio.pack(anchor="w", padx=18, pady=(4, 0))
+                lbl_resumen.config(text="")
+            else:
+                txt = f"V:{conteo['verde']}  A:{conteo['amarillo']}  R:{conteo['rojo']}  G:{conteo['gris']}  Total: {len(registros)}"
+                lbl_resumen.config(text=txt)
+        refrescar_tabla()
+        def on_cambio(_evt=None):
+            ajustar_dias_disponibles()
+            refrescar_tabla()
+        cb_dia.bind("<<ComboboxSelected>>", lambda _e: refrescar_tabla())
+        cb_mes.bind("<<ComboboxSelected>>", on_cambio)
+        cb_anio.bind("<<ComboboxSelected>>", on_cambio)
+        chk_fecha.config(command=refrescar_tabla)
+        e_filtro_usuario.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        cb_status.bind("<<ComboboxSelected>>", lambda _e: refrescar_tabla())
+        e_filtro_titulo.bind("<KeyRelease>", lambda _e: refrescar_tabla())
+        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera.pack(fill="x", padx=18, pady=(6, 4))
+        def reasignar_seleccionado():
+            sel = tabla.selection()
+            if not sel:
+                messagebox.showinfo("Seleccion requerida", "Selecciona un pendiente de la lista.", parent=win)
+                return
+            data = registros_actuales.get(sel[0])
+            if data is None:
+                return
+            r = data["registro"]
+            self._dialogo_reasignar_pendiente(r, win, refrescar_tabla)
+        def ver_detalle():
+            sel = tabla.selection()
+            if not sel:
+                messagebox.showinfo("Seleccion requerida", "Selecciona un pendiente.", parent=win)
+                return
+            data = registros_actuales.get(sel[0])
+            if data is None:
+                return
+            r = data["registro"]
+            self._dialogo_detalle_pendiente_sup(r, win, refrescar_tabla)
+        boton_moderno(botonera, "Agendar pendiente", lambda: self.abrir_agendar_recordatorio(
+                      modo_supervisor=True, callback_refrescar=refrescar_tabla),
+                      primario=True, ancho=22, icono="plus").pack(side="left", padx=(0, 6))
+        boton_moderno(botonera, "Reasignar seleccionado", reasignar_seleccionado,
+                      primario=False, ancho=24, icono="user").pack(side="left", padx=6)
+        boton_moderno(botonera, "Ver detalle", ver_detalle, primario=False, ancho=18, icono="chart").pack(side="left", padx=6)
+        boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
+        lbl_resumen.pack(anchor="w", padx=18, pady=(4, 10))
+
+    def _dialogo_reasignar_pendiente(self, registro, parent_win, callback_refrescar):
+        """Dialogo para reasignar un pendiente a otro agente."""
+        if self.worksheet_agentes is None:
+            self.worksheet_agentes = conectar_hoja_agentes()
+        agentes = listar_agentes(self.worksheet_agentes, campana=self._campana_activa()) if self.worksheet_agentes else []
+        agentes_validos = [a for a in agentes
+                           if rol_de_registro(a) == ROL_AGENTE
+                           and str(a.get("Usuario", "")).strip().lower() != str(registro.get("Usuario", "")).strip().lower()]
+        if not agentes_validos:
+            messagebox.showinfo("Sin agentes disponibles",
+                                "No hay otros agentes disponibles para reasignar.", parent=parent_win)
+            return
+        dlg = tk.Toplevel(parent_win)
+        dlg.title("Reasignar pendiente")
+        dlg.configure(bg=COLORS["bg"])
+        configurar_ventana(dlg, 480, 420, ancho_min=420, alto_min=360, centrar_en=parent_win)
+        dlg.grab_set()
+        dlg.transient(parent_win)
+        tk.Label(dlg, text="Reasignar pendiente", bg=COLORS["bg"], fg=COLORS["accent"],
+                 font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
+        fdt = registro.get("_fecha_dt")
+        fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
+        tk.Label(dlg, text=f"Pendiente actual: {registro.get('Usuario', '')} - {registro.get('Nombre del agente', '')}",
+                 bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", padx=18)
+        tk.Label(dlg, text=f"{titulo_evento(registro)} - {fecha_txt}",
+                 bg=COLORS["bg"], fg=COLORS["text"], font=FONT_LABEL_BOLD).pack(anchor="w", padx=18, pady=(4, 10))
+        card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
+        card.pack(fill="x", padx=18)
+        tk.Label(card, text="Nuevo agente asignado:", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
+        opciones = [f"{a.get('Usuario', '')} - {a.get('Nombre del Agente', '')} ({a.get('Campana', '')})"
+                    for a in agentes_validos]
+        var_agente = tk.StringVar(value=opciones[0])
+        cb = ttk.Combobox(card, textvariable=var_agente, values=opciones,
+                          state="readonly", font=FONT_LABEL)
+        cb.pack(fill="x", ipady=4, pady=(4, 10))
+        tk.Label(card, text="Se notificara al nuevo agente en su proxima sincronizacion (15 min).",
+                 bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8), wraplength=400).pack(anchor="w")
+        def guardar():
+            sel_txt = var_agente.get()
+            nuevo_usuario = sel_txt.split(" - ")[0].strip()
+            nuevo_nombre = ""
+            for a in agentes_validos:
+                if str(a.get("Usuario", "")).strip() == nuevo_usuario:
+                    nuevo_nombre = a.get("Nombre del Agente", "")
+                    break
+            if not nuevo_usuario:
+                messagebox.showerror("Error", "No se pudo identificar al agente.", parent=dlg)
+                return
+            if not messagebox.askyesno("Confirmar reasignacion",
+                                       f"Reasignar este pendiente a {nuevo_usuario} ({nuevo_nombre})?",
+                                       parent=dlg):
+                return
+            ok = reasignar_recordatorio(self.worksheet_agenda, registro.get("_fila"),
+                                        nuevo_usuario, nuevo_nombre)
+            if ok:
+                log_evento(f"AGENDA: reasignado de {registro.get('Usuario')} a {nuevo_usuario} (fila {registro.get('_fila')})")
+                messagebox.showinfo("Reasignacion exitosa",
+                                    f"Pendiente reasignado a {nuevo_usuario}.", parent=dlg)
+                dlg.destroy()
+                self._cache_agenda_todos.clear()
+                callback_refrescar()
+        boton_moderno(card, "Confirmar reasignacion", guardar, primario=True, ancho=26, icono="check").pack(pady=(12, 0), fill="x")
+
+    def _dialogo_detalle_pendiente_sup(self, registro, parent_win, callback_refrescar):
+        """Muestra detalle completo del pendiente, el seguimiento dado por el
+        agente, y permite marcar como atendido."""
+        dlg = tk.Toplevel(parent_win)
+        dlg.title("Detalle del pendiente")
+        dlg.configure(bg=COLORS["bg"])
+        configurar_ventana(dlg, 480, 640, ancho_min=420, alto_min=500, centrar_en=parent_win)
+        dlg.grab_set()
+        fdt = registro.get("_fecha_dt")
+        fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
+        color, etiqueta = clasificar_semaforo(fdt, registro.get("Status"), self.cfg)
+        tk.Label(dlg, text="Detalle del pendiente", bg=COLORS["bg"], fg=COLORS["accent"],
+                 font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
+        card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
+        card.pack(fill="both", expand=True, padx=18, pady=(0, 12))
+        def fila_info(etiqueta_txt, valor):
+            f = tk.Frame(card, bg=COLORS["card"])
+            f.pack(fill="x", pady=3)
+            tk.Label(f, text=etiqueta_txt + ":", bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=FONT_LABEL, anchor="w", width=18).pack(side="left")
+            tk.Label(f, text=valor, bg=COLORS["card"], fg=COLORS["text"],
+                     font=FONT_LABEL_BOLD, anchor="w", wraplength=280, justify="left").pack(side="left", fill="x", expand=True)
+        fila_info("Agente", f"{registro.get('Usuario', '')} - {registro.get('Nombre del agente', '')}")
+        fila_info("Titulo / Tipo", titulo_evento(registro))
+        fila_info("Fecha y hora", fecha_txt)
+        fila_info("Estado", registro.get("Status", "Pendiente"))
+        fila_info("Notificado", registro.get("Notificado", ""))
+        fila_info("Anticipacion", f"{registro.get('Anticipacion (minutos)', 0)} min")
+        fila_info("Detalle", _formatear_detalle_recordatorio(registro))
+        fila_info("Evidencia", registro.get("Enlace evidencia", "") or "-")
+        f_sem = tk.Frame(card, bg=COLORS["card"])
+        f_sem.pack(fill="x", pady=(10, 0))
+        tk.Frame(f_sem, bg=color, width=14, height=14).pack(side="left")
+        tk.Label(f_sem, text=f"  {etiqueta}", bg=COLORS["card"], fg=color,
+                 font=("Segoe UI", 10, "bold")).pack(side="left")
+        tk.Frame(dlg, bg=COLORS["border"], height=1).pack(fill="x", padx=18, pady=(10, 6))
+        tk.Label(dlg, text="Seguimiento (comentarios de avance de los agentes)", bg=COLORS["bg"],
+                 fg=COLORS["text_dim"], font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", padx=18)
+        marco_seg_ext, marco_seg = tarjeta_redondeada(dlg, COLORS["bg"], COLORS["card"], radio=14,
+                                                      borde=COLORS["border"], grosor_borde=1)
+        marco_seg_ext.pack(fill="both", expand=True, padx=18, pady=(4, 10))
+        frame_seg = ctk.CTkScrollableFrame(marco_seg, fg_color=COLORS["card"], corner_radius=0)
+        frame_seg.pack(fill="both", expand=True, padx=6, pady=6)
+        fila_agenda = registro.get("_fila")
+        ws_seguimiento = self.worksheet_seguimiento
+        if ws_seguimiento is None:
+            ws_seguimiento = conectar_hoja_seguimiento()
+            self.worksheet_seguimiento = ws_seguimiento
+        seguimientos = listar_seguimientos(ws_seguimiento, fila_agenda) if ws_seguimiento and fila_agenda else []
+        if not seguimientos:
+            tk.Label(frame_seg, text="Sin seguimientos aun.", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
+        else:
+            for s in seguimientos:
+                fila_s = tk.Frame(frame_seg, bg=COLORS["card"])
+                fila_s.pack(fill="x", padx=4, pady=3)
+                tk.Label(fila_s, text=f"{s.get('Fecha y hora', '')} - {s.get('Nombre del agente', '') or s.get('Usuario', '')}",
+                         bg=COLORS["card"], fg=COLORS["text_dim"], font=("Segoe UI", 7, "bold"),
+                         anchor="w").pack(fill="x")
+                tk.Label(fila_s, text=s.get("Comentario", ""), bg=COLORS["card"], fg=COLORS["text"],
+                         font=FONT_LABEL, anchor="w", justify="left", wraplength=400).pack(fill="x")
+        def marcar_atendido():
+            if not messagebox.askyesno("Confirmar", "Marcar este pendiente como atendido?", parent=dlg):
+                return
+            ok = actualizar_status_agenda(self.worksheet_agenda, registro.get("_fila"),
+                                          "Atencion confirmada", "Marcado por supervisor")
+            if ok:
+                messagebox.showinfo("OK", "Pendiente marcado como atendido.", parent=dlg)
+                dlg.destroy()
+                self._cache_agenda_todos.clear()
+                callback_refrescar()
+            else:
+                messagebox.showerror("Error", "No se pudo actualizar.", parent=dlg)
+        if not str(registro.get("Status", "")).strip().lower().startswith("atenci"):
+            boton_moderno(dlg, "Marcar como atendido", marcar_atendido,
+                          primario=True, ancho=24).pack(padx=18, pady=(0, 12), anchor="e")
+
+    # -------------------------------------------------
+    # SUPERVISOR: CUMPLIMIENTO DE CAMPAÑA (donut dia/semana/mes)
+    # -------------------------------------------------
+    def abrir_cumplimiento_campana(self):
+        if self.worksheet_agenda is None:
+            self.worksheet_agenda = conectar_hoja_agenda()
+        if self.worksheet_agenda is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Cumplimiento de campana - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 1000, 640, ancho_min=860, alto_min=520, centrar_en=self.root)
+        win.grab_set()
+        encabezado_ventana(win, "chart", "Cumplimiento de campana",
+                          "Pendientes vs atendidos de todos los agentes")
+        selector = tk.Frame(win, bg=COLORS["bg"])
+        selector.pack(fill="x", padx=18, pady=(0, 10))
+        var_periodo = tk.StringVar(value="dia")
+        for valor, texto in [("dia", "Dia"), ("semana", "Semana"), ("mes", "Mes")]:
+            rb = tk.Radiobutton(selector, text=texto, variable=var_periodo, value=valor,
+                                bg=COLORS["bg"], fg=COLORS["text"], selectcolor=COLORS["card"],
+                                activebackground=COLORS["bg"], activeforeground=COLORS["accent"],
+                                font=FONT_LABEL_BOLD, command=lambda: actualizar_todo())
+            rb.pack(side="left", padx=(0, 14))
+        donuts_frame = tk.Frame(win, bg=COLORS["bg"])
+        donuts_frame.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+        donuts_frame.columnconfigure((0, 1, 2), weight=1, uniform="donuts")
+        donuts_frame.rowconfigure(0, weight=1)
+        donut_widgets = []
+        for i, (titulo, periodo) in enumerate([("HOY", "dia"), ("SEMANA", "semana"), ("MES", "mes")]):
+            cont, canvas, leyenda, actualizar_fn = crear_widget_donut(donuts_frame, f"{titulo}", ancho=280, alto=200)
+            cont.grid(row=0, column=i, sticky="nsew", padx=6)
+            donut_widgets.append((periodo, actualizar_fn))
+        lbl_resumen = tk.Label(win, text="", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD)
+        lbl_resumen.pack(anchor="w", padx=18, pady=(4, 10))
+        def calcular_periodo(periodo):
+            ahora = datetime.now()
+            if periodo == "dia":
+                fecha_ini = datetime(ahora.year, ahora.month, ahora.day, 0, 0, 0)
+                fecha_fin = fecha_ini + timedelta(days=1)
+            elif periodo == "semana":
+                dias_desde_lunes = ahora.weekday()
+                fecha_ini = datetime(ahora.year, ahora.month, ahora.day, 0, 0, 0) - timedelta(days=dias_desde_lunes)
+                fecha_fin = fecha_ini + timedelta(days=7)
+            else:
+                fecha_ini = datetime(ahora.year, ahora.month, 1, 0, 0, 0)
+                if ahora.month == 12:
+                    fecha_fin = datetime(ahora.year + 1, 1, 1)
+                else:
+                    fecha_fin = datetime(ahora.year, ahora.month + 1, 1)
+            return fecha_ini, fecha_fin
+        def actualizar_todo():
+            periodo_sel = var_periodo.get()
+            total_atendidos = 0
+            total_pendientes = 0
+            for periodo, actualizar_fn in donut_widgets:
+                fecha_ini, fecha_fin = calcular_periodo(periodo)
+                def trabajo(p=periodo, fn=actualizar_fn, fi=fecha_ini, ff=fecha_fin):
+                    try:
+                        todos = self._obtener_agenda_todos()
+                    except Exception:
+                        todos = []
+                    atend = 0
+                    pend = 0
+                    for r in todos:
+                        fdt = r.get("_fecha_dt")
+                        if fdt and fi <= fdt < ff:
+                            status = str(r.get("Status", "")).strip().lower()
+                            if status.startswith("atenci"):
+                                atend += 1
+                            else:
+                                pend += 1
+                    datos = [
+                        (atend, COLORS["semaforo_verde"], "Atendidos"),
+                        (pend, COLORS["semaforo_rojo"], "Pendientes"),
+                    ]
+                    titulo = {"dia": "HOY", "semana": "SEMANA", "mes": "MES"}.get(p, "")
+                    total = atend + pend
+                    texto_central = f"{total}\n{titulo}" if total > 0 else f"0\n{titulo}"
+                    win.after(0, lambda d=datos, tc=texto_central, f=fn, a=atend, pe=pend, p=p: (f(d, tc),
+                               actualizar_resumen_si(p, a, pe)))
+                threading.Thread(target=trabajo, daemon=True).start()
+            def actualizar_resumen_si(p, a, pe):
+                if p == periodo_sel:
+                    total = a + pe
+                    pct = (a / total * 100) if total > 0 else 0
+                    lbl_resumen.config(
+                        text=f"Periodo seleccionado: {periodo_sel.upper()}   -   "
+                             f"Atendidos: {a}  -  Pendientes: {pe}  -  Cumplimiento: {pct:.1f}%")
+        actualizar_todo()
+        boton_moderno(win, "Refrescar", actualizar_todo, primario=False, ancho=14, icono="refresh").pack(anchor="w", padx=18, pady=(0, 12))
+
+    # -------------------------------------------------
+    # SUPERVISOR: SEMAFORO DE CAMPAÑA
+    # -------------------------------------------------
+    def abrir_semaforo_campana(self):
+        if self.worksheet_agenda is None:
+            self.worksheet_agenda = conectar_hoja_agenda()
+        if self.worksheet_agenda is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Semaforo de campana - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 900, 600, ancho_min=760, alto_min=480, centrar_en=self.root)
+        win.grab_set()
+        encabezado_ventana(win, "alert", "Semaforo de campana",
+                          "Vista consolidada de todos los pendientes de hoy con semaforo")
+        contenedor = tk.Frame(win, bg=COLORS["bg"])
+        contenedor.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+        canvas = tk.Canvas(contenedor, bg=COLORS["bg"], highlightthickness=0)
+        scrollbar = ttk.Scrollbar(contenedor, orient="vertical", command=canvas.yview)
+        frame_lista = tk.Frame(canvas, bg=COLORS["bg"])
+        frame_lista.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=frame_lista, anchor="nw")
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        def _rueda(event):
+            canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        canvas.bind_all("<MouseWheel>", _rueda)
+        lbl_resumen = tk.Label(win, text="", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD)
+        lbl_resumen.pack(anchor="w", padx=18, pady=(0, 10))
+        def cargar():
+            for w in frame_lista.winfo_children():
+                w.destroy()
+            def trabajo():
+                try:
+                    todos = listar_recordatorios_todos(self.worksheet_agenda, fecha=date.today(),
+                                                       usuarios_permitidos=self._usuarios_permitidos_activos())
+                except Exception:
+                    todos = []
+                def orden(r):
+                    color, _ = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+                    orden = {COLORS["semaforo_rojo"]: 0, COLORS["semaforo_amarillo"]: 1,
+                             COLORS["semaforo_verde"]: 2, COLORS["semaforo_gris"]: 3}
+                    return (orden.get(color, 4), r.get("_fecha_dt") or datetime.max)
+                todos.sort(key=orden)
+                conteo = {"verde": 0, "amarillo": 0, "rojo": 0, "gris": 0}
+                def pintar():
+                    for r in todos:
+                        color, etiqueta = clasificar_semaforo(r.get("_fecha_dt"), r.get("Status"), self.cfg)
+                        if color == COLORS["semaforo_verde"]: conteo["verde"] += 1
+                        elif color == COLORS["semaforo_amarillo"]: conteo["amarillo"] += 1
+                        elif color == COLORS["semaforo_rojo"]: conteo["rojo"] += 1
+                        else: conteo["gris"] += 1
+                        card = tk.Frame(frame_lista, bg=COLORS["card"], padx=10, pady=8)
+                        card.pack(fill="x", padx=4, pady=3)
+                        tk.Frame(card, bg=color, width=6).pack(side="left", fill="y", padx=(0, 10))
+                        info = tk.Frame(card, bg=COLORS["card"])
+                        info.pack(side="left", fill="x", expand=True)
+                        fdt = r.get("_fecha_dt")
+                        hora_txt = fdt.strftime("%H:%M") if fdt else "??"
+                        agente_txt = f"{r.get('Usuario', '')} - {r.get('Nombre del agente', '')}"
+                        tk.Label(info, text=f"{hora_txt}  -  {titulo_evento(r)}  -  {agente_txt}",
+                                 bg=COLORS["card"], fg=COLORS["text"],
+                                 font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
+                        notas = _formatear_detalle_recordatorio(r).replace("\n", " | ")[:80]
+                        tk.Label(info, text=notas, bg=COLORS["card"], fg=COLORS["text_dim"],
+                                 font=FONT_LABEL, anchor="w", justify="left").pack(fill="x")
+                        tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=color,
+                                 font=("Segoe UI", 9, "bold")).pack(side="right", padx=8)
+                    txt = f"V:{conteo['verde']}  A:{conteo['amarillo']}  R:{conteo['rojo']}  G:{conteo['gris']}  Total: {len(todos)}"
+                    lbl_resumen.config(text=txt)
+                win.after(0, pintar)
+            threading.Thread(target=trabajo, daemon=True).start()
+        cargar()
+        def _al_cerrar():
+            canvas.unbind_all("<MouseWheel>")
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", _al_cerrar)
+        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera.pack(fill="x", padx=18, pady=(0, 12))
+        boton_moderno(botonera, "Refrescar", cargar, primario=False, ancho=14, icono="refresh").pack(side="left")
+
+    # -------------------------------------------------
+    # CIERRE
+    # -------------------------------------------------
+    def solicitar_cierre(self):
+        usuario = simpledialog.askstring("Cerrar aplicacion", "Usuario administrador:")
+        if usuario is None:
+            return
+        password = simpledialog.askstring("Cerrar aplicacion", "Contrasena:", show="*")
+        if password is None:
+            return
+        if usuario == self.cfg.get("admin_usuario") and hash_password(password) == self.cfg.get("admin_password_hash"):
+            self._cerrar_definitivamente()
+        else:
+            messagebox.showerror("Acceso denegado", "No tiene permisos para cerrar la aplicacion.")
+
+    def _cerrar_definitivamente(self):
+        if self.monitor:
+            self.monitor.detener()
+        if self.tray_icon:
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
+        try:
+            with open(os.path.join(DATA_DIR, "mdy_close.flag"), "w") as f:
+                f.write("authorized_close")
+        except Exception:
+            pass
+        self.root.destroy()
+        sys.exit(0)
+
+    # -------------------------------------------------
+    # BANDEJA
+    # -------------------------------------------------
+    def minimizar_app(self):
+        self.root.withdraw()
+
+    def _restaurar_ventana(self):
+        self.root.deiconify()
+        self.root.lift()
+
+    def _iniciar_bandeja(self):
+        def crear_imagen():
+            img = Image.new("RGB", (64, 64), COLORS["bg"])
+            d = ImageDraw.Draw(img)
+            d.ellipse((8, 8, 56, 56), fill=COLORS["accent"])
+            d.text((20, 24), "MDY", fill="white")
+            return img
+        def on_restaurar(icon, item):
+            self.root.after(0, self._restaurar_ventana)
+        def on_salir(icon, item):
+            self.root.after(0, self.solicitar_cierre)
+        menu = pystray.Menu(
+            pystray.MenuItem("Mostrar", on_restaurar, default=True),
+            pystray.MenuItem("Cerrar (requiere admin)", on_salir),
+        )
+        self.tray_icon = pystray.Icon("mdy_call_reminder", crear_imagen(), "MDY Call Reminder", menu)
+        threading.Thread(target=self.tray_icon.run, daemon=True).start()
+
+    def run(self):
+        configurar_autoarranque(self.cfg.get("autoarranque", True))
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    if not UI_MODERNA_DISPONIBLE:
+        _root_err = tk.Tk()
+        _root_err.withdraw()
+        messagebox.showerror(
+            "Falta una dependencia",
+            "Esta version de MDY Call Reminder necesita 'customtkinter' y 'Pillow'.\n\n"
+            "Instalalas con:\n\n"
+            "    pip install customtkinter pillow\n\n"
+            f"Detalle tecnico: {_ERROR_UI_MODERNA}"
+        )
+        sys.exit(1)
+    ctk.set_appearance_mode("light")
+    app = MDYCallReminderApp()
+    app.run()

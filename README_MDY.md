@@ -1,0 +1,59 @@
+# MDY Call Reminder — Guía de instalación y notas
+
+## 1. Archivos del proyecto
+- `mdy_call_reminder.py` — aplicación principal (interfaz, monitoreo, configuración, registro en Sheets).
+- `mdy_watchdog.py` — proceso vigilante. **Este es el que debe ejecutarse / agregarse al inicio de Windows**, no la app directamente, para que el watchdog funcione.
+- `call_reminder_auth.json` — tu credencial de servicio de Google (ya la tenías).
+- `mdy_config.json` — se genera automáticamente en el primer arranque. Usuario admin por defecto: `admin`, contraseña por defecto: `admin123` (cámbiala apenas entres al panel de configuración).
+
+## 2. Dependencias
+```
+pip install gspread google-auth sounddevice numpy pystray pillow pywin32 psutil
+```
+- `sounddevice` + `numpy`: lectura de micrófono y cálculo de nivel de audio (RMS) para detectar silencio.
+- `pystray` + `pillow`: icono en la bandeja del sistema al minimizar.
+- `pywin32`: registro de autoarranque y, opcionalmente, detección de URL por título de ventana.
+- `psutil`: detección del proceso permitido (ej. `dialer.exe`).
+
+Todas estas librerías son opcionales en el sentido de que el programa detecta si no están instaladas y desactiva esa función puntual sin romperse (excepto `sounddevice`/`numpy`, que son el corazón del monitoreo y sí son obligatorias).
+
+## 3. Cómo quedaron resueltos los pendientes
+
+| Pendiente | Cómo se resolvió |
+|---|---|
+| Perfil Administrador | Botón "Acceso administrador" con usuario/contraseña (hash SHA-256 guardado en `mdy_config.json`) |
+| Panel de Configuración | Ventana modal con todos los campos pedidos (tiempos, pop-up, sonido, vibración, proceso, URL, credenciales) |
+| Monitoreo de micrófono | Hilo en segundo plano con `sounddevice`, lee bloques de 0.5s y calcula RMS |
+| Detección de silencios | Si el RMS cae bajo `umbral_silencio` se considera silencio y empieza a contar |
+| Registro automático de tiempos | Al volver a detectar voz, se registra el tiempo total de espera en Google Sheets |
+| Pop-ups con sonido | `winsound.Beep` en Windows (tono distinto para alerta normal vs crítica) |
+| Vibración tipo Messenger | Se simula moviendo la ventana del pop-up unos píxeles rápidamente (no hay vibración física en PC, este es el equivalente visual) |
+| Watchdog | `mdy_watchdog.py` relanza la app si se cierra sin la bandera de cierre autorizado |
+| Inicio automático con Windows | Se escribe la clave en `HKCU\...\Run` vía `winreg`, controlable desde el panel de configuración |
+| Restricción por proceso/app | `proceso_objetivo_activo()` revisa con `psutil` si el proceso configurado está corriendo; si no, el monitoreo se pausa |
+| Dashboard de estadísticas | **No incluido en este script** — recomendado hacerlo directamente en Google Sheets con una hoja de tablas/gráficos dinámicos que lean la hoja de registros, ya que ahí los datos ya están centralizados. Si prefieres un dashboard dentro de la misma app, puedo agregarlo después. |
+
+## 6. Empaquetado en un solo instalador (.exe)
+
+Pasos en una PC con Windows (no se puede compilar .exe desde fuera de Windows):
+
+1. **Pon en una sola carpeta**: `mdy_call_reminder.py`, `mdy_watchdog.py`, `call_reminder_auth.json`, `build_exe.bat`, `installer.iss`.
+2. Corre `build_exe.bat` (doble clic, o desde cmd). Esto instala PyInstaller y genera:
+   - `dist\MDYCallReminder.exe`
+   - `dist\MDYWatchdog.exe`
+3. Instala **Inno Setup** (gratis): https://jrsoftware.org/isdl.php
+4. Abre `installer.iss` con Inno Setup Compiler y presiona **Compile** (Ctrl+F9).
+5. Resultado: un único archivo `MDYCallReminder_Setup.exe` en la carpeta `Output\`.
+
+Ese `.exe` es lo que le entregas a cada PC del call center: lo ejecutan una vez, se instala en Archivos de Programa, deja accesos directos y arranca el watchdog (que es quien lanza la app y la vuelve a levantar si se cierra sin autorización).
+
+Notas:
+- El instalador pide permisos de administrador de Windows (`PrivilegesRequired=admin`) porque se instala en Archivos de Programa — esto es aparte del usuario/contraseña interno de la app.
+- Si luego quieres firmar digitalmente el .exe (para que Windows no muestre advertencia de "publicador desconocido"), eso requiere un certificado de firma de código, es un paso opcional adicional.
+- El archivo `mdy_config.json` se sigue generando automáticamente en la carpeta de instalación al primer arranque.
+
+## 4. Notas importantes antes de usar en producción
+- **Vibración real**: en una laptop/PC de escritorio no existe vibración física como en un teléfono. Lo implementado es un efecto visual equivalente (sacudida de ventana). Si los agentes usan auriculares con algún dispositivo compatible con vibración (poco común), eso requeriría una integración aparte por SDK del fabricante.
+- **Detección de URL**: la verificación por URL es aproximada (lee títulos de ventana visibles), no es una inspección real del navegador. Para algo más confiable habría que integrarse con la extensión del navegador o su API.
+- **Permisos de micrófono**: en Windows, asegúrate de que la app tenga permiso de acceso al micrófono (Configuración > Privacidad > Micrófono).
+- **Pruébalo primero sin restricción de proceso/URL** (deja esos dos campos vacíos) para validar que el monitoreo de silencio y los pop-ups funcionan, y luego activa la restricción.
