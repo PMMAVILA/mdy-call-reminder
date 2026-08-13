@@ -2470,8 +2470,8 @@ class MDYCallReminderApp:
         body = tk.Frame(main, bg=COLORS["bg"])
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1, minsize=252)
-        body.columnconfigure(1, weight=0, minsize=430)
-        body.columnconfigure(2, weight=1, minsize=272)
+        body.columnconfigure(1, weight=0, minsize=400)
+        body.columnconfigure(2, weight=1, minsize=300)
         body.rowconfigure(0, weight=1)
 
         if not hasattr(self, "registros_espera"):
@@ -2542,7 +2542,7 @@ class MDYCallReminderApp:
 
         # ----- COLUMNA CENTRAL: llamada actual + datos del cliente -----
         col_c_ext = tk.Frame(body, bg=COLORS["bg"])
-        col_c_ext.grid(row=0, column=1, sticky="nsew", padx=10, pady=12)
+        col_c_ext.grid(row=0, column=1, sticky="nsew", padx=8, pady=12)
         col_c_canvas, colc = tarjeta_redondeada(col_c_ext, COLORS["bg"], COLORS["card"],
                                                 radio=22, borde=COLORS["border_light"], grosor_borde=1)
         col_c_canvas.pack(fill="both", expand=True)
@@ -2560,7 +2560,7 @@ class MDYCallReminderApp:
                                    fg=COLORS["text"], font=("Segoe UI", 40, "bold"))
         self.lbl_tiempo.pack(pady=(4, 0))
 
-        barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=40)
+        barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=24)
         barra_frame.pack(fill="x", pady=(6, 2))
         self.barra_tiempo = ttk.Progressbar(
             barra_frame, style="MDY.Horizontal.TProgressbar", orient="horizontal",
@@ -2595,7 +2595,7 @@ class MDYCallReminderApp:
             canvas.pack(fill="x")
             return cont, canvas
         fila_ondas = tk.Frame(colc, bg=COLORS["card"])
-        fila_ondas.pack(fill="x", padx=18, pady=(6, 2))
+        fila_ondas.pack(fill="x", padx=12, pady=(6, 2))
         fila_ondas.columnconfigure(0, weight=1)
         fila_ondas.columnconfigure(1, weight=1)
         cont_onda_cliente, self._canvas_onda_cliente = _crear_visualizador_onda(fila_ondas, "Voz cliente")
@@ -2610,15 +2610,15 @@ class MDYCallReminderApp:
             self._canvas_onda_agente, self._buffer_onda_agente, COLORS["accent"]))
 
         # Formulario de datos del cliente
-        tk.Frame(colc, bg=COLORS["border"], height=1).pack(fill="x", padx=18, pady=(8, 6))
+        tk.Frame(colc, bg=COLORS["border"], height=1).pack(fill="x", padx=12, pady=(8, 6))
         cab_form = tk.Frame(colc, bg=COLORS["card"])
-        cab_form.pack(fill="x", padx=18, pady=(0, 4))
+        cab_form.pack(fill="x", padx=12, pady=(0, 4))
         insignia_icono(cab_form, "user", tam_caja=22, tam_icono=12, bg_caja=COLORS["accent_dark"],
                       color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
         tk.Label(cab_form, text=" Datos del cliente", bg=COLORS["card"], fg=COLORS["text"],
                  font=FONT_LABEL_BOLD).pack(side="left")
         form = tk.Frame(colc, bg=COLORS["card"])
-        form.pack(fill="x", padx=18)
+        form.pack(fill="x", padx=12)
         form.columnconfigure(0, weight=1)
         form.columnconfigure(1, weight=1)
 
@@ -2639,11 +2639,11 @@ class MDYCallReminderApp:
         self.text_solucion = campo_texto_transparente(form, COLORS["bg_alt"], alto=2, ancho=24)
         self.text_solucion.grid(row=5, column=0, columnspan=2, sticky="ew", padx=4)
         botones = tk.Frame(colc, bg=COLORS["card"])
-        botones.pack(fill="x", padx=18, pady=(10, 2))
+        botones.pack(fill="x", padx=12, pady=(10, 2))
         boton_moderno(botones, "Guardar en bitacora", self.guardar_en_bitacora,
-                      primario=True, ancho=18, icono="check").pack(side="left", expand=True, fill="x", padx=(0, 5))
+                      primario=True, ancho=15, icono="check").pack(side="left", expand=True, fill="x", padx=(0, 5))
         boton_moderno(botones, "Ver mi bitacora", self.abrir_mi_bitacora,
-                      primario=False, ancho=14).pack(side="left", expand=True, fill="x", padx=(5, 0))
+                      primario=False, ancho=13).pack(side="left", expand=True, fill="x", padx=(5, 0))
 
 
         # ----- COLUMNA DERECHA: secciones colapsables -----
