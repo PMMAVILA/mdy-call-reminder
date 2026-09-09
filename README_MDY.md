@@ -4,7 +4,7 @@
 - `mdy_call_reminder.py` — aplicación principal (interfaz, monitoreo, configuración, registro en Sheets).
 - `mdy_watchdog.py` — proceso vigilante. **Este es el que debe ejecutarse / agregarse al inicio de Windows**, no la app directamente, para que el watchdog funcione.
 - `call_reminder_auth.json` — tu credencial de servicio de Google (ya la tenías).
-- `mdy_config.json` — se genera automáticamente en el primer arranque. Usuario admin por defecto: `admin`, contraseña por defecto: `admin123` (cámbiala apenas entres al panel de configuración).
+- `mdy_config.json` — se genera automáticamente en el primer arranque, en `%APPDATA%\MDYCallReminder\` (no junto al `.exe`). Ya no guarda ningún usuario/contraseña de administrador: el acceso administrativo se valida contra una cuenta con rol Ejecutivo en la hoja central de agentes (ver más abajo).
 
 ## 2. Dependencias
 ```
@@ -21,7 +21,7 @@ Todas estas librerías son opcionales en el sentido de que el programa detecta s
 
 | Pendiente | Cómo se resolvió |
 |---|---|
-| Perfil Administrador | Botón "Acceso administrador" con usuario/contraseña (hash SHA-256 guardado en `mdy_config.json`) |
+| Perfil Administrador | Botón "Acceso administrador" con usuario/contraseña, validado contra una cuenta con rol Ejecutivo de la hoja central de agentes (no hay cuenta embebida ni credenciales locales) |
 | Panel de Configuración | Ventana modal con todos los campos pedidos (tiempos, pop-up, sonido, vibración, proceso, URL, credenciales) |
 | Monitoreo de micrófono | Hilo en segundo plano con `sounddevice`, lee bloques de 0.5s y calcula RMS |
 | Detección de silencios | Si el RMS cae bajo `umbral_silencio` se considera silencio y empieza a contar |
@@ -48,9 +48,9 @@ Pasos en una PC con Windows (no se puede compilar .exe desde fuera de Windows):
 Ese `.exe` es lo que le entregas a cada PC del call center: lo ejecutan una vez, se instala en Archivos de Programa, deja accesos directos y arranca el watchdog (que es quien lanza la app y la vuelve a levantar si se cierra sin autorización).
 
 Notas:
-- El instalador pide permisos de administrador de Windows (`PrivilegesRequired=admin`) porque se instala en Archivos de Programa — esto es aparte del usuario/contraseña interno de la app.
+- El instalador pide permisos de administrador de Windows (`PrivilegesRequired=admin`) porque se instala en Archivos de Programa — esto es aparte del acceso de administrador de la app (que se valida contra una cuenta Ejecutivo de la hoja de agentes).
 - Si luego quieres firmar digitalmente el .exe (para que Windows no muestre advertencia de "publicador desconocido"), eso requiere un certificado de firma de código, es un paso opcional adicional.
-- El archivo `mdy_config.json` se sigue generando automáticamente en la carpeta de instalación al primer arranque.
+- El archivo `mdy_config.json` se sigue generando automáticamente al primer arranque, pero **no** queda en la carpeta de instalación (Archivos de Programa suele no tener permiso de escritura): se guarda en la carpeta de datos del usuario, `%APPDATA%\MDYCallReminder\mdy_config.json` (típicamente `C:\Users\<usuario>\AppData\Roaming\MDYCallReminder\mdy_config.json`).
 
 ## 4. Notas importantes antes de usar en producción
 - **Vibración real**: en una laptop/PC de escritorio no existe vibración física como en un teléfono. Lo implementado es un efecto visual equivalente (sacudida de ventana). Si los agentes usan auriculares con algún dispositivo compatible con vibración (poco común), eso requeriría una integración aparte por SDK del fabricante.

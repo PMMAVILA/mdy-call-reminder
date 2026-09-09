@@ -262,8 +262,6 @@ DEFAULT_CONFIG = {
     "vibracion_activada": True,
     "proceso_monitoreado": "",
     "url_permitida": "",
-    "admin_usuario": "admin",
-    "admin_password_hash": None,
     "umbral_silencio": 0.012,
     "autoarranque": True,
     "usar_deteccion_audifono": True,
@@ -294,7 +292,6 @@ def cargar_config():
         except Exception:
             pass
     cfg = DEFAULT_CONFIG.copy()
-    cfg["admin_password_hash"] = hash_password("admin123")
     guardar_config(cfg)
     return cfg
 
@@ -2470,8 +2467,8 @@ class MDYCallReminderApp:
         body = tk.Frame(main, bg=COLORS["bg"])
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1, minsize=252)
-        body.columnconfigure(1, weight=0, minsize=430)
-        body.columnconfigure(2, weight=1, minsize=272)
+        body.columnconfigure(1, weight=0, minsize=400)
+        body.columnconfigure(2, weight=1, minsize=300)
         body.rowconfigure(0, weight=1)
 
         if not hasattr(self, "registros_espera"):
@@ -2542,7 +2539,7 @@ class MDYCallReminderApp:
 
         # ----- COLUMNA CENTRAL: llamada actual + datos del cliente -----
         col_c_ext = tk.Frame(body, bg=COLORS["bg"])
-        col_c_ext.grid(row=0, column=1, sticky="nsew", padx=10, pady=12)
+        col_c_ext.grid(row=0, column=1, sticky="nsew", padx=8, pady=12)
         col_c_canvas, colc = tarjeta_redondeada(col_c_ext, COLORS["bg"], COLORS["card"],
                                                 radio=22, borde=COLORS["border_light"], grosor_borde=1)
         col_c_canvas.pack(fill="both", expand=True)
@@ -2560,7 +2557,7 @@ class MDYCallReminderApp:
                                    fg=COLORS["text"], font=("Segoe UI", 40, "bold"))
         self.lbl_tiempo.pack(pady=(4, 0))
 
-        barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=40)
+        barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=24)
         barra_frame.pack(fill="x", pady=(6, 2))
         self.barra_tiempo = ttk.Progressbar(
             barra_frame, style="MDY.Horizontal.TProgressbar", orient="horizontal",
@@ -2595,7 +2592,7 @@ class MDYCallReminderApp:
             canvas.pack(fill="x")
             return cont, canvas
         fila_ondas = tk.Frame(colc, bg=COLORS["card"])
-        fila_ondas.pack(fill="x", padx=18, pady=(6, 2))
+        fila_ondas.pack(fill="x", padx=12, pady=(6, 2))
         fila_ondas.columnconfigure(0, weight=1)
         fila_ondas.columnconfigure(1, weight=1)
         cont_onda_cliente, self._canvas_onda_cliente = _crear_visualizador_onda(fila_ondas, "Voz cliente")
@@ -2610,15 +2607,15 @@ class MDYCallReminderApp:
             self._canvas_onda_agente, self._buffer_onda_agente, COLORS["accent"]))
 
         # Formulario de datos del cliente
-        tk.Frame(colc, bg=COLORS["border"], height=1).pack(fill="x", padx=18, pady=(8, 6))
+        tk.Frame(colc, bg=COLORS["border"], height=1).pack(fill="x", padx=12, pady=(8, 6))
         cab_form = tk.Frame(colc, bg=COLORS["card"])
-        cab_form.pack(fill="x", padx=18, pady=(0, 4))
+        cab_form.pack(fill="x", padx=12, pady=(0, 4))
         insignia_icono(cab_form, "user", tam_caja=22, tam_icono=12, bg_caja=COLORS["accent_dark"],
                       color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
         tk.Label(cab_form, text=" Datos del cliente", bg=COLORS["card"], fg=COLORS["text"],
                  font=FONT_LABEL_BOLD).pack(side="left")
         form = tk.Frame(colc, bg=COLORS["card"])
-        form.pack(fill="x", padx=18)
+        form.pack(fill="x", padx=12)
         form.columnconfigure(0, weight=1)
         form.columnconfigure(1, weight=1)
 
@@ -2639,11 +2636,11 @@ class MDYCallReminderApp:
         self.text_solucion = campo_texto_transparente(form, COLORS["bg_alt"], alto=2, ancho=24)
         self.text_solucion.grid(row=5, column=0, columnspan=2, sticky="ew", padx=4)
         botones = tk.Frame(colc, bg=COLORS["card"])
-        botones.pack(fill="x", padx=18, pady=(10, 2))
+        botones.pack(fill="x", padx=12, pady=(10, 2))
         boton_moderno(botones, "Guardar en bitacora", self.guardar_en_bitacora,
-                      primario=True, ancho=18, icono="check").pack(side="left", expand=True, fill="x", padx=(0, 5))
+                      primario=True, ancho=15, icono="check").pack(side="left", expand=True, fill="x", padx=(0, 5))
         boton_moderno(botones, "Ver mi bitacora", self.abrir_mi_bitacora,
-                      primario=False, ancho=14).pack(side="left", expand=True, fill="x", padx=(5, 0))
+                      primario=False, ancho=13).pack(side="left", expand=True, fill="x", padx=(5, 0))
 
 
         # ----- COLUMNA DERECHA: secciones colapsables -----
@@ -3415,32 +3412,57 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     # ADMIN
     # -------------------------------------------------
+    def _validar_credenciales_ejecutivo(self, usuario, password, parent=None):
+        """Valida usuario/contrasena contra la hoja central de agentes,
+        exigiendo que el rol sea Ejecutivo. No existe ninguna cuenta de
+        administrador embebida localmente: sin conexion a la hoja de
+        agentes, el acceso queda denegado (fail-closed) en vez de caer a
+        un usuario/clave por defecto."""
+        parent = parent or self.root
+        if self.worksheet_agentes is None:
+            self.worksheet_agentes = conectar_hoja_agentes()
+        if self.worksheet_agentes is None:
+            messagebox.showerror(
+                "Sin conexion",
+                "No se pudo conectar con la hoja de agentes: el acceso de "
+                "administrador requiere validar una cuenta Ejecutivo en linea.",
+                parent=parent)
+            return False
+        _fila, registro = buscar_agente(self.worksheet_agentes, usuario)
+        if (registro is None or hash_password(password) != str(registro.get("Contrasena", ""))
+                or rol_de_registro(registro) != ROL_EJECUTIVO):
+            messagebox.showerror(
+                "Acceso denegado",
+                "Usuario o contrasena incorrectos, o la cuenta no tiene rol Ejecutivo.",
+                parent=parent)
+            return False
+        return True
+
     def abrir_login_admin(self):
-        usuario = simpledialog.askstring("Acceso administrador", "Usuario administrador:")
+        usuario = simpledialog.askstring("Acceso administrador", "Usuario (cuenta Ejecutivo):")
         if usuario is None:
             return
         password = simpledialog.askstring("Acceso administrador", "Contrasena:", show="*")
         if password is None:
             return
-        if usuario == self.cfg.get("admin_usuario") and hash_password(password) == self.cfg.get("admin_password_hash"):
+        if self._validar_credenciales_ejecutivo(usuario, password):
             self._abrir_panel_configuracion()
-        else:
-            messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
 
     def _confirmar_password_admin(self, parent=None):
-        """Reconfirma la contrasena de administrador. Se usa como paso extra
-        de aprobacion antes de crear un perfil Ejecutivo, para evitar la
-        creacion de perfiles innecesarios."""
-        password = simpledialog.askstring(
+        """Reconfirma una cuenta Ejecutivo de la hoja central de agentes. Se
+        usa como paso extra de aprobacion antes de crear un perfil Ejecutivo,
+        para evitar la creacion de perfiles innecesarios."""
+        parent = parent or self.root
+        usuario = simpledialog.askstring(
             "Confirmar administrador",
-            "Crear un perfil Ejecutivo requiere aprobacion de administrador.\nIngresa la contrasena de administrador para confirmar:",
-            show="*", parent=parent or self.root)
+            "Crear un perfil Ejecutivo requiere aprobacion de una cuenta Ejecutivo.\nUsuario Ejecutivo:",
+            parent=parent)
+        if usuario is None:
+            return False
+        password = simpledialog.askstring("Confirmar administrador", "Contrasena:", show="*", parent=parent)
         if password is None:
             return False
-        if hash_password(password) != self.cfg.get("admin_password_hash"):
-            messagebox.showerror("Acceso denegado", "Contrasena de administrador incorrecta.", parent=parent or self.root)
-            return False
-        return True
+        return self._validar_credenciales_ejecutivo(usuario, password, parent=parent)
 
     def _abrir_panel_configuracion(self):
         panel = tk.Toplevel(self.root)
@@ -3577,16 +3599,10 @@ class MDYCallReminderApp:
         def refrescar_ventanas():
             combo_url["values"] = listar_titulos_ventana()
         boton_moderno(card_url, "Actualizar lista", refrescar_ventanas, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
-        card_admin = tarjeta("CREDENCIALES DE ADMINISTRADOR", icono="lock")
-        tk.Label(card_admin, text="Nuevo usuario administrador (opcional)",
-                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
-        e_nuevo_usuario = campo_entry_moderno(card_admin, ancho=30)
-        e_nuevo_usuario.pack(fill="x", ipady=4)
-        tk.Label(card_admin, text="Nueva contrasena (opcional)",
-                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(10, 3))
-        e_nueva_pass = campo_entry_moderno(card_admin, ancho=30)
-        e_nueva_pass.configure(show="*")
-        e_nueva_pass.pack(fill="x", ipady=4)
+        card_admin = tarjeta("INICIO AUTOMATICO")
+        tk.Label(card_admin, text="El acceso de administrador ya no usa un usuario/clave local: "
+                 "se valida contra una cuenta con rol Ejecutivo de la hoja de agentes.",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 6))
         var_autoarranque = fila_check(card_admin, "Iniciar automaticamente con Windows", self.cfg.get("autoarranque", True))
         tk.Frame(contenedor, bg=COLORS["bg_panel"], height=18).pack(fill="x")
         def guardar():
@@ -3618,12 +3634,6 @@ class MDYCallReminderApp:
             self.cfg["url_permitida"] = combo_url.get().strip()
             self.cfg["autoarranque"] = var_autoarranque.get()
             self.cfg["usar_deteccion_audifono"] = var_deteccion_audifono.get()
-            nuevo_usuario = e_nuevo_usuario.get().strip()
-            nueva_pass = e_nueva_pass.get().strip()
-            if nuevo_usuario:
-                self.cfg["admin_usuario"] = nuevo_usuario
-            if nueva_pass:
-                self.cfg["admin_password_hash"] = hash_password(nueva_pass)
             guardar_config(self.cfg)
             configurar_autoarranque(self.cfg["autoarranque"])
             if self.monitor:
@@ -6166,16 +6176,14 @@ class MDYCallReminderApp:
     # CIERRE
     # -------------------------------------------------
     def solicitar_cierre(self):
-        usuario = simpledialog.askstring("Cerrar aplicacion", "Usuario administrador:")
+        usuario = simpledialog.askstring("Cerrar aplicacion", "Usuario (cuenta Ejecutivo):")
         if usuario is None:
             return
         password = simpledialog.askstring("Cerrar aplicacion", "Contrasena:", show="*")
         if password is None:
             return
-        if usuario == self.cfg.get("admin_usuario") and hash_password(password) == self.cfg.get("admin_password_hash"):
+        if self._validar_credenciales_ejecutivo(usuario, password):
             self._cerrar_definitivamente()
-        else:
-            messagebox.showerror("Acceso denegado", "No tiene permisos para cerrar la aplicacion.")
 
     def _cerrar_definitivamente(self):
         if self.monitor:
