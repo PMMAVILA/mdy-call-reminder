@@ -86,7 +86,8 @@ except Exception:
 # de la app sigue funcionando con el control de silencio existente.
 try:
     import comtypes as _comtypes
-    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, EDataFlow, ERole, IMMDeviceEnumerator
+    from pycaw.pycaw import (AudioUtilities, IAudioEndpointVolume, EDataFlow, ERole,
+                             IMMDeviceEnumerator, IAudioSessionManager2, IAudioSessionControl2)
     from pycaw.constants import CLSID_MMDeviceEnumerator as _CLSID_MMDeviceEnumerator
     from comtypes import CLSCTX_ALL
     from ctypes import cast as _cast_com, POINTER as _POINTER_com
@@ -853,6 +854,70 @@ def microfono_esta_muteado(cache_endpoints=None):
     return muteado if algun_resultado else None
 
 
+def procesos_usando_microfono():
+    """Enumera los procesos que tienen abierta una sesion de audio en el
+    microfono por defecto (via IAudioSessionManager2, la misma API de
+    Windows Core Audio que microfono_esta_muteado() usa para el mute).
+    Revisa el dispositivo de captura por defecto de los roles 'communications'
+    y 'multimedia' (sin duplicar cuando ambos son el mismo dispositivo
+    fisico), porque no se sabe de antemano cual de los dos usa la
+    plataforma de llamadas en cada equipo/audifono.
+
+    Devuelve una lista de dicts: {"pid": int, "nombre": str, "activo": bool}.
+    'activo' es True si la sesion esta en AudioSessionStateActive (hay audio
+    fluyendo ahora mismo), False si solo tiene el canal abierto en segundo
+    plano (ej. quedo con el microfono reservado pero sin usarlo). Lista
+    vacia si no se puede determinar (pycaw/psutil no disponibles, sin
+    microfono, sin permisos, etc.) - nunca lanza excepcion hacia afuera."""
+    if not (IS_WINDOWS and PYCAW_AVAILABLE and PSUTIL_AVAILABLE):
+        return []
+    try:
+        _asegurar_com_inicializado()
+        deviceEnumerator = _comtypes.CoCreateInstance(
+            _CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, _comtypes.CLSCTX_INPROC_SERVER)
+        procesos = {}
+        ids_vistos = set()
+        for role_val in (ERole.eCommunications.value, ERole.eMultimedia.value):
+            try:
+                dispositivo = deviceEnumerator.GetDefaultAudioEndpoint(EDataFlow.eCapture.value, role_val)
+                dev_id = dispositivo.GetId()
+            except Exception:
+                continue
+            if dev_id in ids_vistos:
+                continue
+            ids_vistos.add(dev_id)
+            try:
+                interfaz = dispositivo.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None)
+                manager = _cast_com(interfaz, _POINTER_com(IAudioSessionManager2))
+                enumerador = manager.GetSessionEnumerator()
+                cantidad = enumerador.GetCount()
+            except Exception:
+                continue
+            for i in range(cantidad):
+                try:
+                    ctl = enumerador.GetSession(i)
+                    if ctl is None:
+                        continue
+                    ctl2 = ctl.QueryInterface(IAudioSessionControl2)
+                    pid = ctl2.GetProcessId()
+                    if not pid:
+                        continue
+                    activo = (int(ctl2.GetState()) == 1)  # AudioSessionStateActive
+                except Exception:
+                    continue
+                if pid in procesos:
+                    procesos[pid]["activo"] = procesos[pid]["activo"] or activo
+                    continue
+                try:
+                    nombre = psutil.Process(pid).name()
+                except Exception:
+                    nombre = f"pid {pid}"
+                procesos[pid] = {"pid": pid, "nombre": nombre, "activo": activo}
+        return list(procesos.values())
+    except Exception:
+        return []
+
+
 def proceso_objetivo_activo(cfg):
     nombre_proceso = cfg.get("proceso_monitoreado", "").strip()
     url_permitida = cfg.get("url_permitida", "").strip()
@@ -1411,7 +1476,7 @@ def campo_texto_transparente(parent, fondo_hex, alto=3, ancho=24):
 class MonitorAudio:
     def __init__(self, cfg, on_estado_cambiado, on_tick_silencio,
                 on_mute_cambiado=None, on_mute_tick=None,
-                on_nivel_agente=None, on_nivel_cliente=None):
+                on_nivel_agente=None, on_nivel_cliente=None, on_procesos_mic=None):
         self.cfg = cfg
         self.on_estado_cambiado = on_estado_cambiado
         self.on_tick_silencio = on_tick_silencio
@@ -1419,6 +1484,7 @@ class MonitorAudio:
         self.on_mute_tick = on_mute_tick
         self.on_nivel_agente = on_nivel_agente
         self.on_nivel_cliente = on_nivel_cliente
+        self.on_procesos_mic = on_procesos_mic
         self._stop = threading.Event()
         self._pausado = threading.Event()
         self.segundos_silencio_bruto = 0.0
@@ -1541,6 +1607,10 @@ class MonitorAudio:
         # que un bloqueo ahi nunca congele este hilo.
         bloque_seg = 0.1
         pasos_para_chequeo_mute = 10  # ~1 vez por segundo (bloque_seg * 10)
+        # Enumerar sesiones de audio + resolver cada PID con psutil es mas
+        # costoso que solo leer el estado de mute, por eso corre mas lento
+        # (~5s en vez de ~1s).
+        pasos_para_chequeo_proceso_mic = 50
         contador_bloques = 0
         _asegurar_com_inicializado()
         try:
@@ -1607,6 +1677,9 @@ class MonitorAudio:
                             if self.on_mute_cambiado:
                                 self.on_mute_cambiado(False, self.segundos_mute)
                             self.segundos_mute = 0.0
+
+                    if self.on_procesos_mic and contador_bloques % pasos_para_chequeo_proceso_mic == 0:
+                        self.on_procesos_mic(procesos_usando_microfono())
         except Exception as e:
             print("Error en monitor de audio:", e)
         finally:
@@ -2582,6 +2655,9 @@ class MDYCallReminderApp:
         self.lbl_tme_valor.pack(side="left")
         tk.Label(colc, text="TME = promedio de espera del dia", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack()
+        self.lbl_proceso_mic = tk.Label(colc, text="Microfono: detectando...", bg=COLORS["card"],
+                                        fg=COLORS["text_muted"], font=("Segoe UI", 7))
+        self.lbl_proceso_mic.pack(pady=(0, 2))
 
         # Visualizadores de onda (tipo electrocardiograma) de voz cliente/agente
         def _crear_visualizador_onda(parent, titulo):
@@ -2775,7 +2851,8 @@ class MDYCallReminderApp:
                                     on_mute_cambiado=self._on_mute_cambiado,
                                     on_mute_tick=self._on_tick_mute,
                                     on_nivel_agente=self._on_nivel_agente,
-                                    on_nivel_cliente=self._on_nivel_cliente)
+                                    on_nivel_cliente=self._on_nivel_cliente,
+                                    on_procesos_mic=self._on_procesos_mic_detectados)
         self.monitor.iniciar()
         self._verificar_proceso_periodicamente()
         self._latido_estado_en_vivo()
@@ -2908,6 +2985,27 @@ class MDYCallReminderApp:
 
     def _on_mute_cambiado(self, esta_muteado, segundos):
         self.root.after(0, lambda: self._cambiar_estado_mute(esta_muteado, segundos))
+
+    def _on_procesos_mic_detectados(self, procesos):
+        self.root.after(0, lambda: self._actualizar_ui_procesos_mic(procesos))
+
+    def _actualizar_ui_procesos_mic(self, procesos):
+        """Actualiza la etiqueta que muestra que proceso tiene el microfono
+        abierto en este momento (ver procesos_usando_microfono()). Prioriza
+        mostrar un proceso con sesion activa (transmitiendo audio ahora); si
+        ninguno esta activo, muestra el primero detectado como referencia."""
+        if not hasattr(self, "lbl_proceso_mic"):
+            return
+        if not procesos:
+            self.lbl_proceso_mic.config(text="Microfono: sin procesos detectados")
+            return
+        activos = [p for p in procesos if p.get("activo")]
+        elegido = (activos or procesos)[0]
+        sufijo = "" if activos else " (en segundo plano)"
+        texto = f"Microfono en uso por: {elegido['nombre']}{sufijo}"
+        if len(procesos) > 1:
+            texto += f"  (+{len(procesos) - 1} mas)"
+        self.lbl_proceso_mic.config(text=texto)
 
     def _cambiar_estado_mute(self, esta_muteado, segundos):
         if not esta_muteado:
@@ -3588,6 +3686,38 @@ class MDYCallReminderApp:
         def refrescar_procesos():
             combo_proceso["values"] = listar_procesos_activos()
         boton_moderno(card_proceso, "Actualizar lista", refrescar_procesos, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
+        def detectar_proceso_por_microfono():
+            """Identifica el proceso a partir de quien tiene el microfono
+            abierto ahora mismo (via Windows Core Audio), en vez de adivinar
+            el nombre a ojo en la lista de procesos en ejecucion. Solo
+            funciona con una llamada/captura de audio activa en ese momento."""
+            if not (IS_WINDOWS and PYCAW_AVAILABLE and PSUTIL_AVAILABLE):
+                messagebox.showwarning(
+                    "No disponible",
+                    "La deteccion automatica requiere Windows con pycaw/psutil instalados.",
+                    parent=panel)
+                return
+            procesos = procesos_usando_microfono()
+            if not procesos:
+                messagebox.showinfo(
+                    "Sin resultados",
+                    "No se detecto ningun proceso usando el microfono ahora mismo.\n"
+                    "Intentalo mientras una llamada esta en curso.",
+                    parent=panel)
+                return
+            procesos.sort(key=lambda p: (not p["activo"], p["nombre"].lower()))
+            combo_proceso.set(procesos[0]["nombre"])
+            detalle = "\n".join(
+                f"- {p['nombre']}" + (" (activo)" if p["activo"] else " (en segundo plano)")
+                for p in procesos)
+            messagebox.showinfo(
+                "Proceso detectado",
+                f"Se cargo \"{procesos[0]['nombre']}\" en el campo.\n\n"
+                f"Procesos usando el microfono ahora:\n{detalle}",
+                parent=panel)
+        boton_moderno(card_proceso, "Detectar usando el microfono ahora",
+                     detectar_proceso_por_microfono, primario=True, ancho=30,
+                     icono="phone").pack(fill="x", pady=(4, 2))
         card_url = tarjeta("PAGINA O VENTANA PERMITIDA")
         tk.Label(card_url, text="Selecciona de las ventanas abiertas actualmente",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
