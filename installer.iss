@@ -48,3 +48,12 @@ Filename: "{app}\MDYWatchdog.exe"; Description: "Iniciar MDY Call Reminder"; Fla
 [UninstallDelete]
 Type: files; Name: "{app}\mdy_config.json"
 Type: files; Name: "{app}\mdy_close.flag"
+
+[UninstallRun]
+; La app escribe su propia entrada de autoarranque en el registro
+; (HKCU\...\Run) en tiempo de ejecucion, no via el instalador, asi que
+; Inno Setup no la conoce para borrarla solo. Sin esto, al desinstalar
+; queda una entrada de arranque apuntando a un MDYWatchdog.exe que ya no
+; existe, y Windows muestra un error de "CreateProcess fallo" en el
+; siguiente inicio de sesion.
+Filename: "reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v MDYCallReminder /f"; Flags: runhidden; RunOnceId: "MDYCallReminderDelAutorun"
