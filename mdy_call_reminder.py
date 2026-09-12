@@ -143,6 +143,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 CONFIG_PATH = os.path.join(DATA_DIR, "mdy_config.json")
 JSON_KEY_FILE = os.path.join(BASE_DIR, "call_reminder_auth.json")
+CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 LOG_PATH = os.path.join(DATA_DIR, "mdy_sheets_log.txt")
 RUTA_FUENTE_ICONOS = os.path.join(BASE_DIR, "assets", "tabler-icons.ttf")
 
@@ -196,14 +197,16 @@ ROL_EJECUTIVO = "Ejecutivo"
 # =====================================================
 # CIFRADO DE DATOS SENSIBLES (numeros de telefono)
 # =====================================================
-# Clave simetrica fija embebida en la app. El objetivo es que un numero de
-# telefono no quede legible para quien solo tiene acceso de vista a la hoja
-# de Google Sheets (sin pasar por la app) - el mismo nivel de confianza que
-# ya tiene el archivo de credenciales de Google, bundleado con la app desde
-# el inicio. No protege contra alguien con el ejecutable/codigo fuente, eso
-# no es el riesgo que se pidio cubrir.
-_CIFRADO_CLAVE = b"s1rUSsFPHB1zd5M7li6oJl-hIZ5Y_jBy_J9zw6Dw0Fs="
+# Clave simetrica leida de un archivo externo (crypto.key, junto al .exe,
+# igual que call_reminder_auth.json) en vez de embebida en el codigo fuente.
+# El objetivo es que un numero de telefono no quede legible para quien solo
+# tiene acceso de vista a la hoja de Google Sheets (sin pasar por la app) -
+# el mismo nivel de confianza que ya tiene el archivo de credenciales de
+# Google. No protege contra alguien con el ejecutable/codigo fuente, eso no
+# es el riesgo que se pidio cubrir.
 try:
+    with open(CRYPTO_KEY_FILE, "rb") as _f:
+        _CIFRADO_CLAVE = _f.read().strip()
     from cryptography.fernet import Fernet as _Fernet, InvalidToken as _InvalidToken
     _fernet = _Fernet(_CIFRADO_CLAVE)
     CIFRADO_DISPONIBLE = True

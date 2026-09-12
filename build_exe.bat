@@ -21,6 +21,7 @@ echo Compilando mdy_call_reminder.py ...
 pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYCallReminder" ^
   --add-data "call_reminder_auth.json;." ^
+  --add-data "crypto.key;." ^
   --add-data "assets\tabler-icons.ttf;assets" ^
   --collect-data customtkinter ^
   mdy_call_reminder.py

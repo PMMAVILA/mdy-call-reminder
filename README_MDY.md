@@ -4,6 +4,7 @@
 - `mdy_call_reminder.py` — aplicación principal (interfaz, monitoreo, configuración, registro en Sheets).
 - `mdy_watchdog.py` — proceso vigilante. **Este es el que debe ejecutarse / agregarse al inicio de Windows**, no la app directamente, para que el watchdog funcione.
 - `call_reminder_auth.json` — tu credencial de servicio de Google (ya la tenías).
+- `crypto.key` — clave simétrica (Fernet) usada para cifrar datos sensibles (números de teléfono) antes de guardarlos en Google Sheets. **No va en el repo** (ver `.gitignore`), igual que `call_reminder_auth.json`: debe existir junto al `.exe` en cada PC donde se compile/instale la app. Debe ser el **mismo archivo en todas las PCs** — si cada una genera una clave distinta, los datos cifrados por una app no se pueden descifrar en otra. Si la app no encuentra este archivo, el cifrado simplemente se desactiva (los datos se guardan sin cifrar) sin romper el resto de la app.
 - `mdy_config.json` — se genera automáticamente en el primer arranque, en `%APPDATA%\MDYCallReminder\` (no junto al `.exe`). Ya no guarda ningún usuario/contraseña de administrador: el acceso administrativo se valida contra una cuenta con rol Ejecutivo en la hoja central de agentes (ver más abajo).
 
 ## 2. Dependencias
@@ -37,7 +38,7 @@ Todas estas librerías son opcionales en el sentido de que el programa detecta s
 
 Pasos en una PC con Windows (no se puede compilar .exe desde fuera de Windows):
 
-1. **Pon en una sola carpeta**: `mdy_call_reminder.py`, `mdy_watchdog.py`, `call_reminder_auth.json`, `build_exe.bat`, `installer.iss`.
+1. **Pon en una sola carpeta**: `mdy_call_reminder.py`, `mdy_watchdog.py`, `call_reminder_auth.json`, `crypto.key`, `build_exe.bat`, `installer.iss`.
 2. Corre `build_exe.bat` (doble clic, o desde cmd). Esto instala PyInstaller y genera:
    - `dist\MDYCallReminder.exe`
    - `dist\MDYWatchdog.exe`
