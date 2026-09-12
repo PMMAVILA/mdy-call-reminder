@@ -18,16 +18,17 @@ pip install pyinstaller customtkinter gspread google-auth sounddevice numpy pyst
 
 echo.
 echo Compilando mdy_call_reminder.py ...
-pyinstaller --noconfirm --onefile --windowed ^
+pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYCallReminder" ^
   --add-data "call_reminder_auth.json;." ^
+  --add-data "crypto.key;." ^
   --add-data "assets\tabler-icons.ttf;assets" ^
   --collect-data customtkinter ^
   mdy_call_reminder.py
 
 echo.
 echo Compilando mdy_watchdog.py ...
-pyinstaller --noconfirm --onefile --windowed ^
+pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYWatchdog" ^
   mdy_watchdog.py
 

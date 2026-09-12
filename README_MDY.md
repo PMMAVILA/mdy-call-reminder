@@ -4,6 +4,7 @@
 - `mdy_call_reminder.py` — aplicación principal (interfaz, monitoreo, configuración, registro en Sheets).
 - `mdy_watchdog.py` — proceso vigilante. **Este es el que debe ejecutarse / agregarse al inicio de Windows**, no la app directamente, para que el watchdog funcione.
 - `call_reminder_auth.json` — tu credencial de servicio de Google (ya la tenías).
+- `crypto.key` — clave simétrica (Fernet) usada para cifrar datos sensibles (números de teléfono) antes de guardarlos en Google Sheets. **No va en el repo** (ver `.gitignore`), igual que `call_reminder_auth.json`: debe existir junto al `.exe` en cada PC donde se compile/instale la app. Debe ser el **mismo archivo en todas las PCs** — si cada una genera una clave distinta, los datos cifrados por una app no se pueden descifrar en otra. Si la app no encuentra este archivo, el cifrado simplemente se desactiva (los datos se guardan sin cifrar) sin romper el resto de la app.
 - `mdy_config.json` — se genera automáticamente en el primer arranque, en `%APPDATA%\MDYCallReminder\` (no junto al `.exe`). Ya no guarda ningún usuario/contraseña de administrador: el acceso administrativo se valida contra una cuenta con rol Ejecutivo en la hoja central de agentes (ver más abajo).
 
 ## 2. Dependencias
@@ -33,11 +34,26 @@ Todas estas librerías son opcionales en el sentido de que el programa detecta s
 | Restricción por proceso/app | `proceso_objetivo_activo()` revisa con `psutil` si el proceso configurado está corriendo; si no, el monitoreo se pausa |
 | Dashboard de estadísticas | **No incluido en este script** — recomendado hacerlo directamente en Google Sheets con una hoja de tablas/gráficos dinámicos que lean la hoja de registros, ya que ahí los datos ya están centralizados. Si prefieres un dashboard dentro de la misma app, puedo agregarlo después. |
 
+## 3.1 Roles y permisos
+
+Hay 4 roles, cada uno con más alcance que el anterior: **Agente** → **Supervisor** → **Ejecutivo** → **Master**.
+
+- **Agente**: pantalla de monitoreo de llamadas propia. No ve nada de otros agentes.
+- **Supervisor**: ve la agenda/pendientes/bitácora/cumplimiento de su propia campaña (columna "Campana" de su cuenta). Puede dar de alta Agentes/Supervisores de su campaña ("Alta de personal").
+- **Ejecutivo**: como Supervisor pero de forma transversal — por defecto ve **todas** las campañas, con un selector para agruparlas o mirar una en particular. Tiene acceso al panel de administración (Configuración, Gestionar agentes).
+- **Master**: todo lo de Ejecutivo, más dos poderes exclusivos:
+  1. **Asignar campañas de vista** a un Ejecutivo o Supervisor específico (multi-selección al crear/editar su cuenta, en "Gestionar agentes"). Si no se le asigna nada, ese usuario sigue viendo lo de siempre según su rol (Ejecutivo = todas, Supervisor = la suya) — la restricción es opcional, no un requisito.
+  2. **Eliminar usuarios.** El botón "Eliminar" en "Gestionar agentes" solo funciona (y solo se ve habilitado) para una cuenta Master; para el resto de roles aparece deshabilitado.
+  
+  Además, **solo un Master puede crear o editar una cuenta con rol Ejecutivo o Master** (un Ejecutivo normal solo puede dar de alta/editar Agentes y Supervisores). Master ve todas las campañas sin necesidad de que nadie se la asigne.
+
+**Cómo crear el primer Master** (paso manual, una sola vez): como solo un Master puede crear otro Master/Ejecutivo, no hay forma de crear el primero desde la app. Da de alta esa cuenta como **Ejecutivo** normalmente desde "Gestionar agentes", y luego entra directo a la hoja de Google Sheets de agentes y cambia manualmente el valor de la columna **"Rol"** de esa fila de `Ejecutivo` a `Master`. Desde ese momento esa cuenta ya tiene los poderes de Master en la app (no hace falta reinstalar ni recompilar nada).
+
 ## 6. Empaquetado en un solo instalador (.exe)
 
 Pasos en una PC con Windows (no se puede compilar .exe desde fuera de Windows):
 
-1. **Pon en una sola carpeta**: `mdy_call_reminder.py`, `mdy_watchdog.py`, `call_reminder_auth.json`, `build_exe.bat`, `installer.iss`.
+1. **Pon en una sola carpeta**: `mdy_call_reminder.py`, `mdy_watchdog.py`, `call_reminder_auth.json`, `crypto.key`, `build_exe.bat`, `installer.iss`.
 2. Corre `build_exe.bat` (doble clic, o desde cmd). Esto instala PyInstaller y genera:
    - `dist\MDYCallReminder.exe`
    - `dist\MDYWatchdog.exe`
@@ -57,3 +73,5 @@ Notas:
 - **Detección de URL**: la verificación por URL es aproximada (lee títulos de ventana visibles), no es una inspección real del navegador. Para algo más confiable habría que integrarse con la extensión del navegador o su API.
 - **Permisos de micrófono**: en Windows, asegúrate de que la app tenga permiso de acceso al micrófono (Configuración > Privacidad > Micrófono).
 - **Pruébalo primero sin restricción de proceso/URL** (deja esos dos campos vacíos) para validar que el monitoreo de silencio y los pop-ups funcionan, y luego activa la restricción.
+- **Detección automática del proceso que usa el micrófono**: en el panel de configuración, la tarjeta "PROCESO A MONITOREAR" tiene un botón "Detectar usando el micrófono ahora" que identifica el/los proceso(s) con una sesión de audio abierta en el micrófono (vía Windows Core Audio), en vez de adivinar el nombre a ojo en la lista de procesos. Requiere una llamada/captura activa en ese momento para dar resultado, y solo funciona en Windows con `pycaw`/`psutil` instalados. Durante el monitoreo normal, la pantalla del agente también muestra en vivo "Microfono en uso por: ..." (se refresca cada ~5s).
+- **Campaña como seleccionable, no texto libre**: al crear o editar un agente (desde el panel de administrador o desde "Alta de personal" del supervisor), el campo "Campaña" ahora es un desplegable de solo selección (con un botón "+" para dar de alta una campaña nueva), alimentado por una pestaña `Campanas` que se crea sola dentro del mismo libro de Google Sheets de agentes. Esto evita variantes del mismo nombre (mayúsculas, espacios, errores de tipeo) que antes rompían los filtros de la vista de supervisor. Los agentes ya existentes con una campaña que no está en la lista (datos históricos) se siguen mostrando tal cual hasta que alguien los edite y elija una campaña de la lista.

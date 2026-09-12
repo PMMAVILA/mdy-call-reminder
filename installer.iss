@@ -7,7 +7,8 @@
 ; 4. Obtendrás un único archivo: MDYCallReminder_Setup.exe
 ;
 ; IMPORTANTE: antes de compilar este .iss, primero corre build_exe.bat
-; para generar dist\MDYCallReminder.exe y dist\MDYWatchdog.exe
+; para generar dist\MDYCallReminder.exe y dist\MDYWatchdog.exe, y asegurate
+; de tener call_reminder_auth.json y crypto.key en esta misma carpeta.
 ; =====================================================
 
 #define MyAppName "MDY Call Reminder"
@@ -35,6 +36,7 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Source: "dist\MDYCallReminder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\MDYWatchdog.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "call_reminder_auth.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "crypto.key"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\tabler-icons.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
@@ -48,3 +50,12 @@ Filename: "{app}\MDYWatchdog.exe"; Description: "Iniciar MDY Call Reminder"; Fla
 [UninstallDelete]
 Type: files; Name: "{app}\mdy_config.json"
 Type: files; Name: "{app}\mdy_close.flag"
+
+[UninstallRun]
+; La app escribe su propia entrada de autoarranque en el registro
+; (HKCU\...\Run) en tiempo de ejecucion, no via el instalador, asi que
+; Inno Setup no la conoce para borrarla solo. Sin esto, al desinstalar
+; queda una entrada de arranque apuntando a un MDYWatchdog.exe que ya no
+; existe, y Windows muestra un error de "CreateProcess fallo" en el
+; siguiente inicio de sesion.
+Filename: "reg.exe"; Parameters: "delete ""HKCU\Software\Microsoft\Windows\CurrentVersion\Run"" /v MDYCallReminder /f"; Flags: runhidden; RunOnceId: "MDYCallReminderDelAutorun"

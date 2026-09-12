@@ -55,6 +55,7 @@ import os
 import sys
 import queue
 import platform
+import math
 import numpy as np
 import sounddevice as sd
 import gspread
@@ -86,7 +87,8 @@ except Exception:
 # de la app sigue funcionando con el control de silencio existente.
 try:
     import comtypes as _comtypes
-    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume, EDataFlow, ERole, IMMDeviceEnumerator
+    from pycaw.pycaw import (AudioUtilities, IAudioEndpointVolume, EDataFlow, ERole,
+                             IMMDeviceEnumerator, IAudioSessionManager2, IAudioSessionControl2)
     from pycaw.constants import CLSID_MMDeviceEnumerator as _CLSID_MMDeviceEnumerator
     from comtypes import CLSCTX_ALL
     from ctypes import cast as _cast_com, POINTER as _POINTER_com
@@ -142,6 +144,7 @@ os.makedirs(DATA_DIR, exist_ok=True)
 
 CONFIG_PATH = os.path.join(DATA_DIR, "mdy_config.json")
 JSON_KEY_FILE = os.path.join(BASE_DIR, "call_reminder_auth.json")
+CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 LOG_PATH = os.path.join(DATA_DIR, "mdy_sheets_log.txt")
 RUTA_FUENTE_ICONOS = os.path.join(BASE_DIR, "assets", "tabler-icons.ttf")
 
@@ -186,23 +189,26 @@ SCOPES = [
 AGENTS_SPREADSHEET_ID = "1Uupi9Sq0xZckf9wojLUU3vJ3_p-B4X2PwinuYHL8w1I"
 AGENTS_HEADERS = [
     "Usuario", "Nombre del Agente", "Campana", "Contrasena",
-    "Fecha de Alta", "Debe Cambiar Clave", "Rol",
+    "Fecha de Alta", "Debe Cambiar Clave", "Rol", "Campanas asignadas",
 ]
 ROL_AGENTE = "Agente"
 ROL_SUPERVISOR = "Supervisor"
 ROL_EJECUTIVO = "Ejecutivo"
+ROL_MASTER = "Master"
 
 # =====================================================
 # CIFRADO DE DATOS SENSIBLES (numeros de telefono)
 # =====================================================
-# Clave simetrica fija embebida en la app. El objetivo es que un numero de
-# telefono no quede legible para quien solo tiene acceso de vista a la hoja
-# de Google Sheets (sin pasar por la app) - el mismo nivel de confianza que
-# ya tiene el archivo de credenciales de Google, bundleado con la app desde
-# el inicio. No protege contra alguien con el ejecutable/codigo fuente, eso
-# no es el riesgo que se pidio cubrir.
-_CIFRADO_CLAVE = b"s1rUSsFPHB1zd5M7li6oJl-hIZ5Y_jBy_J9zw6Dw0Fs="
+# Clave simetrica leida de un archivo externo (crypto.key, junto al .exe,
+# igual que call_reminder_auth.json) en vez de embebida en el codigo fuente.
+# El objetivo es que un numero de telefono no quede legible para quien solo
+# tiene acceso de vista a la hoja de Google Sheets (sin pasar por la app) -
+# el mismo nivel de confianza que ya tiene el archivo de credenciales de
+# Google. No protege contra alguien con el ejecutable/codigo fuente, eso no
+# es el riesgo que se pidio cubrir.
 try:
+    with open(CRYPTO_KEY_FILE, "rb") as _f:
+        _CIFRADO_CLAVE = _f.read().strip()
     from cryptography.fernet import Fernet as _Fernet, InvalidToken as _InvalidToken
     _fernet = _Fernet(_CIFRADO_CLAVE)
     CIFRADO_DISPONIBLE = True
@@ -263,6 +269,7 @@ DEFAULT_CONFIG = {
     "proceso_monitoreado": "",
     "url_permitida": "",
     "umbral_silencio": 0.012,
+    "umbral_silencio_cliente": 0.012,
     "autoarranque": True,
     "usar_deteccion_audifono": True,
     # Nuevos umbrales para el semaforo de pendientes (minutos)
@@ -508,6 +515,7 @@ def listar_eventos(worksheet, fecha=None, usuario=None, status=None, campana=Non
     except Exception as e:
         log_evento(f"EVENTOS: error al listar registros: {e}")
         return []
+    campanas_permitidas = _filtro_campanas_normalizado(campana)
     resultado = []
     for r in registros:
         status_fila = str(_valor_evento(r, "status")).strip()
@@ -518,7 +526,7 @@ def listar_eventos(worksheet, fecha=None, usuario=None, status=None, campana=Non
             continue
         if usuario and str(_valor_evento(r, "usuario")).strip().lower() != usuario.strip().lower():
             continue
-        if campana and str(_valor_evento(r, "campana")).strip().lower() != campana.strip().lower():
+        if campanas_permitidas and str(_valor_evento(r, "campana")).strip().lower() not in campanas_permitidas:
             continue
         resultado.append(r)
     return resultado
@@ -611,6 +619,20 @@ def conectar_hoja_agentes():
     return worksheet
 
 
+def _filtro_campanas_normalizado(filtro):
+    """Normaliza el parametro 'campana' que aceptan listar_agentes() y
+    listar_estado_en_vivo(): None/vacio -> sin filtro (None); un string ->
+    esa unica campana; una lista/tupla/set -> varias campanas a la vez
+    (ej. las asignadas por un Master a un Ejecutivo/Supervisor). Siempre
+    en minuscula/sin espacios para comparar sin distinguir eso."""
+    if not filtro:
+        return None
+    if isinstance(filtro, (list, set, tuple)):
+        normalizado = {str(c).strip().lower() for c in filtro if str(c).strip()}
+        return normalizado or None
+    return {str(filtro).strip().lower()}
+
+
 def listar_agentes(worksheet, campana=None):
     if worksheet is None:
         return []
@@ -619,10 +641,10 @@ def listar_agentes(worksheet, campana=None):
     except Exception as e:
         print("Error al listar agentes:", e)
         return []
-    if not campana:
+    permitidas = _filtro_campanas_normalizado(campana)
+    if not permitidas:
         return registros
-    campana_norm = campana.strip().lower()
-    return [r for r in registros if str(r.get("Campana", "")).strip().lower() == campana_norm]
+    return [r for r in registros if str(r.get("Campana", "")).strip().lower() in permitidas]
 
 
 def buscar_agente(worksheet, usuario):
@@ -640,7 +662,7 @@ def buscar_agente(worksheet, usuario):
     return None, None
 
 
-def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AGENTE):
+def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AGENTE, campanas_asignadas=None):
     if worksheet is None:
         return False
     fecha_alta = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -648,6 +670,7 @@ def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AG
         worksheet.append_row([
             usuario.strip(), nombre.strip(), campana.strip(),
             hash_password(password_plano), fecha_alta, "Si", rol or ROL_AGENTE,
+            _campanas_asignadas_a_texto(campanas_asignadas),
         ])
         return True
     except Exception as e:
@@ -655,8 +678,100 @@ def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AG
         return False
 
 
+def campanas_asignadas_de_registro(registro):
+    """Lista de campanas de vista asignadas por un Master a un Ejecutivo/
+    Supervisor especifico (columna 'Campanas asignadas', separadas por
+    coma). Lista vacia = sin restriccion (ese usuario ve lo de siempre
+    segun su rol: Ejecutivo ve todas, Supervisor ve solo la suya)."""
+    valor = str(registro.get("Campanas asignadas", "") or "").strip()
+    if not valor:
+        return []
+    return [c.strip() for c in valor.split(",") if c.strip()]
+
+
+def _campanas_asignadas_a_texto(campanas):
+    return ", ".join(c.strip() for c in (campanas or []) if c.strip())
+
+
+# =====================================================
+# CONEXION Y CRUD: HOJA DE CAMPANAS
+# =====================================================
+# Lista maestra de campanas validas, para que al crear/editar un agente el
+# campo "Campana" sea un seleccionable (sin escribirlo a mano) y no se
+# generen variantes distintas del mismo nombre (mayusculas, espacios,
+# errores de tipeo) que despues rompen los filtros de la vista de
+# supervisor (listar_agentes(campana=...), _campana_activa(), etc.).
+CAMPANAS_HEADERS = ["Nombre"]
+
+
+def conectar_hoja_campanas():
+    """Pestana 'Campanas' dentro del mismo libro de agentes (se crea sola
+    la primera vez si no existe)."""
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+    except Exception as e:
+        log_evento(f"CAMPANAS: error al conectar: {e}")
+        return None
+    try:
+        worksheet = libro.worksheet("Campanas")
+    except gspread.exceptions.WorksheetNotFound:
+        try:
+            worksheet = libro.add_worksheet(title="Campanas", rows=200, cols=len(CAMPANAS_HEADERS) + 1)
+            worksheet.update("A1", [CAMPANAS_HEADERS])
+        except Exception as e:
+            log_evento(f"CAMPANAS: no se pudo crear la pestana: {e}")
+            return None
+    except Exception as e:
+        log_evento(f"CAMPANAS: error al abrir la pestana: {e}")
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+        if not primera_fila:
+            worksheet.update("A1", [CAMPANAS_HEADERS])
+    except Exception as e:
+        log_evento(f"CAMPANAS: no se pudo preparar el encabezado: {e}")
+    return worksheet
+
+
+def listar_campanas(worksheet):
+    """Nombres de campana ya registrados, unicos y ordenados. Lista vacia
+    si no hay conexion (el llamador debe permitir seguir usando el campo
+    de todas formas, ver _campo_campana)."""
+    if worksheet is None:
+        return []
+    try:
+        valores = worksheet.col_values(1)[1:]  # se salta el encabezado
+    except Exception as e:
+        print("Error al listar campanas:", e)
+        return []
+    nombres = {v.strip() for v in valores if v and v.strip()}
+    return sorted(nombres, key=str.lower)
+
+
+def crear_campana(worksheet, nombre):
+    """Agrega una campana nueva a la lista maestra. Devuelve False si ya
+    existe (comparacion sin distinguir mayusculas/espacios) para no
+    duplicar el mismo nombre con variantes."""
+    if worksheet is None or not nombre or not nombre.strip():
+        return False
+    nombre = nombre.strip()
+    existentes = {n.lower() for n in listar_campanas(worksheet)}
+    if nombre.lower() in existentes:
+        return False
+    try:
+        worksheet.append_row([nombre])
+        return True
+    except Exception as e:
+        print("Error al crear campana:", e)
+        return False
+
+
 def rol_de_registro(registro):
     valor = str(registro.get("Rol", "")).strip().lower()
+    if valor.startswith("master"):
+        return ROL_MASTER
     if valor.startswith("ejecut"):
         return ROL_EJECUTIVO
     if valor.startswith("super"):
@@ -665,7 +780,8 @@ def rol_de_registro(registro):
 
 
 def actualizar_agente(worksheet, fila, nombre=None, campana=None,
-                      password_plano=None, debe_cambiar=None, rol=None):
+                      password_plano=None, debe_cambiar=None, rol=None,
+                      campanas_asignadas=None):
     if worksheet is None or fila is None:
         return False
     try:
@@ -679,6 +795,9 @@ def actualizar_agente(worksheet, fila, nombre=None, campana=None,
             worksheet.update_cell(fila, AGENTS_HEADERS.index("Debe Cambiar Clave") + 1, debe_cambiar)
         if rol is not None:
             worksheet.update_cell(fila, AGENTS_HEADERS.index("Rol") + 1, rol)
+        if campanas_asignadas is not None:
+            worksheet.update_cell(fila, AGENTS_HEADERS.index("Campanas asignadas") + 1,
+                                  _campanas_asignadas_a_texto(campanas_asignadas))
         return True
     except Exception as e:
         print("Error al actualizar agente:", e)
@@ -851,6 +970,70 @@ def microfono_esta_muteado(cache_endpoints=None):
             # proxima llamada lo vuelva a resolver en vez de seguir fallando.
             cache.pop(rol, None)
     return muteado if algun_resultado else None
+
+
+def procesos_usando_microfono():
+    """Enumera los procesos que tienen abierta una sesion de audio en el
+    microfono por defecto (via IAudioSessionManager2, la misma API de
+    Windows Core Audio que microfono_esta_muteado() usa para el mute).
+    Revisa el dispositivo de captura por defecto de los roles 'communications'
+    y 'multimedia' (sin duplicar cuando ambos son el mismo dispositivo
+    fisico), porque no se sabe de antemano cual de los dos usa la
+    plataforma de llamadas en cada equipo/audifono.
+
+    Devuelve una lista de dicts: {"pid": int, "nombre": str, "activo": bool}.
+    'activo' es True si la sesion esta en AudioSessionStateActive (hay audio
+    fluyendo ahora mismo), False si solo tiene el canal abierto en segundo
+    plano (ej. quedo con el microfono reservado pero sin usarlo). Lista
+    vacia si no se puede determinar (pycaw/psutil no disponibles, sin
+    microfono, sin permisos, etc.) - nunca lanza excepcion hacia afuera."""
+    if not (IS_WINDOWS and PYCAW_AVAILABLE and PSUTIL_AVAILABLE):
+        return []
+    try:
+        _asegurar_com_inicializado()
+        deviceEnumerator = _comtypes.CoCreateInstance(
+            _CLSID_MMDeviceEnumerator, IMMDeviceEnumerator, _comtypes.CLSCTX_INPROC_SERVER)
+        procesos = {}
+        ids_vistos = set()
+        for role_val in (ERole.eCommunications.value, ERole.eMultimedia.value):
+            try:
+                dispositivo = deviceEnumerator.GetDefaultAudioEndpoint(EDataFlow.eCapture.value, role_val)
+                dev_id = dispositivo.GetId()
+            except Exception:
+                continue
+            if dev_id in ids_vistos:
+                continue
+            ids_vistos.add(dev_id)
+            try:
+                interfaz = dispositivo.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None)
+                manager = _cast_com(interfaz, _POINTER_com(IAudioSessionManager2))
+                enumerador = manager.GetSessionEnumerator()
+                cantidad = enumerador.GetCount()
+            except Exception:
+                continue
+            for i in range(cantidad):
+                try:
+                    ctl = enumerador.GetSession(i)
+                    if ctl is None:
+                        continue
+                    ctl2 = ctl.QueryInterface(IAudioSessionControl2)
+                    pid = ctl2.GetProcessId()
+                    if not pid:
+                        continue
+                    activo = (int(ctl2.GetState()) == 1)  # AudioSessionStateActive
+                except Exception:
+                    continue
+                if pid in procesos:
+                    procesos[pid]["activo"] = procesos[pid]["activo"] or activo
+                    continue
+                try:
+                    nombre = psutil.Process(pid).name()
+                except Exception:
+                    nombre = f"pid {pid}"
+                procesos[pid] = {"pid": pid, "nombre": nombre, "activo": activo}
+        return list(procesos.values())
+    except Exception:
+        return []
 
 
 def proceso_objetivo_activo(cfg):
@@ -1411,7 +1594,7 @@ def campo_texto_transparente(parent, fondo_hex, alto=3, ancho=24):
 class MonitorAudio:
     def __init__(self, cfg, on_estado_cambiado, on_tick_silencio,
                 on_mute_cambiado=None, on_mute_tick=None,
-                on_nivel_agente=None, on_nivel_cliente=None):
+                on_nivel_agente=None, on_nivel_cliente=None, on_procesos_mic=None):
         self.cfg = cfg
         self.on_estado_cambiado = on_estado_cambiado
         self.on_tick_silencio = on_tick_silencio
@@ -1419,6 +1602,7 @@ class MonitorAudio:
         self.on_mute_tick = on_mute_tick
         self.on_nivel_agente = on_nivel_agente
         self.on_nivel_cliente = on_nivel_cliente
+        self.on_procesos_mic = on_procesos_mic
         self._stop = threading.Event()
         self._pausado = threading.Event()
         self.segundos_silencio_bruto = 0.0
@@ -1541,6 +1725,10 @@ class MonitorAudio:
         # que un bloqueo ahi nunca congele este hilo.
         bloque_seg = 0.1
         pasos_para_chequeo_mute = 10  # ~1 vez por segundo (bloque_seg * 10)
+        # Enumerar sesiones de audio + resolver cada PID con psutil es mas
+        # costoso que solo leer el estado de mute, por eso corre mas lento
+        # (~5s en vez de ~1s).
+        pasos_para_chequeo_proceso_mic = 50
         contador_bloques = 0
         _asegurar_com_inicializado()
         try:
@@ -1554,12 +1742,13 @@ class MonitorAudio:
                     muestras = data.astype(np.float32)
                     nivel = float(np.max(np.abs(muestras))) if muestras.size else 0.0
                     umbral = self.cfg.get("umbral_silencio", 0.012)
+                    umbral_cliente = self.cfg.get("umbral_silencio_cliente", umbral)
                     gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
                     if self.on_nivel_agente:
                         self.on_nivel_agente(nivel)
 
                     nivel_salida = self._nivel_cliente_actual()
-                    cliente_hablando = nivel_salida >= umbral
+                    cliente_hablando = nivel_salida >= umbral_cliente
 
                     # Mute y silencio son dos estados excluyentes: un mic
                     # muteado siempre mide nivel ~0 (silencio de hardware), asi
@@ -1607,6 +1796,9 @@ class MonitorAudio:
                             if self.on_mute_cambiado:
                                 self.on_mute_cambiado(False, self.segundos_mute)
                             self.segundos_mute = 0.0
+
+                    if self.on_procesos_mic and contador_bloques % pasos_para_chequeo_proceso_mic == 0:
+                        self.on_procesos_mic(procesos_usando_microfono())
         except Exception as e:
             print("Error en monitor de audio:", e)
         finally:
@@ -2041,10 +2233,10 @@ def listar_estado_en_vivo(worksheet, campana=None):
     except Exception as e:
         log_evento(f"ESTADO_EN_VIVO: error al listar: {e}")
         return []
-    if not campana:
+    permitidas = _filtro_campanas_normalizado(campana)
+    if not permitidas:
         return registros
-    campana_norm = campana.strip().lower()
-    return [r for r in registros if str(r.get("Campana", "")).strip().lower() == campana_norm]
+    return [r for r in registros if str(r.get("Campana", "")).strip().lower() in permitidas]
 
 
 # =====================================================
@@ -2168,6 +2360,7 @@ class MDYCallReminderApp:
         self.cfg = cargar_config()
         self.worksheet = None
         self.worksheet_agentes = None
+        self.worksheet_campanas = None
         self.worksheet_bitacora = None
         self.worksheet_agenda = None
         self.worksheet_seguimiento = None
@@ -2178,6 +2371,7 @@ class MDYCallReminderApp:
         self.nombre_agente = ""
         self.campana = ""
         self.campana_seleccionada = None
+        self.campanas_asignadas = []
         self._fila_agente_actual = None
         self.rol_actual = ROL_AGENTE
         self.popup_activo = None
@@ -2315,6 +2509,7 @@ class MDYCallReminderApp:
         self.usuario = registro.get("Usuario", usuario)
         self.nombre_agente = registro.get("Nombre del Agente", "")
         self.campana = registro.get("Campana", "")
+        self.campanas_asignadas = campanas_asignadas_de_registro(registro)
         self._fila_agente_actual = fila
         self.rol_actual = rol_de_registro(registro)
         if clave_pendiente_de_cambio(registro):
@@ -2323,7 +2518,7 @@ class MDYCallReminderApp:
                 return
             actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
             messagebox.showinfo("Contrasena actualizada", "Tu nueva contrasena fue guardada correctamente.")
-        if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO):
+        if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             self._construir_pantalla_supervisor()
             return
         self._registrar_evento("INICIO_SESION", 0)
@@ -2582,6 +2777,9 @@ class MDYCallReminderApp:
         self.lbl_tme_valor.pack(side="left")
         tk.Label(colc, text="TME = promedio de espera del dia", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack()
+        self.lbl_proceso_mic = tk.Label(colc, text="Microfono: detectando...", bg=COLORS["card"],
+                                        fg=COLORS["text_muted"], font=("Segoe UI", 7))
+        self.lbl_proceso_mic.pack(pady=(0, 2))
 
         # Visualizadores de onda (tipo electrocardiograma) de voz cliente/agente
         def _crear_visualizador_onda(parent, titulo):
@@ -2775,7 +2973,8 @@ class MDYCallReminderApp:
                                     on_mute_cambiado=self._on_mute_cambiado,
                                     on_mute_tick=self._on_tick_mute,
                                     on_nivel_agente=self._on_nivel_agente,
-                                    on_nivel_cliente=self._on_nivel_cliente)
+                                    on_nivel_cliente=self._on_nivel_cliente,
+                                    on_procesos_mic=self._on_procesos_mic_detectados)
         self.monitor.iniciar()
         self._verificar_proceso_periodicamente()
         self._latido_estado_en_vivo()
@@ -2908,6 +3107,27 @@ class MDYCallReminderApp:
 
     def _on_mute_cambiado(self, esta_muteado, segundos):
         self.root.after(0, lambda: self._cambiar_estado_mute(esta_muteado, segundos))
+
+    def _on_procesos_mic_detectados(self, procesos):
+        self.root.after(0, lambda: self._actualizar_ui_procesos_mic(procesos))
+
+    def _actualizar_ui_procesos_mic(self, procesos):
+        """Actualiza la etiqueta que muestra que proceso tiene el microfono
+        abierto en este momento (ver procesos_usando_microfono()). Prioriza
+        mostrar un proceso con sesion activa (transmitiendo audio ahora); si
+        ninguno esta activo, muestra el primero detectado como referencia."""
+        if not hasattr(self, "lbl_proceso_mic"):
+            return
+        if not procesos:
+            self.lbl_proceso_mic.config(text="Microfono: sin procesos detectados")
+            return
+        activos = [p for p in procesos if p.get("activo")]
+        elegido = (activos or procesos)[0]
+        sufijo = "" if activos else " (en segundo plano)"
+        texto = f"Microfono en uso por: {elegido['nombre']}{sufijo}"
+        if len(procesos) > 1:
+            texto += f"  (+{len(procesos) - 1} mas)"
+        self.lbl_proceso_mic.config(text=texto)
 
     def _cambiar_estado_mute(self, esta_muteado, segundos):
         if not esta_muteado:
@@ -3414,7 +3634,8 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     def _validar_credenciales_ejecutivo(self, usuario, password, parent=None):
         """Valida usuario/contrasena contra la hoja central de agentes,
-        exigiendo que el rol sea Ejecutivo. No existe ninguna cuenta de
+        exigiendo que el rol sea Ejecutivo o Master (Master tiene todos los
+        poderes de Ejecutivo, mas los propios). No existe ninguna cuenta de
         administrador embebida localmente: sin conexion a la hoja de
         agentes, el acceso queda denegado (fail-closed) en vez de caer a
         un usuario/clave por defecto."""
@@ -3425,15 +3646,15 @@ class MDYCallReminderApp:
             messagebox.showerror(
                 "Sin conexion",
                 "No se pudo conectar con la hoja de agentes: el acceso de "
-                "administrador requiere validar una cuenta Ejecutivo en linea.",
+                "administrador requiere validar una cuenta Ejecutivo o Master en linea.",
                 parent=parent)
             return False
         _fila, registro = buscar_agente(self.worksheet_agentes, usuario)
         if (registro is None or hash_password(password) != str(registro.get("Contrasena", ""))
-                or rol_de_registro(registro) != ROL_EJECUTIVO):
+                or rol_de_registro(registro) not in (ROL_EJECUTIVO, ROL_MASTER)):
             messagebox.showerror(
                 "Acceso denegado",
-                "Usuario o contrasena incorrectos, o la cuenta no tiene rol Ejecutivo.",
+                "Usuario o contrasena incorrectos, o la cuenta no tiene rol Ejecutivo/Master.",
                 parent=parent)
             return False
         return True
@@ -3447,22 +3668,6 @@ class MDYCallReminderApp:
             return
         if self._validar_credenciales_ejecutivo(usuario, password):
             self._abrir_panel_configuracion()
-
-    def _confirmar_password_admin(self, parent=None):
-        """Reconfirma una cuenta Ejecutivo de la hoja central de agentes. Se
-        usa como paso extra de aprobacion antes de crear un perfil Ejecutivo,
-        para evitar la creacion de perfiles innecesarios."""
-        parent = parent or self.root
-        usuario = simpledialog.askstring(
-            "Confirmar administrador",
-            "Crear un perfil Ejecutivo requiere aprobacion de una cuenta Ejecutivo.\nUsuario Ejecutivo:",
-            parent=parent)
-        if usuario is None:
-            return False
-        password = simpledialog.askstring("Confirmar administrador", "Contrasena:", show="*", parent=parent)
-        if password is None:
-            return False
-        return self._validar_credenciales_ejecutivo(usuario, password, parent=parent)
 
     def _abrir_panel_configuracion(self):
         panel = tk.Toplevel(self.root)
@@ -3534,6 +3739,50 @@ class MDYCallReminderApp:
                      font=FONT_LABEL, anchor="w", justify="left", wraplength=360).pack(side="left", fill="x", expand=True)
             switch_moderno(fila, var, bg_exterior=COLORS["card"]).pack(side="right")
             return var
+        def fila_sensibilidad(card, etiqueta, valor_actual, n_barras=10, minimo=0.001, maximo=0.05):
+            """Selector de sensibilidad tipo barras de ecualizador (sin
+            mostrar el numero crudo del umbral): mas barras encendidas =
+            mas sensible = detecta sonidos mas suaves como voz. Internamente
+            sigue guardando el mismo umbral RMS de siempre (0.001 a 0.05),
+            solo cambia como se elige. Escala logaritmica porque el rango es
+            muy amplio (x50) y asi cada barra representa un salto similar."""
+            def _valor_a_nivel(v):
+                v = max(minimo, min(maximo, v))
+                ratio = math.log(v / maximo) / math.log(minimo / maximo)
+                return max(1, min(n_barras, round(1 + ratio * (n_barras - 1))))
+            def _nivel_a_valor(nivel):
+                ratio = (nivel - 1) / (n_barras - 1)
+                return maximo * (minimo / maximo) ** ratio
+            tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+            estado = {"nivel": _valor_a_nivel(valor_actual)}
+            fila_barras = tk.Frame(card, bg=COLORS["card"])
+            fila_barras.pack(anchor="w", pady=(2, 0))
+            barras = []
+            def _repintar():
+                for i, b in enumerate(barras, start=1):
+                    b.configure(bg=COLORS["accent"] if i <= estado["nivel"] else COLORS["border_light"])
+            def _elegir(nivel):
+                estado["nivel"] = nivel
+                _repintar()
+            for i in range(1, n_barras + 1):
+                alto = 8 + i * 2
+                b = tk.Frame(fila_barras, bg=COLORS["border_light"], width=12, height=alto, cursor="hand2")
+                b.pack(side="left", padx=1, anchor="s")
+                b.pack_propagate(False)
+                b.bind("<Button-1>", lambda _e, n=i: _elegir(n))
+                barras.append(b)
+            etiquetas = tk.Frame(card, bg=COLORS["card"])
+            etiquetas.pack(fill="x", pady=(2, 6))
+            tk.Label(etiquetas, text="Menos sensible", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="left")
+            tk.Label(etiquetas, text="Mas sensible", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="right")
+            _repintar()
+            class _ControlBarras:
+                def get(self):
+                    return _nivel_a_valor(estado["nivel"])
+            return _ControlBarras()
         card_tiempos = tarjeta("TIEMPOS DE ALERTA", icono="clock")
         e_primera = fila_numero(card_tiempos, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
         e_critico = fila_numero(card_tiempos, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
@@ -3542,11 +3791,12 @@ class MDYCallReminderApp:
         e_gracia = fila_numero(card_tiempos, "Espera antes de empezar a contar (segundos)",
                                self.cfg.get("tiempo_espera_inicio_conteo", 10))
         card_sensibilidad = tarjeta("DETECCION DE VOZ", icono="phone")
-        tk.Label(card_sensibilidad, text="Sensibilidad (0.001 a 0.05)",
-                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
-        e_sensibilidad = campo_entry_moderno(card_sensibilidad, ancho=12)
-        e_sensibilidad.insert(0, str(self.cfg.get("umbral_silencio", 0.012)))
-        e_sensibilidad.pack(anchor="w", ipady=4)
+        ctrl_sensibilidad_agente = fila_sensibilidad(
+            card_sensibilidad, "Sensibilidad de voz del agente (microfono)",
+            self.cfg.get("umbral_silencio", 0.012))
+        ctrl_sensibilidad_cliente = fila_sensibilidad(
+            card_sensibilidad, "Sensibilidad de voz del cliente (audifono)",
+            self.cfg.get("umbral_silencio_cliente", self.cfg.get("umbral_silencio", 0.012)))
         var_deteccion_audifono = fila_check(card_sensibilidad,
                                             "Detectar audifono para evitar falsas alertas (cliente hablando)",
                                             self.cfg.get("usar_deteccion_audifono", True))
@@ -3588,6 +3838,38 @@ class MDYCallReminderApp:
         def refrescar_procesos():
             combo_proceso["values"] = listar_procesos_activos()
         boton_moderno(card_proceso, "Actualizar lista", refrescar_procesos, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
+        def detectar_proceso_por_microfono():
+            """Identifica el proceso a partir de quien tiene el microfono
+            abierto ahora mismo (via Windows Core Audio), en vez de adivinar
+            el nombre a ojo en la lista de procesos en ejecucion. Solo
+            funciona con una llamada/captura de audio activa en ese momento."""
+            if not (IS_WINDOWS and PYCAW_AVAILABLE and PSUTIL_AVAILABLE):
+                messagebox.showwarning(
+                    "No disponible",
+                    "La deteccion automatica requiere Windows con pycaw/psutil instalados.",
+                    parent=panel)
+                return
+            procesos = procesos_usando_microfono()
+            if not procesos:
+                messagebox.showinfo(
+                    "Sin resultados",
+                    "No se detecto ningun proceso usando el microfono ahora mismo.\n"
+                    "Intentalo mientras una llamada esta en curso.",
+                    parent=panel)
+                return
+            procesos.sort(key=lambda p: (not p["activo"], p["nombre"].lower()))
+            combo_proceso.set(procesos[0]["nombre"])
+            detalle = "\n".join(
+                f"- {p['nombre']}" + (" (activo)" if p["activo"] else " (en segundo plano)")
+                for p in procesos)
+            messagebox.showinfo(
+                "Proceso detectado",
+                f"Se cargo \"{procesos[0]['nombre']}\" en el campo.\n\n"
+                f"Procesos usando el microfono ahora:\n{detalle}",
+                parent=panel)
+        boton_moderno(card_proceso, "Detectar usando el microfono ahora",
+                     detectar_proceso_por_microfono, primario=True, ancho=30,
+                     icono="phone").pack(fill="x", pady=(4, 2))
         card_url = tarjeta("PAGINA O VENTANA PERMITIDA")
         tk.Label(card_url, text="Selecciona de las ventanas abiertas actualmente",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
@@ -3619,14 +3901,8 @@ class MDYCallReminderApp:
             except ValueError:
                 messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.")
                 return
-            try:
-                sensibilidad = float(e_sensibilidad.get())
-                if sensibilidad <= 0:
-                    raise ValueError
-                self.cfg["umbral_silencio"] = sensibilidad
-            except ValueError:
-                messagebox.showerror("Error", "La sensibilidad debe ser un numero decimal mayor a 0.")
-                return
+            self.cfg["umbral_silencio"] = ctrl_sensibilidad_agente.get()
+            self.cfg["umbral_silencio_cliente"] = ctrl_sensibilidad_cliente.get()
             self.cfg["popup_activado"] = var_popup.get()
             self.cfg["sonido_activado"] = var_sonido.get()
             self.cfg["vibracion_activada"] = var_vibracion.get()
@@ -3656,6 +3932,93 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     # GESTION DE AGENTES
     # -------------------------------------------------
+    def _construir_selector_campana(self, card, dlg, valor_inicial=""):
+        """Campo 'Campana' como seleccionable de la lista maestra (hoja
+        'Campanas'), con un boton '+' para dar de alta una campana nueva -
+        reemplaza el campo de texto libre para no generar variantes del
+        mismo nombre (mayusculas, espacios, tipeos) que despues rompen los
+        filtros de la vista de supervisor. Devuelve el StringVar con el
+        valor elegido (usar .get().strip() al guardar)."""
+        if self.worksheet_campanas is None:
+            self.worksheet_campanas = conectar_hoja_campanas()
+        tk.Label(card, text="Campana", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
+        fila = tk.Frame(card, bg=COLORS["card"])
+        fila.pack(fill="x")
+        var_campana = tk.StringVar(value=valor_inicial)
+        cb_campana = ttk.Combobox(fila, textvariable=var_campana, state="readonly", font=FONT_LABEL)
+        cb_campana.pack(side="left", fill="x", expand=True, ipady=3)
+
+        def _refrescar(seleccionar=None):
+            nombres = listar_campanas(self.worksheet_campanas)
+            cb_campana["values"] = nombres
+            if seleccionar:
+                var_campana.set(seleccionar)
+
+        def _nueva_campana():
+            if self.rol_actual != ROL_MASTER:
+                messagebox.showerror("Permiso denegado", "Solo una cuenta Master puede crear campanas.", parent=dlg)
+                return
+            if self.worksheet_campanas is None:
+                self.worksheet_campanas = conectar_hoja_campanas()
+            if self.worksheet_campanas is None:
+                messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de campanas.", parent=dlg)
+                return
+            nombre = simpledialog.askstring("Nueva campana", "Nombre de la nueva campana:", parent=dlg)
+            if not nombre or not nombre.strip():
+                return
+            if crear_campana(self.worksheet_campanas, nombre.strip()):
+                _refrescar(seleccionar=nombre.strip())
+            else:
+                messagebox.showwarning("Campana existente",
+                                       "Esa campana ya existe (o no se pudo crear).", parent=dlg)
+        btn_nueva_campana = ctk.CTkButton(fila, text="+", width=32, height=32, corner_radius=8,
+                                          fg_color=COLORS["accent"], hover_color=COLORS.get("accent2", COLORS["accent_hover"]),
+                                          command=_nueva_campana)
+        btn_nueva_campana.pack(side="left", padx=(6, 0))
+        if self.rol_actual != ROL_MASTER:
+            btn_nueva_campana.configure(state="disabled")
+            tk.Label(card, text="Solo una cuenta Master puede crear campanas nuevas.",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+        if self.worksheet_campanas is None:
+            tk.Label(card, text="Sin conexion a la hoja de campanas - el valor actual se conserva tal cual.",
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
+        _refrescar()
+        if valor_inicial:
+            var_campana.set(valor_inicial)
+        return var_campana
+
+    def _construir_selector_multi_campanas(self, card, valores_iniciales=None):
+        """Multi-seleccion de campanas de vista para un Ejecutivo/Supervisor
+        especifico - exclusiva del rol Master (el unico que puede llamar a
+        esto, ver dialogo_agente). Vacio = sin restriccion, ese usuario ve
+        lo de siempre segun su rol (Ejecutivo=todas, Supervisor=la suya).
+        Devuelve una funcion sin argumentos que entrega la lista de
+        campanas actualmente tildadas."""
+        if self.worksheet_campanas is None:
+            self.worksheet_campanas = conectar_hoja_campanas()
+        nombres = listar_campanas(self.worksheet_campanas)
+        iniciales = {c.strip().lower() for c in (valores_iniciales or [])}
+        tk.Label(card, text="Campanas de vista asignadas (solo Supervisor/Ejecutivo; vacio = sin restriccion)",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL,
+                 wraplength=300, justify="left", anchor="w").pack(fill="x", pady=(10, 3))
+        marco = tk.Frame(card, bg=COLORS["card_alt"], height=110)
+        marco.pack(fill="x")
+        marco.pack_propagate(False)
+        lista = ctk.CTkScrollableFrame(marco, fg_color=COLORS["card_alt"], corner_radius=8)
+        lista.pack(fill="both", expand=True, padx=2, pady=2)
+        variables = {}
+        for nombre in nombres:
+            var = tk.BooleanVar(value=nombre.strip().lower() in iniciales)
+            tk.Checkbutton(lista, text=nombre, variable=var, bg=COLORS["card_alt"], fg=COLORS["text"],
+                          selectcolor=COLORS["card_alt"], activebackground=COLORS["card_alt"],
+                          anchor="w", font=FONT_LABEL).pack(fill="x", anchor="w")
+            variables[nombre] = var
+        if not nombres:
+            tk.Label(lista, text="No hay campanas creadas todavia.", bg=COLORS["card_alt"],
+                     fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
+        return lambda: [nombre for nombre, var in variables.items() if var.get()]
+
     def abrir_gestion_agentes(self):
         if self.worksheet_agentes is None:
             messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
@@ -3721,7 +4084,8 @@ class MDYCallReminderApp:
             e_usuario = campo("Usuario", registro.get("Usuario", "") if registro else "",
                               solo_lectura=(modo == "editar"))
             e_nombre = campo("Nombre del Agente", registro.get("Nombre del Agente", "") if registro else "")
-            e_campana = campo("Campana", registro.get("Campana", "") if registro else "")
+            var_campana = self._construir_selector_campana(
+                card, dlg, registro.get("Campana", "") if registro else "")
             etiqueta_clave = "Contrasena generica inicial" if modo == "nuevo" else "Nueva contrasena (opcional)"
             e_clave = campo(etiqueta_clave, "")
             e_clave.configure(show="*")
@@ -3729,21 +4093,31 @@ class MDYCallReminderApp:
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
             tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
+            valores_rol = ([ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER]
+                          if self.rol_actual == ROL_MASTER else [ROL_AGENTE, ROL_SUPERVISOR])
             var_rol = tk.StringVar(value=rol_de_registro(registro) if registro else ROL_AGENTE)
-            cb_rol = ttk.Combobox(card, textvariable=var_rol, values=[ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO],
+            cb_rol = ttk.Combobox(card, textvariable=var_rol, values=valores_rol,
                                   state="readonly", font=FONT_LABEL)
             cb_rol.pack(fill="x", ipady=3)
+            obtener_campanas_asignadas = None
+            if self.rol_actual == ROL_MASTER:
+                obtener_campanas_asignadas = self._construir_selector_multi_campanas(
+                    card, campanas_asignadas_de_registro(registro) if registro else [])
             def guardar_dialogo():
                 usuario = e_usuario.get().strip()
                 nombre = e_nombre.get().strip()
-                campana_v = e_campana.get().strip()
+                campana_v = var_campana.get().strip()
                 clave = e_clave.get().strip()
                 rol_v = var_rol.get()
-                if not usuario or not nombre or (rol_v != ROL_EJECUTIVO and not campana_v):
+                if not usuario or not nombre or (rol_v not in (ROL_EJECUTIVO, ROL_MASTER) and not campana_v):
                     messagebox.showwarning("Validacion", "Usuario, nombre y campana son obligatorios.", parent=dlg)
                     return
-                if rol_v == ROL_EJECUTIVO and not self._confirmar_password_admin(dlg):
+                if rol_v in (ROL_EJECUTIVO, ROL_MASTER) and self.rol_actual != ROL_MASTER:
+                    messagebox.showerror("Permiso denegado",
+                                         "Solo una cuenta Master puede crear o editar cuentas Ejecutivo o Master.",
+                                         parent=dlg)
                     return
+                campanas_asignadas_v = obtener_campanas_asignadas() if obtener_campanas_asignadas else None
                 if modo == "nuevo":
                     if not clave:
                         messagebox.showwarning("Validacion", "Define una contrasena generica inicial.", parent=dlg)
@@ -3752,7 +4126,8 @@ class MDYCallReminderApp:
                     if fila_existente is not None:
                         messagebox.showerror("Usuario existente", "Ya existe un agente con ese usuario.", parent=dlg)
                         return
-                    ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v)
+                    ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v,
+                                      campanas_asignadas=campanas_asignadas_v)
                     if ok:
                         messagebox.showinfo("Agente creado",
                                             f"Agente creado.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
@@ -3762,7 +4137,8 @@ class MDYCallReminderApp:
                 else:
                     ok = actualizar_agente(self.worksheet_agentes, fila, nombre=nombre, campana=campana_v,
                                            password_plano=(clave if clave else None),
-                                           debe_cambiar=("Si" if clave else None), rol=rol_v)
+                                           debe_cambiar=("Si" if clave else None), rol=rol_v,
+                                           campanas_asignadas=campanas_asignadas_v)
                     if ok and clave:
                         messagebox.showinfo("Contrasena restablecida",
                                             f"Nueva contrasena para {usuario}: {clave}", parent=win)
@@ -3784,6 +4160,9 @@ class MDYCallReminderApp:
                 return
             dialogo_agente("editar", registro=registro, fila=fila)
         def eliminar_agente_seleccionado():
+            if self.rol_actual != ROL_MASTER:
+                messagebox.showerror("Permiso denegado", "Solo una cuenta Master puede eliminar usuarios.", parent=win)
+                return
             usuario = usuario_seleccionado()
             if not usuario:
                 return
@@ -3798,7 +4177,11 @@ class MDYCallReminderApp:
         botonera.pack(fill="x", padx=18, pady=(0, 16))
         boton_moderno(botonera, "+ Nuevo agente", nuevo_agente, primario=True, ancho=18).pack(side="left", padx=(0, 6))
         boton_moderno(botonera, "Editar / Restablecer clave", editar_agente, primario=False, ancho=24).pack(side="left", padx=6)
-        boton_moderno(botonera, "Eliminar", eliminar_agente_seleccionado, primario=False, peligro=True, ancho=14).pack(side="left", padx=6)
+        btn_eliminar = boton_moderno(botonera, "Eliminar", eliminar_agente_seleccionado,
+                                     primario=False, peligro=True, ancho=14)
+        btn_eliminar.pack(side="left", padx=6)
+        if self.rol_actual != ROL_MASTER:
+            btn_eliminar.configure(state="disabled")
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
 
     # -------------------------------------------------
@@ -4698,26 +5081,35 @@ class MDYCallReminderApp:
         contenido_wrap = tk.Frame(cascaron, bg=COLORS["bg"])
         contenido_wrap.pack(side="left", fill="both", expand=True)
 
-        if self.rol_actual == ROL_EJECUTIVO:
+        mostrar_selector_campana = (
+            self.rol_actual == ROL_MASTER
+            or self.rol_actual == ROL_EJECUTIVO
+            or (self.rol_actual == ROL_SUPERVISOR and len(self.campanas_asignadas) > 1)
+        )
+        if mostrar_selector_campana:
             barra_campana = tk.Frame(contenido_wrap, bg=COLORS["bg_header"], height=44)
             barra_campana.pack(fill="x", side="top")
             barra_campana.pack_propagate(False)
             tk.Label(barra_campana, text="Campana:", bg=COLORS["bg_header"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD).pack(side="left", padx=(16, 8))
-            agentes_todos = listar_agentes(self.worksheet_agentes) if self.worksheet_agentes else []
-            campanas = sorted({str(a.get("Campana", "")).strip() for a in agentes_todos
-                               if str(a.get("Campana", "")).strip()})
-            var_campana_ejecutivo = tk.StringVar(value="Todas agrupadas")
-            cb_campana_ejecutivo = ttk.Combobox(barra_campana, textvariable=var_campana_ejecutivo,
-                                                state="readonly", values=["Todas agrupadas"] + campanas,
-                                                font=FONT_LABEL, width=26)
-            cb_campana_ejecutivo.pack(side="left", pady=8)
-            def _cambiar_campana_ejecutivo(_e=None):
-                seleccion = var_campana_ejecutivo.get()
+            sin_restriccion = self.rol_actual == ROL_MASTER or not self.campanas_asignadas
+            if sin_restriccion:
+                agentes_todos = listar_agentes(self.worksheet_agentes) if self.worksheet_agentes else []
+                campanas = sorted({str(a.get("Campana", "")).strip() for a in agentes_todos
+                                   if str(a.get("Campana", "")).strip()})
+            else:
+                campanas = sorted(self.campanas_asignadas, key=str.lower)
+            var_campana_sel = tk.StringVar(value="Todas agrupadas")
+            cb_campana_sel = ttk.Combobox(barra_campana, textvariable=var_campana_sel,
+                                          state="readonly", values=["Todas agrupadas"] + campanas,
+                                          font=FONT_LABEL, width=26)
+            cb_campana_sel.pack(side="left", pady=8)
+            def _cambiar_campana_sel(_e=None):
+                seleccion = var_campana_sel.get()
                 self.campana_seleccionada = None if seleccion == "Todas agrupadas" else seleccion
                 self._cache_agenda_todos.clear()
                 self._mostrar_home_supervisor(contenido)
-            cb_campana_ejecutivo.bind("<<ComboboxSelected>>", _cambiar_campana_ejecutivo)
+            cb_campana_sel.bind("<<ComboboxSelected>>", _cambiar_campana_sel)
 
         contenido = tk.Frame(contenido_wrap, bg=COLORS["bg"])
         contenido.pack(fill="both", expand=True)
@@ -4783,7 +5175,7 @@ class MDYCallReminderApp:
         self._verificar_mute_supervisor()
 
     def _verificar_mute_supervisor(self):
-        if self.rol_actual not in (ROL_SUPERVISOR, ROL_EJECUTIVO):
+        if self.rol_actual not in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             return  # se cerro sesion o cambio de pantalla, no seguir sondeando
         campana = self._campana_activa()
         def _trabajo():
@@ -4893,12 +5285,30 @@ class MDYCallReminderApp:
         self._programar_desvanecimiento(popup, 8000)
 
     def _campana_activa(self):
-        """Campana por la que se debe filtrar la vista actual (None = sin
-        filtrar, solo aplica a un Ejecutivo mirando 'Todas agrupadas')."""
+        """Campana(s) por la que se debe filtrar la vista actual:
+        - None: sin filtro, ve todo (Master siempre; Ejecutivo/Supervisor
+          sin restriccion de campanas asignada por un Master).
+        - un string: una sola campana (Supervisor con su campana propia,
+          o el filtro puntual elegido en el selector).
+        - una tupla de strings: varias campanas asignadas por un Master,
+          vistas agrupadas ("Todas agrupadas" para un usuario restringido
+          agrupa solo las suyas, no el sistema completo)."""
+        if self.rol_actual == ROL_MASTER:
+            return None
         if self.rol_actual == ROL_SUPERVISOR:
+            if self.campana_seleccionada:
+                return self.campana_seleccionada
+            if len(self.campanas_asignadas) > 1:
+                return tuple(self.campanas_asignadas)
+            if self.campanas_asignadas:
+                return self.campanas_asignadas[0]
             return self.campana or None
         if self.rol_actual == ROL_EJECUTIVO:
-            return self.campana_seleccionada or None
+            if self.campana_seleccionada:
+                return self.campana_seleccionada
+            if self.campanas_asignadas:
+                return tuple(self.campanas_asignadas)
+            return None
         return None
 
     def _usuarios_permitidos_activos(self):
@@ -5338,6 +5748,7 @@ class MDYCallReminderApp:
         self.nombre_agente = ""
         self.campana = ""
         self.campana_seleccionada = None
+        self.campanas_asignadas = []
         self.rol_actual = ROL_AGENTE
         self.root.resizable(False, False)
         self._construir_pantalla_login()
@@ -5635,7 +6046,9 @@ class MDYCallReminderApp:
             return e
         e_usuario = campo("Usuario")
         e_nombre = campo("Nombre completo")
-        e_campana = campo("Campana")
+        _campana_activa_actual = self._campana_activa()
+        valor_inicial_campana = _campana_activa_actual if isinstance(_campana_activa_actual, str) else ""
+        var_campana = self._construir_selector_campana(card, dlg, valor_inicial_campana)
         e_clave = campo("Contrasena generica inicial")
         e_clave.configure(show="*")
         tk.Label(card, text="Debera cambiarla en su primer inicio de sesion.",
@@ -5643,23 +6056,35 @@ class MDYCallReminderApp:
         tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
         var_rol = tk.StringVar(value=ROL_AGENTE)
-        cb_rol = ttk.Combobox(card, textvariable=var_rol, values=[ROL_AGENTE, ROL_SUPERVISOR],
+        valores_rol = ([ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER]
+                      if self.rol_actual == ROL_MASTER else [ROL_AGENTE, ROL_SUPERVISOR])
+        cb_rol = ttk.Combobox(card, textvariable=var_rol, values=valores_rol,
                               state="readonly", font=FONT_LABEL)
         cb_rol.pack(fill="x", ipady=3)
+        obtener_campanas_asignadas = None
+        if self.rol_actual == ROL_MASTER:
+            obtener_campanas_asignadas = self._construir_selector_multi_campanas(card, [])
         def guardar():
             usuario = e_usuario.get().strip()
             nombre = e_nombre.get().strip()
-            campana_v = e_campana.get().strip()
+            campana_v = var_campana.get().strip()
             clave = e_clave.get().strip()
             rol_v = var_rol.get()
-            if not usuario or not nombre or not campana_v or not clave:
+            if not usuario or not nombre or not clave or (rol_v not in (ROL_EJECUTIVO, ROL_MASTER) and not campana_v):
                 messagebox.showwarning("Validacion", "Completa todos los campos.", parent=dlg)
+                return
+            if rol_v in (ROL_EJECUTIVO, ROL_MASTER) and self.rol_actual != ROL_MASTER:
+                messagebox.showerror("Permiso denegado",
+                                     "Solo una cuenta Master puede crear cuentas Ejecutivo o Master.",
+                                     parent=dlg)
                 return
             fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila_existente is not None:
                 messagebox.showerror("Usuario existente", "Ya existe una cuenta con ese usuario.", parent=dlg)
                 return
-            ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v)
+            campanas_asignadas_v = obtener_campanas_asignadas() if obtener_campanas_asignadas else None
+            ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v,
+                              campanas_asignadas=campanas_asignadas_v)
             if ok:
                 messagebox.showinfo("Personal creado",
                                     f"Cuenta creada.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
