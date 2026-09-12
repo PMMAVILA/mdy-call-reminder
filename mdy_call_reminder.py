@@ -661,6 +661,81 @@ def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AG
         return False
 
 
+# =====================================================
+# CONEXION Y CRUD: HOJA DE CAMPANAS
+# =====================================================
+# Lista maestra de campanas validas, para que al crear/editar un agente el
+# campo "Campana" sea un seleccionable (sin escribirlo a mano) y no se
+# generen variantes distintas del mismo nombre (mayusculas, espacios,
+# errores de tipeo) que despues rompen los filtros de la vista de
+# supervisor (listar_agentes(campana=...), _campana_activa(), etc.).
+CAMPANAS_HEADERS = ["Nombre"]
+
+
+def conectar_hoja_campanas():
+    """Pestana 'Campanas' dentro del mismo libro de agentes (se crea sola
+    la primera vez si no existe)."""
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+    except Exception as e:
+        log_evento(f"CAMPANAS: error al conectar: {e}")
+        return None
+    try:
+        worksheet = libro.worksheet("Campanas")
+    except gspread.exceptions.WorksheetNotFound:
+        try:
+            worksheet = libro.add_worksheet(title="Campanas", rows=200, cols=len(CAMPANAS_HEADERS) + 1)
+            worksheet.update("A1", [CAMPANAS_HEADERS])
+        except Exception as e:
+            log_evento(f"CAMPANAS: no se pudo crear la pestana: {e}")
+            return None
+    except Exception as e:
+        log_evento(f"CAMPANAS: error al abrir la pestana: {e}")
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+        if not primera_fila:
+            worksheet.update("A1", [CAMPANAS_HEADERS])
+    except Exception as e:
+        log_evento(f"CAMPANAS: no se pudo preparar el encabezado: {e}")
+    return worksheet
+
+
+def listar_campanas(worksheet):
+    """Nombres de campana ya registrados, unicos y ordenados. Lista vacia
+    si no hay conexion (el llamador debe permitir seguir usando el campo
+    de todas formas, ver _campo_campana)."""
+    if worksheet is None:
+        return []
+    try:
+        valores = worksheet.col_values(1)[1:]  # se salta el encabezado
+    except Exception as e:
+        print("Error al listar campanas:", e)
+        return []
+    nombres = {v.strip() for v in valores if v and v.strip()}
+    return sorted(nombres, key=str.lower)
+
+
+def crear_campana(worksheet, nombre):
+    """Agrega una campana nueva a la lista maestra. Devuelve False si ya
+    existe (comparacion sin distinguir mayusculas/espacios) para no
+    duplicar el mismo nombre con variantes."""
+    if worksheet is None or not nombre or not nombre.strip():
+        return False
+    nombre = nombre.strip()
+    existentes = {n.lower() for n in listar_campanas(worksheet)}
+    if nombre.lower() in existentes:
+        return False
+    try:
+        worksheet.append_row([nombre])
+        return True
+    except Exception as e:
+        print("Error al crear campana:", e)
+        return False
+
+
 def rol_de_registro(registro):
     valor = str(registro.get("Rol", "")).strip().lower()
     if valor.startswith("ejecut"):
@@ -2247,6 +2322,7 @@ class MDYCallReminderApp:
         self.cfg = cargar_config()
         self.worksheet = None
         self.worksheet_agentes = None
+        self.worksheet_campanas = None
         self.worksheet_bitacora = None
         self.worksheet_agenda = None
         self.worksheet_seguimiento = None
@@ -3831,6 +3907,54 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     # GESTION DE AGENTES
     # -------------------------------------------------
+    def _construir_selector_campana(self, card, dlg, valor_inicial=""):
+        """Campo 'Campana' como seleccionable de la lista maestra (hoja
+        'Campanas'), con un boton '+' para dar de alta una campana nueva -
+        reemplaza el campo de texto libre para no generar variantes del
+        mismo nombre (mayusculas, espacios, tipeos) que despues rompen los
+        filtros de la vista de supervisor. Devuelve el StringVar con el
+        valor elegido (usar .get().strip() al guardar)."""
+        if self.worksheet_campanas is None:
+            self.worksheet_campanas = conectar_hoja_campanas()
+        tk.Label(card, text="Campana", bg=COLORS["card"], fg=COLORS["text_dim"],
+                 font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
+        fila = tk.Frame(card, bg=COLORS["card"])
+        fila.pack(fill="x")
+        var_campana = tk.StringVar(value=valor_inicial)
+        cb_campana = ttk.Combobox(fila, textvariable=var_campana, state="readonly", font=FONT_LABEL)
+        cb_campana.pack(side="left", fill="x", expand=True, ipady=3)
+
+        def _refrescar(seleccionar=None):
+            nombres = listar_campanas(self.worksheet_campanas)
+            cb_campana["values"] = nombres
+            if seleccionar:
+                var_campana.set(seleccionar)
+
+        def _nueva_campana():
+            if self.worksheet_campanas is None:
+                self.worksheet_campanas = conectar_hoja_campanas()
+            if self.worksheet_campanas is None:
+                messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de campanas.", parent=dlg)
+                return
+            nombre = simpledialog.askstring("Nueva campana", "Nombre de la nueva campana:", parent=dlg)
+            if not nombre or not nombre.strip():
+                return
+            if crear_campana(self.worksheet_campanas, nombre.strip()):
+                _refrescar(seleccionar=nombre.strip())
+            else:
+                messagebox.showwarning("Campana existente",
+                                       "Esa campana ya existe (o no se pudo crear).", parent=dlg)
+        ctk.CTkButton(fila, text="+", width=32, height=32, corner_radius=8,
+                     fg_color=COLORS["accent"], hover_color=COLORS.get("accent2", COLORS["accent_hover"]),
+                     command=_nueva_campana).pack(side="left", padx=(6, 0))
+        if self.worksheet_campanas is None:
+            tk.Label(card, text="Sin conexion a la hoja de campanas - el valor actual se conserva tal cual.",
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
+        _refrescar()
+        if valor_inicial:
+            var_campana.set(valor_inicial)
+        return var_campana
+
     def abrir_gestion_agentes(self):
         if self.worksheet_agentes is None:
             messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
@@ -3896,7 +4020,8 @@ class MDYCallReminderApp:
             e_usuario = campo("Usuario", registro.get("Usuario", "") if registro else "",
                               solo_lectura=(modo == "editar"))
             e_nombre = campo("Nombre del Agente", registro.get("Nombre del Agente", "") if registro else "")
-            e_campana = campo("Campana", registro.get("Campana", "") if registro else "")
+            var_campana = self._construir_selector_campana(
+                card, dlg, registro.get("Campana", "") if registro else "")
             etiqueta_clave = "Contrasena generica inicial" if modo == "nuevo" else "Nueva contrasena (opcional)"
             e_clave = campo(etiqueta_clave, "")
             e_clave.configure(show="*")
@@ -3911,7 +4036,7 @@ class MDYCallReminderApp:
             def guardar_dialogo():
                 usuario = e_usuario.get().strip()
                 nombre = e_nombre.get().strip()
-                campana_v = e_campana.get().strip()
+                campana_v = var_campana.get().strip()
                 clave = e_clave.get().strip()
                 rol_v = var_rol.get()
                 if not usuario or not nombre or (rol_v != ROL_EJECUTIVO and not campana_v):
@@ -5810,7 +5935,7 @@ class MDYCallReminderApp:
             return e
         e_usuario = campo("Usuario")
         e_nombre = campo("Nombre completo")
-        e_campana = campo("Campana")
+        var_campana = self._construir_selector_campana(card, dlg, self._campana_activa() or "")
         e_clave = campo("Contrasena generica inicial")
         e_clave.configure(show="*")
         tk.Label(card, text="Debera cambiarla en su primer inicio de sesion.",
@@ -5824,7 +5949,7 @@ class MDYCallReminderApp:
         def guardar():
             usuario = e_usuario.get().strip()
             nombre = e_nombre.get().strip()
-            campana_v = e_campana.get().strip()
+            campana_v = var_campana.get().strip()
             clave = e_clave.get().strip()
             rol_v = var_rol.get()
             if not usuario or not nombre or not campana_v or not clave:
