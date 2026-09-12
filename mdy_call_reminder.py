@@ -5158,6 +5158,18 @@ class MDYCallReminderApp:
         icono_sidebar_en(cont_submenu, "plus", self.abrir_alta_personal)
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
+        if self.rol_actual in (ROL_EJECUTIVO, ROL_MASTER):
+            # Unico acceso a "Configuracion" (Gestionar agentes, permisos,
+            # etc.) desde esta pantalla - antes no existia ninguno aqui, la
+            # unica forma de llegar era cerrar sesion y usar el enlace
+            # "Acceso administrador" del login. Ya esta autenticado en esta
+            # sesion como Ejecutivo/Master, asi que abre el panel directo
+            # sin volver a pedir usuario/contrasena.
+            ctk.CTkButton(
+                sidebar, text="", command=self._abrir_panel_configuracion, width=40, height=40, corner_radius=12,
+                fg_color="transparent", hover_color=COLORS["card_alt"],
+                image=ctk_icono("settings", COLORS["text_muted"], 18), bg_color=COLORS["card"],
+            ).pack(pady=(5, 2))
         ctk.CTkButton(
             sidebar, text="", command=self._cerrar_sesion_supervisor, width=40, height=40, corner_radius=12,
             fg_color="transparent", hover_color=COLORS["card_alt"],
