@@ -6048,7 +6048,9 @@ class MDYCallReminderApp:
         tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
         var_rol = tk.StringVar(value=ROL_AGENTE)
-        cb_rol = ttk.Combobox(card, textvariable=var_rol, values=[ROL_AGENTE, ROL_SUPERVISOR],
+        valores_rol = ([ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER]
+                      if self.rol_actual == ROL_MASTER else [ROL_AGENTE, ROL_SUPERVISOR])
+        cb_rol = ttk.Combobox(card, textvariable=var_rol, values=valores_rol,
                               state="readonly", font=FONT_LABEL)
         cb_rol.pack(fill="x", ipady=3)
         obtener_campanas_asignadas = None
@@ -6060,8 +6062,13 @@ class MDYCallReminderApp:
             campana_v = var_campana.get().strip()
             clave = e_clave.get().strip()
             rol_v = var_rol.get()
-            if not usuario or not nombre or not campana_v or not clave:
+            if not usuario or not nombre or not clave or (rol_v not in (ROL_EJECUTIVO, ROL_MASTER) and not campana_v):
                 messagebox.showwarning("Validacion", "Completa todos los campos.", parent=dlg)
+                return
+            if rol_v in (ROL_EJECUTIVO, ROL_MASTER) and self.rol_actual != ROL_MASTER:
+                messagebox.showerror("Permiso denegado",
+                                     "Solo una cuenta Master puede crear cuentas Ejecutivo o Master.",
+                                     parent=dlg)
                 return
             fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila_existente is not None:
