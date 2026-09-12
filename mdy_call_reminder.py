@@ -3956,6 +3956,9 @@ class MDYCallReminderApp:
                 var_campana.set(seleccionar)
 
         def _nueva_campana():
+            if self.rol_actual != ROL_MASTER:
+                messagebox.showerror("Permiso denegado", "Solo una cuenta Master puede crear campanas.", parent=dlg)
+                return
             if self.worksheet_campanas is None:
                 self.worksheet_campanas = conectar_hoja_campanas()
             if self.worksheet_campanas is None:
@@ -3969,9 +3972,14 @@ class MDYCallReminderApp:
             else:
                 messagebox.showwarning("Campana existente",
                                        "Esa campana ya existe (o no se pudo crear).", parent=dlg)
-        ctk.CTkButton(fila, text="+", width=32, height=32, corner_radius=8,
-                     fg_color=COLORS["accent"], hover_color=COLORS.get("accent2", COLORS["accent_hover"]),
-                     command=_nueva_campana).pack(side="left", padx=(6, 0))
+        btn_nueva_campana = ctk.CTkButton(fila, text="+", width=32, height=32, corner_radius=8,
+                                          fg_color=COLORS["accent"], hover_color=COLORS.get("accent2", COLORS["accent_hover"]),
+                                          command=_nueva_campana)
+        btn_nueva_campana.pack(side="left", padx=(6, 0))
+        if self.rol_actual != ROL_MASTER:
+            btn_nueva_campana.configure(state="disabled")
+            tk.Label(card, text="Solo una cuenta Master puede crear campanas nuevas.",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
         if self.worksheet_campanas is None:
             tk.Label(card, text="Sin conexion a la hoja de campanas - el valor actual se conserva tal cual.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
