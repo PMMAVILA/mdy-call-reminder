@@ -55,6 +55,7 @@ import os
 import sys
 import queue
 import platform
+import math
 import numpy as np
 import sounddevice as sd
 import gspread
@@ -267,6 +268,7 @@ DEFAULT_CONFIG = {
     "proceso_monitoreado": "",
     "url_permitida": "",
     "umbral_silencio": 0.012,
+    "umbral_silencio_cliente": 0.012,
     "autoarranque": True,
     "usar_deteccion_audifono": True,
     # Nuevos umbrales para el semaforo de pendientes (minutos)
@@ -1627,12 +1629,13 @@ class MonitorAudio:
                     muestras = data.astype(np.float32)
                     nivel = float(np.max(np.abs(muestras))) if muestras.size else 0.0
                     umbral = self.cfg.get("umbral_silencio", 0.012)
+                    umbral_cliente = self.cfg.get("umbral_silencio_cliente", umbral)
                     gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
                     if self.on_nivel_agente:
                         self.on_nivel_agente(nivel)
 
                     nivel_salida = self._nivel_cliente_actual()
-                    cliente_hablando = nivel_salida >= umbral
+                    cliente_hablando = nivel_salida >= umbral_cliente
 
                     # Mute y silencio son dos estados excluyentes: un mic
                     # muteado siempre mide nivel ~0 (silencio de hardware), asi
@@ -3635,6 +3638,50 @@ class MDYCallReminderApp:
                      font=FONT_LABEL, anchor="w", justify="left", wraplength=360).pack(side="left", fill="x", expand=True)
             switch_moderno(fila, var, bg_exterior=COLORS["card"]).pack(side="right")
             return var
+        def fila_sensibilidad(card, etiqueta, valor_actual, n_barras=10, minimo=0.001, maximo=0.05):
+            """Selector de sensibilidad tipo barras de ecualizador (sin
+            mostrar el numero crudo del umbral): mas barras encendidas =
+            mas sensible = detecta sonidos mas suaves como voz. Internamente
+            sigue guardando el mismo umbral RMS de siempre (0.001 a 0.05),
+            solo cambia como se elige. Escala logaritmica porque el rango es
+            muy amplio (x50) y asi cada barra representa un salto similar."""
+            def _valor_a_nivel(v):
+                v = max(minimo, min(maximo, v))
+                ratio = math.log(v / maximo) / math.log(minimo / maximo)
+                return max(1, min(n_barras, round(1 + ratio * (n_barras - 1))))
+            def _nivel_a_valor(nivel):
+                ratio = (nivel - 1) / (n_barras - 1)
+                return maximo * (minimo / maximo) ** ratio
+            tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
+                     font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
+            estado = {"nivel": _valor_a_nivel(valor_actual)}
+            fila_barras = tk.Frame(card, bg=COLORS["card"])
+            fila_barras.pack(anchor="w", pady=(2, 0))
+            barras = []
+            def _repintar():
+                for i, b in enumerate(barras, start=1):
+                    b.configure(bg=COLORS["accent"] if i <= estado["nivel"] else COLORS["border_light"])
+            def _elegir(nivel):
+                estado["nivel"] = nivel
+                _repintar()
+            for i in range(1, n_barras + 1):
+                alto = 8 + i * 2
+                b = tk.Frame(fila_barras, bg=COLORS["border_light"], width=12, height=alto, cursor="hand2")
+                b.pack(side="left", padx=1, anchor="s")
+                b.pack_propagate(False)
+                b.bind("<Button-1>", lambda _e, n=i: _elegir(n))
+                barras.append(b)
+            etiquetas = tk.Frame(card, bg=COLORS["card"])
+            etiquetas.pack(fill="x", pady=(2, 6))
+            tk.Label(etiquetas, text="Menos sensible", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="left")
+            tk.Label(etiquetas, text="Mas sensible", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="right")
+            _repintar()
+            class _ControlBarras:
+                def get(self):
+                    return _nivel_a_valor(estado["nivel"])
+            return _ControlBarras()
         card_tiempos = tarjeta("TIEMPOS DE ALERTA", icono="clock")
         e_primera = fila_numero(card_tiempos, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
         e_critico = fila_numero(card_tiempos, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
@@ -3643,11 +3690,12 @@ class MDYCallReminderApp:
         e_gracia = fila_numero(card_tiempos, "Espera antes de empezar a contar (segundos)",
                                self.cfg.get("tiempo_espera_inicio_conteo", 10))
         card_sensibilidad = tarjeta("DETECCION DE VOZ", icono="phone")
-        tk.Label(card_sensibilidad, text="Sensibilidad (0.001 a 0.05)",
-                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
-        e_sensibilidad = campo_entry_moderno(card_sensibilidad, ancho=12)
-        e_sensibilidad.insert(0, str(self.cfg.get("umbral_silencio", 0.012)))
-        e_sensibilidad.pack(anchor="w", ipady=4)
+        ctrl_sensibilidad_agente = fila_sensibilidad(
+            card_sensibilidad, "Sensibilidad de voz del agente (microfono)",
+            self.cfg.get("umbral_silencio", 0.012))
+        ctrl_sensibilidad_cliente = fila_sensibilidad(
+            card_sensibilidad, "Sensibilidad de voz del cliente (audifono)",
+            self.cfg.get("umbral_silencio_cliente", self.cfg.get("umbral_silencio", 0.012)))
         var_deteccion_audifono = fila_check(card_sensibilidad,
                                             "Detectar audifono para evitar falsas alertas (cliente hablando)",
                                             self.cfg.get("usar_deteccion_audifono", True))
@@ -3752,14 +3800,8 @@ class MDYCallReminderApp:
             except ValueError:
                 messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.")
                 return
-            try:
-                sensibilidad = float(e_sensibilidad.get())
-                if sensibilidad <= 0:
-                    raise ValueError
-                self.cfg["umbral_silencio"] = sensibilidad
-            except ValueError:
-                messagebox.showerror("Error", "La sensibilidad debe ser un numero decimal mayor a 0.")
-                return
+            self.cfg["umbral_silencio"] = ctrl_sensibilidad_agente.get()
+            self.cfg["umbral_silencio_cliente"] = ctrl_sensibilidad_cliente.get()
             self.cfg["popup_activado"] = var_popup.get()
             self.cfg["sonido_activado"] = var_sonido.get()
             self.cfg["vibracion_activada"] = var_vibracion.get()
