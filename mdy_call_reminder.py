@@ -162,6 +162,11 @@ def log_evento(mensaje):
 
 SPREADSHEET_ID = "16JoylekXICMwufUOCd-bXFOX9XwNr3XbdlhTh9-w380"
 APP_NAME = "MDYCallReminder"
+# Se muestra en chiquito en el login (ver _construir_pantalla_login_impl) y
+# se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
+# de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
+# trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
+APP_BUILD = "2026-09-13.1 (fix TclError login)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -2903,6 +2908,11 @@ class MDYCallReminderApp:
         if not getattr(self, "_conectando_sheets", True):
             self.enlace_reintentar_conexion.pack(pady=(2, 0))
         enlace_texto(self.root, "Acceso administrador", self.abrir_login_admin).pack(pady=18)
+        # Version/build visible a proposito (chiquito, esquina) para poder
+        # confirmar sin ambiguedad si un .exe instalado trae o no un fix
+        # puntual, en vez de adivinar por fecha de compilacion.
+        tk.Label(self.root, text=APP_BUILD, bg=COLORS["bg"], fg=COLORS["text_muted"],
+                 font=("Segoe UI", 7)).pack(side="bottom", pady=(0, 4))
 
     def iniciar_sesion(self):
         usuario = self.entry_usuario.get().strip()
