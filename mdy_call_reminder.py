@@ -2868,7 +2868,18 @@ class MDYCallReminderApp:
                  justify="center").pack(pady=(0, 22))
         card_ext, card = tarjeta_redondeada(self.root, COLORS["bg"], COLORS["card"], radio=20)
         card_ext.pack(padx=40, fill="x")
-        card_ext.configure(height=232)
+        try:
+            # En algunas maquinas Windows este configure() justo despues de
+            # crear/empacar el CTkFrame puede fallar con
+            # "invalid command name" (visto en produccion, log del
+            # usuario) - sospecha de una condicion de carrera con el
+            # rastreador de escalado por DPI de CustomTkinter cuando se
+            # acaba de destruir un arbol grande de widgets (la pantalla
+            # anterior). Es solo un alto fijo cosmetico: si falla, sigue
+            # con el alto natural en vez de tirar abajo todo el login.
+            card_ext.configure(height=232)
+        except Exception:
+            pass
         interior = tk.Frame(card, bg=COLORS["card"], padx=26, pady=22)
         interior.pack(fill="both", expand=True)
         def campo(etiqueta):
@@ -3074,7 +3085,10 @@ class MDYCallReminderApp:
             borde_color = COLORS["accent"] if activa else (COLORS["danger"] if critica else COLORS["border"])
             cont, inner = tarjeta_redondeada(parent, COLORS["card"], bg, radio=14,
                                              borde=borde_color, grosor_borde=2)
-            cont.configure(height=124)
+            try:
+                cont.configure(height=124)
+            except Exception:
+                pass
             cont.pack(fill="x", padx=10, pady=(0, 12))
             fila = tk.Frame(inner, bg=bg, padx=10, pady=8)
             fila.pack(fill="both", expand=True)
@@ -4194,7 +4208,10 @@ class MDYCallReminderApp:
             tk.Frame(card, bg=COLORS["card"], height=10).pack(fill="x", side="bottom")
             def _fijar_altura(_e=None):
                 card.update_idletasks()
-                card_ext.configure(height=card.winfo_reqheight())
+                try:
+                    card_ext.configure(height=card.winfo_reqheight())
+                except Exception:
+                    pass
             interior.bind("<Configure>", _fijar_altura)
             return interior
         def fila_numero(card, etiqueta, valor_actual):
@@ -6564,7 +6581,10 @@ class MDYCallReminderApp:
         def tarjeta_metrica(col, titulo, bg_tinte, fg_tinte):
             cont, inner = tarjeta_redondeada(fila_metricas, COLORS["bg"], bg_tinte, radio=12, grosor_borde=0)
             cont.grid(row=0, column=col, sticky="nsew", padx=6)
-            cont.configure(height=64)
+            try:
+                cont.configure(height=64)
+            except Exception:
+                pass
             lbl_val = tk.Label(inner, text="--", bg=bg_tinte, fg=fg_tinte, font=("Segoe UI", 17, "bold"))
             lbl_val.pack(pady=(10, 0))
             tk.Label(inner, text=titulo, bg=bg_tinte, fg=fg_tinte, font=FONT_SMALL).pack()
