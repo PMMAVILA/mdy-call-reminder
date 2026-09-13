@@ -1476,50 +1476,6 @@ def _isotipo_marca_pil(tam):
     return img
 
 
-def insignia_logo(parent, tam_caja=56, bg_caja=None, bg_exterior=None, radio=None):
-    """Insignia cuadrada-redondeada con el isotipo real de marca (multicolor)
-    pegado adentro, en vez de un glifo monocromo de _icono_pil. Misma tecnica
-    de dibujo que insignia_icono (PIL a 4x + LANCZOS)."""
-    bg_caja = bg_caja or COLORS["card"]
-    radio = radio if radio is not None else int(tam_caja * 0.3)
-    esc = 4
-    S = tam_caja * esc
-    fondo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(fondo).rounded_rectangle([0, 0, S - 1, S - 1], radius=radio * esc, fill=bg_caja)
-    fondo = fondo.resize((tam_caja, tam_caja), Image.LANCZOS)
-    tam_icono = int(tam_caja * 0.62)
-    icono_img = _isotipo_marca_pil(tam_icono)
-    offset = ((tam_caja - tam_icono) // 2, (tam_caja - tam_icono) // 2)
-    fondo.paste(icono_img, offset, icono_img)
-    imagen = ctk.CTkImage(light_image=fondo, dark_image=fondo, size=(tam_caja, tam_caja))
-    lbl = ctk.CTkLabel(parent, image=imagen, text="", fg_color="transparent",
-                       bg_color=(bg_exterior or "transparent"))
-    lbl.image = imagen
-    return lbl
-
-
-_CACHE_LOGO_HORIZONTAL = {}
-
-
-def _logo_horizontal_pil(ancho):
-    """Logotipo horizontal real de marca (isotipo + wordmark 'MDY CALL
-    REMINDER'), recortado a su contenido visible (el PNG trae margen
-    transparente) y reescalado a 'ancho' manteniendo proporcion. Cacheado por
-    ancho. Devuelve None si el asset no esta disponible."""
-    if ancho in _CACHE_LOGO_HORIZONTAL:
-        return _CACHE_LOGO_HORIZONTAL[ancho]
-    ruta = os.path.join(BASE_DIR, "assets", "logotipo-horizontal.png")
-    try:
-        img = Image.open(ruta).convert("RGBA")
-        img = img.crop(img.getbbox())
-        alto = round(ancho * img.height / img.width)
-        img = img.resize((ancho, alto), Image.LANCZOS)
-    except Exception:
-        img = None
-    _CACHE_LOGO_HORIZONTAL[ancho] = img
-    return img
-
-
 def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
     """Interruptor pill nativo de CustomTkinter (con antialiasing real),
     vinculado a un tk.BooleanVar existente."""
@@ -2684,24 +2640,25 @@ class MDYCallReminderApp:
     def _construir_pantalla_login(self):
         for w in self.root.winfo_children():
             w.destroy()
+        # La pantalla de carga previa deja root en jade_dark - hay que
+        # revertirlo aca, si no el login queda con ese fondo por detras de
+        # todo lo que no cubre un widget propio.
+        self.root.configure(bg=COLORS["bg"])
         tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
-        _logo_login = _logo_horizontal_pil(240)
-        if _logo_login is not None:
-            _logo_login_ctk = ctk.CTkImage(light_image=_logo_login, dark_image=_logo_login,
-                                           size=_logo_login.size)
-            lbl_logo_login = ctk.CTkLabel(self.root, image=_logo_login_ctk, text="",
-                                          fg_color="transparent", bg_color=COLORS["bg"])
-            lbl_logo_login.image = _logo_login_ctk
-            lbl_logo_login.pack(pady=(30, 18))
-        else:
-            # Respaldo si falta assets/logotipo-horizontal.png (p.ej. corriendo
-            # el .py suelto sin la carpeta assets/ completa).
-            insignia_icono(self.root, "phone", tam_caja=56, tam_icono=26, bg_caja=COLORS["card"],
-                          color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(pady=(26, 10))
-            tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
-                     font=("Segoe UI", 24, "bold")).pack()
-            tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
-                     font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
+        # Isotipo real (transparente, sin caja de color) + texto aparte, en
+        # vez de la imagen unica "logotipo-horizontal.png" (trae el isotipo
+        # metido en una caja verde solida que no se pidio aca).
+        _isotipo_login = _isotipo_marca_pil(56)
+        _isotipo_login_ctk = ctk.CTkImage(light_image=_isotipo_login, dark_image=_isotipo_login,
+                                          size=_isotipo_login.size)
+        lbl_isotipo_login = ctk.CTkLabel(self.root, image=_isotipo_login_ctk, text="",
+                                         fg_color="transparent", bg_color=COLORS["bg"])
+        lbl_isotipo_login.image = _isotipo_login_ctk
+        lbl_isotipo_login.pack(pady=(26, 10))
+        tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
+                 font=("Segoe UI", 24, "bold")).pack()
+        tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
+                 font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
         tk.Label(self.root, text="Controla tus tiempos de espera en cada llamada",
                  bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 9),
                  justify="center").pack(pady=(0, 22))
