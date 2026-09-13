@@ -2330,6 +2330,111 @@ def listar_estado_en_vivo(worksheet, campana=None):
 
 
 # =====================================================
+# CONFIGURACION REMOTA (aplicar configuracion en masa)
+# =====================================================
+CONFIG_REMOTA_HEADERS = ["Usuario", "Config JSON", "Aplicado", "Fecha"]
+
+
+def conectar_hoja_config_remota():
+    """Pestana 'CONFIG_REMOTA' en el mismo libro que AGENDA/ESTADO_EN_VIVO:
+    canal para que un Supervisor/Ejecutivo/Master empuje configuracion a
+    agentes conectados ahora mismo (upsert por Usuario). El agente la
+    sondea periodicamente (ver _verificar_config_remota) y, si encuentra
+    una fila pendiente para su usuario, aplica solo los campos incluidos
+    en el JSON y la marca como aplicada."""
+    try:
+        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
+        gc = gspread.authorize(creds)
+        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
+    except Exception as e:
+        log_evento(f"CONFIG_REMOTA: error al conectar: {e}")
+        return None
+    try:
+        worksheet = libro.worksheet("CONFIG_REMOTA")
+    except gspread.exceptions.WorksheetNotFound:
+        try:
+            worksheet = libro.add_worksheet(title="CONFIG_REMOTA", rows=500,
+                                            cols=len(CONFIG_REMOTA_HEADERS) + 2)
+        except Exception as e:
+            log_evento(f"CONFIG_REMOTA: no se pudo crear la pestana: {e}")
+            return None
+    except Exception as e:
+        log_evento(f"CONFIG_REMOTA: error al abrir la pestana: {e}")
+        return None
+    try:
+        primera_fila = [c.strip() for c in worksheet.row_values(1)]
+        if primera_fila != CONFIG_REMOTA_HEADERS:
+            worksheet.update("A1", [CONFIG_REMOTA_HEADERS])
+    except Exception as e:
+        log_evento(f"CONFIG_REMOTA: no se pudo preparar el encabezado: {e}")
+    return worksheet
+
+
+def _fila_usuario_config_remota(worksheet, usuario):
+    usuario_norm = (usuario or "").strip().lower()
+    celdas_usuario = worksheet.col_values(1)
+    for i, valor in enumerate(celdas_usuario):
+        if i == 0:
+            continue
+        if str(valor).strip().lower() == usuario_norm:
+            return i + 1
+    return None
+
+
+def enviar_config_remota(worksheet, usuario, config_parcial):
+    """Deja pendiente (Aplicado=No) un diccionario PARCIAL de configuracion
+    (solo las claves de mdy_config.json que se quieren empujar) para que el
+    agente 'usuario' lo aplique en su proximo sondeo."""
+    if worksheet is None:
+        return False
+    try:
+        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        valores = [usuario or "", json.dumps(config_parcial), "No", ahora]
+        fila_existente = _fila_usuario_config_remota(worksheet, usuario)
+        if fila_existente:
+            worksheet.update(f"A{fila_existente}:D{fila_existente}", [valores])
+        else:
+            worksheet.append_row(valores)
+        return True
+    except Exception as e:
+        log_evento(f"CONFIG_REMOTA: error al enviar: {e}")
+        return False
+
+
+def obtener_config_remota_pendiente(worksheet, usuario):
+    """Devuelve (fila, dict) si hay una configuracion pendiente (Aplicado=No)
+    para ese usuario, o (None, None) si no hay nada o hubo un error."""
+    if worksheet is None:
+        return None, None
+    try:
+        usuario_norm = (usuario or "").strip().lower()
+        registros = _leer_con_candado_sheets(worksheet.get_all_records)
+    except Exception as e:
+        log_evento(f"CONFIG_REMOTA: error al listar: {e}")
+        return None, None
+    for i, r in enumerate(registros):
+        if str(r.get("Usuario", "")).strip().lower() != usuario_norm:
+            continue
+        if str(r.get("Aplicado", "")).strip().lower() in ("si", "sí", "yes", "true"):
+            continue
+        try:
+            datos = json.loads(r.get("Config JSON", "") or "{}")
+        except Exception:
+            datos = {}
+        return i + 2, datos  # fila 1 = encabezado; get_all_records es 0-based
+    return None, None
+
+
+def marcar_config_remota_aplicada(worksheet, fila):
+    if worksheet is None or not fila:
+        return
+    try:
+        worksheet.update_cell(fila, 3, "Si")
+    except Exception as e:
+        log_evento(f"CONFIG_REMOTA: error al marcar aplicada: {e}")
+
+
+# =====================================================
 # GRAFICOS DONUT (Canvas puro, sin dependencias)
 # =====================================================
 def dibujar_donut(canvas, datos, centro_x, centro_y, radio_ext, radio_int,
@@ -2455,6 +2560,7 @@ class MDYCallReminderApp:
         self.worksheet_agenda = None
         self.worksheet_seguimiento = None
         self.worksheet_estado_en_vivo = None
+        self.worksheet_config_remota = None
         self._cache_agenda_todos = {}  # por campana: {clave: {"datos":..., "ts":...}}
         self._conectando_sheets = True
         self.usuario = ""
@@ -3215,6 +3321,7 @@ class MDYCallReminderApp:
         self.monitor.iniciar()
         self._verificar_proceso_periodicamente()
         self._latido_estado_en_vivo()
+        self._verificar_config_remota()
 
     def _latido_estado_en_vivo(self):
         """Se reprograma cada 20s mientras la sesion de agente siga abierta,
@@ -3235,6 +3342,83 @@ class MDYCallReminderApp:
                                           campana, en_mute, solo_latido=True)
         threading.Thread(target=_trabajo, daemon=True).start()
         self.root.after(20000, self._latido_estado_en_vivo)
+
+    def _verificar_config_remota(self):
+        """Se reprograma cada 25s mientras la sesion de agente siga abierta:
+        sondea si un Supervisor/Ejecutivo/Master le empujo una configuracion
+        desde 'Agentes conectados -> Aplicar configuracion' y, si hay una
+        pendiente para este usuario, la aplica sola y avisa con un toast
+        breve (no bloqueante, se autodestruye solo)."""
+        if not hasattr(self, "root") or not self.root.winfo_exists() or self.rol_actual != ROL_AGENTE:
+            return
+        usuario = self.usuario
+        def _trabajo():
+            if self.worksheet_config_remota is None:
+                self.worksheet_config_remota = conectar_hoja_config_remota()
+            if self.worksheet_config_remota is None:
+                return
+            fila, datos = obtener_config_remota_pendiente(self.worksheet_config_remota, usuario)
+            if fila is None or not datos:
+                return
+            marcar_config_remota_aplicada(self.worksheet_config_remota, fila)
+            self.root.after(0, lambda: self._aplicar_config_remota(datos))
+        threading.Thread(target=_trabajo, daemon=True).start()
+        self.root.after(25000, self._verificar_config_remota)
+
+    def _aplicar_config_remota(self, datos):
+        """Aplica en esta sesion (ya en el hilo de la UI) el subconjunto de
+        mdy_config.json que llego empujado por un administrador, y muestra
+        el aviso. Solo toca claves conocidas del panel de Configuracion -
+        cualquier otra cosa en el JSON (por ejemplo de una version futura)
+        se ignora en vez de fallar."""
+        claves_validas = {
+            "primera_alerta_seg", "tiempo_critico_seg", "loop_alerta_critica_seg",
+            "tiempo_espera_inicio_conteo", "mute_primera_alerta_seg",
+            "mute_tiempo_critico_seg", "mute_loop_alerta_critica_seg",
+            "semaforo_verde_min", "semaforo_amarillo_min", "umbral_silencio",
+            "umbral_silencio_cliente", "usar_deteccion_audifono", "popup_activado",
+            "sonido_activado", "vibracion_activada", "proceso_monitoreado",
+            "url_permitida", "autoarranque",
+        }
+        cambios = {k: v for k, v in datos.items() if k in claves_validas}
+        if not cambios:
+            return
+        self.cfg.update(cambios)
+        guardar_config(self.cfg)
+        if "autoarranque" in cambios:
+            configurar_autoarranque(self.cfg["autoarranque"])
+        if self.monitor:
+            self.monitor.cfg = self.cfg
+        if hasattr(self, "barra_tiempo"):
+            self.barra_tiempo.configure(maximum=max(self.cfg["tiempo_critico_seg"], 1))
+        self._mostrar_aviso_config_remota(len(cambios))
+
+    def _mostrar_aviso_config_remota(self, cantidad_campos):
+        """Toast breve y no bloqueante (se autodestruye solo, mismo patron
+        que _mostrar_popup_mute_supervisor pero en tono neutro) para
+        avisarle al agente que un administrador le actualizo su
+        configuracion."""
+        if not hasattr(self, "root") or not self.root.winfo_exists():
+            return
+        aviso = tk.Toplevel(self.root)
+        aviso.title("Configuracion actualizada")
+        aviso.configure(bg=COLORS["accent_dim"])
+        aviso.attributes("-topmost", True)
+        ancho_p, alto_p = 320, 110
+        pantalla_w = aviso.winfo_screenwidth()
+        pantalla_h = aviso.winfo_screenheight()
+        aviso.geometry(f"{ancho_p}x{alto_p}+{pantalla_w - ancho_p - 20}+{pantalla_h - alto_p - 60}")
+        aviso.overrideredirect(True)
+        tk.Frame(aviso, bg=COLORS["accent"], height=5).pack(fill="x")
+        contenido = tk.Frame(aviso, bg=COLORS["accent_dim"])
+        contenido.pack(fill="both", expand=True, padx=18, pady=14)
+        tk.Label(contenido, text="Configuracion actualizada", bg=COLORS["accent_dim"], fg="#FFFFFF",
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w")
+        plural = "es" if cantidad_campos != 1 else ""
+        tk.Label(contenido, text=f"Un administrador actualizo {cantidad_campos} opcion{plural} de tu configuracion.",
+                 bg=COLORS["accent_dim"], fg="#EAF6EF", font=FONT_SMALL, wraplength=280,
+                 justify="left").pack(anchor="w", pady=(6, 0))
+        self._programar_desvanecimiento(aviso, 6000)
 
     def _verificar_proceso_periodicamente(self):
         if self.monitor:
@@ -4692,6 +4876,347 @@ class MDYCallReminderApp:
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
 
     # -------------------------------------------------
+    # AGENTES CONECTADOS / CONFIGURACION MASIVA
+    # -------------------------------------------------
+    def abrir_agentes_conectados(self):
+        """Lista los agentes conectados ahora mismo (latido reciente en
+        ESTADO_EN_VIVO, respetando el alcance de campana de quien la abre),
+        con casillas de seleccion, para poder aplicarles configuracion en
+        masa sin entrar maquina por maquina."""
+        if self.worksheet_estado_en_vivo is None:
+            self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
+        if self.worksheet_estado_en_vivo is None:
+            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de estado en vivo.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Agentes conectados - MDY Call Reminder")
+        win.configure(bg=COLORS["bg"])
+        configurar_ventana(win, 480, 560, ancho_min=420, alto_min=420, centrar_en=self.root)
+        win.grab_set()
+        win.transient(self.root)
+        encabezado_ventana(win, "phone", "Agentes conectados",
+                           "Selecciona a quien aplicarle una configuracion")
+
+        marco_lista = tk.Frame(win, bg=COLORS["bg"])
+        marco_lista.pack(fill="both", expand=True, padx=18, pady=(0, 8))
+        lista = ctk.CTkScrollableFrame(marco_lista, fg_color=COLORS["card"], corner_radius=14)
+        lista.pack(fill="both", expand=True)
+
+        lbl_vacio = tk.Label(lista, text="Cargando...", bg=COLORS["card"], fg=COLORS["text_muted"],
+                             font=FONT_LABEL)
+        lbl_vacio.pack(anchor="w", padx=10, pady=10)
+
+        variables_agentes = {}  # usuario -> (BooleanVar, texto para mostrar)
+        var_todos = tk.BooleanVar(value=False)
+
+        lbl_contador = tk.Label(win, text="0 seleccionados", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_SMALL)
+
+        def _actualizar_contador():
+            total = sum(1 for v, _ in variables_agentes.values() if v.get())
+            lbl_contador.configure(text=f"{total} seleccionado(s)")
+
+        def _alternar_todos():
+            for v, _ in variables_agentes.values():
+                v.set(var_todos.get())
+            _actualizar_contador()
+
+        chk_todos_fila = tk.Frame(win, bg=COLORS["bg"])
+        chk_todos_fila.pack(fill="x", padx=18, pady=(0, 4))
+        tk.Checkbutton(chk_todos_fila, text="Seleccionar todos", variable=var_todos, command=_alternar_todos,
+                      bg=COLORS["bg"], fg=COLORS["text"], activebackground=COLORS["bg"],
+                      selectcolor=COLORS["card"], font=FONT_LABEL).pack(side="left")
+        chk_todos_fila.pack_forget()  # se muestra recien cuando hay resultados (ver cargar())
+
+        def cargar():
+            for w in lista.winfo_children():
+                w.destroy()
+            variables_agentes.clear()
+            var_todos.set(False)
+            campana = self._campana_activa()
+            estados = listar_estado_en_vivo(self.worksheet_estado_en_vivo, campana=campana)
+            conectados = [e for e in estados if self._agente_conectado_ahora(e)]
+            conectados.sort(key=lambda e: str(e.get("Nombre del agente", "") or e.get("Usuario", "")).lower())
+            if not conectados:
+                chk_todos_fila.pack_forget()
+                tk.Label(lista, text="No hay agentes conectados en este momento.", bg=COLORS["card"],
+                         fg=COLORS["text_muted"], font=FONT_LABEL, wraplength=380,
+                         justify="left").pack(anchor="w", padx=10, pady=10)
+                _actualizar_contador()
+                return
+            chk_todos_fila.pack(fill="x", padx=18, pady=(0, 4))
+            for e in conectados:
+                usuario = str(e.get("Usuario", "")).strip()
+                if not usuario:
+                    continue
+                nombre = e.get("Nombre del agente", "") or usuario
+                en_mute = str(e.get("En mute", "")).strip().lower() in ("si", "sí", "yes", "true")
+                fila = tk.Frame(lista, bg=COLORS["card"])
+                fila.pack(fill="x", padx=4, pady=2)
+                var = tk.BooleanVar(value=False)
+                tk.Checkbutton(fila, variable=var, command=_actualizar_contador, bg=COLORS["card"],
+                              activebackground=COLORS["card"], selectcolor=COLORS["card_alt"]).pack(side="left")
+                texto = f"{nombre} ({usuario}) - {e.get('Campana', '')}"
+                if en_mute:
+                    texto += "  •  en mute"
+                tk.Label(fila, text=texto, bg=COLORS["card"], fg=COLORS["text"], font=FONT_LABEL,
+                         anchor="w").pack(side="left", fill="x", expand=True, padx=(2, 0))
+                variables_agentes[usuario] = (var, texto)
+            _actualizar_contador()
+        cargar()
+
+        def _aplicar():
+            seleccionados = [u for u, (v, _) in variables_agentes.items() if v.get()]
+            if not seleccionados:
+                messagebox.showwarning("Seleccion requerida", "Selecciona al menos un agente conectado.", parent=win)
+                return
+            self._abrir_aplicar_configuracion_masiva(seleccionados, win)
+
+        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera.pack(fill="x", padx=18, pady=(0, 6))
+        boton_moderno(botonera, "Refrescar", cargar, primario=False, ancho=14, icono="refresh").pack(side="left")
+        lbl_contador.pack(side="left", padx=10)
+        footer = tk.Frame(win, bg=COLORS["status_bar"], height=58)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
+        boton_moderno(footer, "Aplicar configuracion a seleccionados", _aplicar,
+                     primario=True, ancho=30, icono="settings").pack(pady=11, padx=20, fill="x")
+
+    def _abrir_aplicar_configuracion_masiva(self, usuarios, ventana_padre):
+        """Dialogo para elegir, CAMPO POR CAMPO, que valores de
+        mdy_config.json empujar a los agentes en 'usuarios' (conectados
+        ahora). Cada campo tiene su propio checkbox 'incluir' - solo se
+        envian los marcados; lo que no se marca queda tal cual estaba en
+        cada agente. El valor de partida de cada campo es el de esta misma
+        sesion, editable antes de aplicar. El envio en si solo deja la fila
+        pendiente en la hoja CONFIG_REMOTA; cada agente la aplica sola en
+        su proximo sondeo (ver _verificar_config_remota)."""
+        def _campo_incluible_numero(parent, etiqueta, valor_actual):
+            fila = tk.Frame(parent, bg=COLORS["card"])
+            fila.pack(fill="x", pady=4)
+            var_incluir = tk.BooleanVar(value=False)
+            tk.Checkbutton(fila, variable=var_incluir, bg=COLORS["card"],
+                          activebackground=COLORS["card"], selectcolor=COLORS["card_alt"]).pack(side="left")
+            tk.Label(fila, text=etiqueta, bg=COLORS["card"], fg=COLORS["text"], font=FONT_LABEL,
+                     anchor="w", wraplength=250, justify="left").pack(side="left", padx=(4, 8), fill="x", expand=True)
+            e = campo_entry_moderno(fila, ancho=8)
+            e.insert(0, str(valor_actual))
+            e.pack(side="right", ipady=3)
+            return var_incluir, e
+
+        def _campo_incluible_bool(parent, etiqueta, valor_actual):
+            fila = tk.Frame(parent, bg=COLORS["card"])
+            fila.pack(fill="x", pady=6)
+            var_incluir = tk.BooleanVar(value=False)
+            tk.Checkbutton(fila, variable=var_incluir, bg=COLORS["card"],
+                          activebackground=COLORS["card"], selectcolor=COLORS["card_alt"]).pack(side="left")
+            tk.Label(fila, text=etiqueta, bg=COLORS["card"], fg=COLORS["text"], font=FONT_LABEL,
+                     anchor="w", wraplength=250, justify="left").pack(side="left", padx=(4, 8), fill="x", expand=True)
+            var_valor = tk.BooleanVar(value=valor_actual)
+            switch_moderno(fila, var_valor, bg_exterior=COLORS["card"]).pack(side="right")
+            return var_incluir, var_valor
+
+        def _campo_incluible_texto(parent, etiqueta, valor_actual):
+            fila = tk.Frame(parent, bg=COLORS["card"])
+            fila.pack(fill="x", pady=6)
+            var_incluir = tk.BooleanVar(value=False)
+            tk.Checkbutton(fila, variable=var_incluir, bg=COLORS["card"],
+                          activebackground=COLORS["card"], selectcolor=COLORS["card_alt"]).pack(side="left", anchor="n")
+            col = tk.Frame(fila, bg=COLORS["card"])
+            col.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            tk.Label(col, text=etiqueta, bg=COLORS["card"], fg=COLORS["text"], font=FONT_LABEL,
+                     anchor="w").pack(fill="x")
+            e = campo_entry_moderno(col, ancho=24)
+            e.insert(0, str(valor_actual or ""))
+            e.pack(fill="x", ipady=3, pady=(2, 0))
+            return var_incluir, e
+
+        def _campo_incluible_sensibilidad(parent, etiqueta, valor_actual, n_barras=10, minimo=0.001, maximo=0.05):
+            def _valor_a_nivel(v):
+                v = max(minimo, min(maximo, v))
+                ratio = math.log(v / maximo) / math.log(minimo / maximo)
+                return max(1, min(n_barras, round(1 + ratio * (n_barras - 1))))
+            def _nivel_a_valor(nivel):
+                ratio = (nivel - 1) / (n_barras - 1)
+                return maximo * (minimo / maximo) ** ratio
+            bloque = tk.Frame(parent, bg=COLORS["card"])
+            bloque.pack(fill="x", pady=6)
+            fila_top = tk.Frame(bloque, bg=COLORS["card"])
+            fila_top.pack(fill="x")
+            var_incluir = tk.BooleanVar(value=False)
+            tk.Checkbutton(fila_top, variable=var_incluir, bg=COLORS["card"],
+                          activebackground=COLORS["card"], selectcolor=COLORS["card_alt"]).pack(side="left")
+            tk.Label(fila_top, text=etiqueta, bg=COLORS["card"], fg=COLORS["text"], font=FONT_LABEL,
+                     anchor="w").pack(side="left", padx=(4, 0))
+            estado = {"nivel": _valor_a_nivel(valor_actual)}
+            fila_barras = tk.Frame(bloque, bg=COLORS["card"])
+            fila_barras.pack(anchor="w", pady=(4, 0), padx=(24, 0))
+            barras = []
+            def _repintar():
+                for i, b in enumerate(barras, start=1):
+                    b.configure(bg=COLORS["accent"] if i <= estado["nivel"] else COLORS["border_light"])
+            def _elegir(nivel):
+                estado["nivel"] = nivel
+                _repintar()
+            for i in range(1, n_barras + 1):
+                alto = 7 + i * 2
+                b = tk.Frame(fila_barras, bg=COLORS["border_light"], width=11, height=alto, cursor="hand2")
+                b.pack(side="left", padx=1, anchor="s")
+                b.pack_propagate(False)
+                b.bind("<Button-1>", lambda _e, n=i: _elegir(n))
+                barras.append(b)
+            _repintar()
+            class _ControlBarras:
+                def get(self):
+                    return _nivel_a_valor(estado["nivel"])
+            return var_incluir, _ControlBarras()
+
+        dlg = tk.Toplevel(ventana_padre)
+        dlg.title(f"Aplicar configuracion a {len(usuarios)} agente(s)")
+        dlg.configure(bg=COLORS["bg"])
+        configurar_ventana(dlg, 460, 640, ancho_min=400, alto_min=440, centrar_en=ventana_padre)
+        dlg.grab_set()
+        dlg.transient(ventana_padre)
+        encabezado_ventana(dlg, "settings", "Aplicar configuracion",
+                           f"Solo se aplican los campos marcados, a {len(usuarios)} agente(s) conectado(s)")
+
+        footer = tk.Frame(dlg, bg=COLORS["status_bar"], height=58)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
+
+        body_wrap = tk.Frame(dlg, bg=COLORS["bg"])
+        body_wrap.pack(fill="both", expand=True)
+        canvas_scroll = tk.Canvas(body_wrap, bg=COLORS["bg"], highlightthickness=0)
+        scrollbar = ttk.Scrollbar(body_wrap, orient="vertical", command=canvas_scroll.yview)
+        contenedor = tk.Frame(canvas_scroll, bg=COLORS["bg"])
+        contenedor.bind("<Configure>", lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")))
+        _id_canvas = canvas_scroll.create_window((0, 0), window=contenedor, anchor="nw")
+        canvas_scroll.bind("<Configure>", lambda e: canvas_scroll.itemconfig(_id_canvas, width=e.width))
+        canvas_scroll.configure(yscrollcommand=scrollbar.set)
+        canvas_scroll.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        def _rueda_mouse(event):
+            canvas_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
+        canvas_scroll.bind_all("<MouseWheel>", _rueda_mouse)
+
+        card_ext, card = tarjeta_redondeada(contenedor, COLORS["bg"], COLORS["card"], radio=16)
+        card_ext.pack(fill="x", padx=16, pady=12)
+        interior = tk.Frame(card, bg=COLORS["card"], padx=16, pady=12)
+        interior.pack(fill="x")
+        tk.Label(interior, text="Marca solo los campos que quieres empujar; el resto queda igual en cada agente.",
+                 bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_SMALL, wraplength=380,
+                 justify="left").pack(anchor="w", pady=(0, 10))
+
+        inc_primera, e_primera = _campo_incluible_numero(interior, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
+        inc_critico, e_critico = _campo_incluible_numero(interior, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
+        inc_loop, e_loop = _campo_incluible_numero(interior, "Repetir alerta critica cada (segundos)",
+                                                   self.cfg.get("loop_alerta_critica_seg", 30))
+        inc_gracia, e_gracia = _campo_incluible_numero(interior, "Espera antes de contar (segundos)",
+                                                       self.cfg.get("tiempo_espera_inicio_conteo", 10))
+        inc_mute_primera, e_mute_primera = _campo_incluible_numero(interior, "Mute - primera alerta (segundos)",
+                                                                   self.cfg.get("mute_primera_alerta_seg", 120))
+        inc_mute_critico, e_mute_critico = _campo_incluible_numero(interior, "Mute - tiempo critico (segundos)",
+                                                                   self.cfg.get("mute_tiempo_critico_seg", 300))
+        inc_mute_loop, e_mute_loop = _campo_incluible_numero(interior, "Mute - repetir critica cada (segundos)",
+                                                             self.cfg.get("mute_loop_alerta_critica_seg", 15))
+        inc_verde, e_verde = _campo_incluible_numero(interior, "Semaforo verde (minutos)",
+                                                     self.cfg.get("semaforo_verde_min", 30))
+        inc_amarillo, e_amarillo = _campo_incluible_numero(interior, "Semaforo amarillo (minutos)",
+                                                           self.cfg.get("semaforo_amarillo_min", 0))
+        inc_sens_agente, ctrl_sens_agente = _campo_incluible_sensibilidad(
+            interior, "Sensibilidad de voz del agente", self.cfg.get("umbral_silencio", 0.012))
+        inc_sens_cliente, ctrl_sens_cliente = _campo_incluible_sensibilidad(
+            interior, "Sensibilidad de voz del cliente", self.cfg.get("umbral_silencio_cliente", self.cfg.get("umbral_silencio", 0.012)))
+        inc_audifono, var_audifono = _campo_incluible_bool(interior, "Detectar audifono (evitar falsas alertas)",
+                                                           self.cfg.get("usar_deteccion_audifono", True))
+        inc_popup, var_popup = _campo_incluible_bool(interior, "Pop-up activado", self.cfg["popup_activado"])
+        inc_sonido, var_sonido = _campo_incluible_bool(interior, "Sonido activado", self.cfg["sonido_activado"])
+        inc_vibra, var_vibra = _campo_incluible_bool(interior, "Vibracion activada", self.cfg["vibracion_activada"])
+        inc_proceso, e_proceso = _campo_incluible_texto(interior, "Proceso a monitorear", self.cfg["proceso_monitoreado"])
+        inc_url, e_url = _campo_incluible_texto(interior, "Ventana/URL permitida", self.cfg["url_permitida"])
+        inc_auto, var_auto = _campo_incluible_bool(interior, "Inicio automatico con Windows",
+                                                   self.cfg.get("autoarranque", True))
+        tk.Frame(contenedor, bg=COLORS["bg"], height=14).pack(fill="x")
+
+        def _al_cerrar():
+            canvas_scroll.unbind_all("<MouseWheel>")
+            dlg.destroy()
+        dlg.protocol("WM_DELETE_WINDOW", _al_cerrar)
+
+        def _aplicar():
+            cambios = {}
+            try:
+                if inc_primera.get():
+                    cambios["primera_alerta_seg"] = int(e_primera.get())
+                if inc_critico.get():
+                    cambios["tiempo_critico_seg"] = int(e_critico.get())
+                if inc_loop.get():
+                    cambios["loop_alerta_critica_seg"] = int(e_loop.get())
+                if inc_gracia.get():
+                    cambios["tiempo_espera_inicio_conteo"] = int(e_gracia.get())
+                if inc_mute_primera.get():
+                    cambios["mute_primera_alerta_seg"] = int(e_mute_primera.get())
+                if inc_mute_critico.get():
+                    cambios["mute_tiempo_critico_seg"] = int(e_mute_critico.get())
+                if inc_mute_loop.get():
+                    cambios["mute_loop_alerta_critica_seg"] = int(e_mute_loop.get())
+                if inc_verde.get():
+                    cambios["semaforo_verde_min"] = int(e_verde.get())
+                if inc_amarillo.get():
+                    cambios["semaforo_amarillo_min"] = int(e_amarillo.get())
+            except ValueError:
+                messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.", parent=dlg)
+                return
+            if inc_sens_agente.get():
+                cambios["umbral_silencio"] = ctrl_sens_agente.get()
+            if inc_sens_cliente.get():
+                cambios["umbral_silencio_cliente"] = ctrl_sens_cliente.get()
+            if inc_audifono.get():
+                cambios["usar_deteccion_audifono"] = var_audifono.get()
+            if inc_popup.get():
+                cambios["popup_activado"] = var_popup.get()
+            if inc_sonido.get():
+                cambios["sonido_activado"] = var_sonido.get()
+            if inc_vibra.get():
+                cambios["vibracion_activada"] = var_vibra.get()
+            if inc_proceso.get():
+                cambios["proceso_monitoreado"] = e_proceso.get().strip()
+            if inc_url.get():
+                cambios["url_permitida"] = e_url.get().strip()
+            if inc_auto.get():
+                cambios["autoarranque"] = var_auto.get()
+            if not cambios:
+                messagebox.showwarning("Nada seleccionado", "Marca al menos un campo para aplicar.", parent=dlg)
+                return
+            if not messagebox.askyesno(
+                    "Confirmar",
+                    f"Se enviara a {len(usuarios)} agente(s) conectado(s):\n\n"
+                    + ", ".join(usuarios)
+                    + f"\n\n{len(cambios)} campo(s) seleccionado(s). Cada agente lo aplicara solo en los "
+                      "proximos segundos. ¿Continuar?",
+                    parent=dlg):
+                return
+            def _trabajo():
+                if self.worksheet_config_remota is None:
+                    self.worksheet_config_remota = conectar_hoja_config_remota()
+                enviados = 0
+                if self.worksheet_config_remota is not None:
+                    for u in usuarios:
+                        if enviar_config_remota(self.worksheet_config_remota, u, cambios):
+                            enviados += 1
+                self.root.after(0, lambda: _terminado(enviados))
+            def _terminado(enviados):
+                _al_cerrar()
+                messagebox.showinfo(
+                    "Configuracion enviada",
+                    f"Se envio a {enviados} de {len(usuarios)} agente(s). Cada uno la aplicara sola "
+                    "en los proximos segundos.",
+                    parent=ventana_padre)
+            threading.Thread(target=_trabajo, daemon=True).start()
+
+        boton_moderno(footer, "Aplicar a seleccionados", _aplicar, primario=True, ancho=30,
+                     icono="check").pack(pady=11, padx=20, fill="x")
+
+    # -------------------------------------------------
     # MI BITACORA
     # -------------------------------------------------
     def abrir_mi_bitacora(self):
@@ -5699,6 +6224,7 @@ class MDYCallReminderApp:
         ).pack(pady=5)
         icono_sidebar_en(cont_submenu, "chart", self.abrir_cumplimiento_campana)
         icono_sidebar_en(cont_submenu, "plus", self.abrir_alta_personal)
+        icono_sidebar_en(cont_submenu, "phone", self.abrir_agentes_conectados)
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
