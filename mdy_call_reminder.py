@@ -166,7 +166,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.1 (fix TclError login)"
+APP_BUILD = "2026-09-13.2 (fix raiz TclError - monkeypatch CTk)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -2636,7 +2636,29 @@ class MDYCallReminderApp:
         a veces no repinta la ventana hasta que el usuario la toca
         (mover/redimensionar) - se ve "en blanco" aunque los widgets ya
         esten armados. Forzar el repintado aca corrige eso sin tener que
-        acordarse de hacerlo en cada pantalla."""
+        acordarse de hacerlo en cada pantalla.
+
+        CAUSA RAIZ real del TclError "invalid command name" (confirmada
+        leyendo el codigo fuente de CustomTkinter, ctk_base_class.py):
+        cuando se crea un widget CTk (CTkFrame, CTkLabel, etc.) usando
+        self.root (un tk.Tk/Toplevel plano) como master directo,
+        CustomTkinter le PARCHA a self.root los metodos .configure/.config
+        con un wrapper propio (para poder propagarle al widget CTk los
+        cambios de "bg"), y JAMAS los restaura. Cada widget CTk nuevo que
+        se cree sobre self.root encadena su propio wrapper sobre el
+        anterior. El problema: la PRIMERA linea de cada pantalla que se
+        reconstruye llama a self.root.configure(bg=...) para pintar el
+        fondo - eso dispara toda la cadena de wrappers viejos, que
+        intentan tocar widgets CTk de la pantalla ANTERIOR que ya se
+        destruyeron, y ahi truena con "invalid command name". Se soluciona
+        restaurando .configure/.config a los metodos originales de Tk
+        antes de reconstruir, para que la cadena vieja no se dispare mas."""
+        for _attr in ("configure", "config"):
+            if _attr in self.root.__dict__:
+                try:
+                    del self.root.__dict__[_attr]
+                except Exception:
+                    pass
         try:
             funcion_impl()
             self.root.update_idletasks()
