@@ -6913,6 +6913,14 @@ class MDYCallReminderApp:
         # angosto perdido adentro) hasta restaurarla primero con state().
         try:
             self.root.state("normal")
+            # update_idletasks() solo procesa tareas de redibujado
+            # pendientes; el cambio de estado (restaurar de maximizado) es
+            # un mensaje de ventana de Windows que necesita un update()
+            # completo (procesa TODOS los eventos pendientes, no solo los
+            # de idle) para aplicarse antes de pedir un geometry nuevo -
+            # si no, el geometry siguiente puede aplicarse sobre el estado
+            # viejo (todavia maximizado) y quedar sin efecto.
+            self.root.update()
         except Exception:
             pass
         self.root.resizable(False, False)
@@ -6920,6 +6928,18 @@ class MDYCallReminderApp:
         self.root.geometry("480x540")
         self._construir_pantalla_login()
         self.root.update_idletasks()
+        try:
+            log_evento(
+                "DIAGNOSTICO cierre de sesion -> login: "
+                f"geometry={self.root.winfo_geometry()!r} "
+                f"state={self.root.state()!r} "
+                f"viewable={self.root.winfo_viewable()!r} "
+                f"ismapped={self.root.winfo_ismapped()!r} "
+                f"hijos_root={len(self.root.winfo_children())} "
+                f"ancho_x_alto_reales={self.root.winfo_width()}x{self.root.winfo_height()}"
+            )
+        except Exception:
+            pass
 
     # -------------------------------------------------
     # SUPERVISOR: BITACORAS
