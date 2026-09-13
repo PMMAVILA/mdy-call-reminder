@@ -166,7 +166,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.3 (barra de titulo propia sin bordes nativos)"
+APP_BUILD = "2026-09-13.4 (fix crash + iconos reales + maximizar)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1308,6 +1308,9 @@ def _icono_pil(tipo, color, tam):
               fill=color, width=w, joint="curve")
     elif tipo == "minimize":
         d.line([(cx - r * 0.6, cy), (cx + r * 0.6, cy)], fill=color, width=w)
+    elif tipo == "close":
+        d.line([(cx - r * 0.55, cy - r * 0.55), (cx + r * 0.55, cy + r * 0.55)], fill=color, width=w)
+        d.line([(cx - r * 0.55, cy + r * 0.55), (cx + r * 0.55, cy - r * 0.55)], fill=color, width=w)
     else:
         d.ellipse([cx - r * 0.5, cy - r * 0.5, cx + r * 0.5, cy + r * 0.5], fill=color)
     img = img.resize((tam, tam), Image.LANCZOS)
@@ -1620,6 +1623,14 @@ def _quitar_barra_titulo_nativa(win):
         return False
     try:
         import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+
+        GA_ROOT = 2  # GetAncestor: el ventanal raiz real, a diferencia de
+        # GetParent (que para una ventana .transient() puede devolver el
+        # "owner" en vez del propio hwnd, y fallaba en los dialogos aunque
+        # funcionara bien en la ventana principal).
         GWL_STYLE = -16
         WS_CAPTION = 0x00C00000
         WS_SYSMENU = 0x00080000
@@ -1627,28 +1638,68 @@ def _quitar_barra_titulo_nativa(win):
         SWP_NOSIZE = 0x0001
         SWP_NOZORDER = 0x0004
         SWP_FRAMECHANGED = 0x0020
+
+        # GWL_STYLE es un valor de 32 bits SIEMPRE (aun en Python de 64
+        # bits) - hay que usar GetWindowLongW/SetWindowLongW (sin "Ptr") y
+        # declarar argtypes/restype a mano. Sin esto, ctypes asume por
+        # defecto que devuelven c_int de 32 bits para una funcion que en
+        # 64 bits en realidad opera con LONG_PTR (tamano de puntero) -
+        # ese desajuste de firma puede truncar/corromper el valor y, peor,
+        # corromper la pila de llamada segun la convencion de llamada de
+        # Windows x64, lo cual puede terminar tirando abajo el proceso
+        # entero mas adelante (visto en produccion: la app se cerraba sola
+        # al usar ciertas opciones). Fijar los tipos elimina esa ambiguedad.
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
+        user32.GetWindowLongW.restype = ctypes.c_long
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowLongW.restype = ctypes.c_long
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+
         win.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
-        if not hwnd:
-            hwnd = win.winfo_id()
-        estilo_actual = ctypes.windll.user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
-        ctypes.windll.user32.SetWindowLongPtrW(hwnd, GWL_STYLE, estilo_actual & ~WS_CAPTION & ~WS_SYSMENU)
-        ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
-                                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
+        hijo_hwnd = wintypes.HWND(win.winfo_id())
+        hwnd = user32.GetAncestor(hijo_hwnd, GA_ROOT) or hijo_hwnd
+
+        estilo_actual = user32.GetWindowLongW(hwnd, GWL_STYLE)
+        user32.SetWindowLongW(hwnd, GWL_STYLE, estilo_actual & ~WS_CAPTION & ~WS_SYSMENU)
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
+
+        # Esquinas redondeadas (Windows 11): al sacar WS_CAPTION, DWM puede
+        # dejar de redondearlas por su cuenta - se piden explicitamente.
+        # Silenciosamente no hace nada en Windows 10 o versiones de
+        # Windows 11 sin este atributo (DWMWA_WINDOW_CORNER_PREFERENCE
+        # solo existe desde 22H2).
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            DWMWA_WINDOW_CORNER_PREFERENCE = 33
+            DWMWC_ROUND = 2
+            valor = ctypes.c_int(DWMWC_ROUND)
+            dwmapi.DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                                        ctypes.byref(valor), ctypes.sizeof(valor))
+        except Exception:
+            pass
         return True
     except Exception:
         return False
 
 
 def _agregar_controles_ventana(parent, win, bg, permitir_minimizar=True, on_cerrar=None,
-                               arrastrable_en=None):
+                               arrastrable_en=None, permitir_maximizar=False):
     """Agrega, DENTRO de un frame ya existente (parent), los botones de
-    minimizar/cerrar de la barra de titulo propia y el arrastre de la
-    ventana con el mouse - la mitad reutilizable de
-    _construir_barra_titulo_propia, para pantallas que ya tienen su
-    propio header con logo/estado (monitoreo del agente, supervision) y
-    solo necesitan sumarle los controles de ventana, sin duplicar un
-    segundo header generico encima.
+    minimizar/maximizar/cerrar de la barra de titulo propia (con iconos
+    reales, no texto ASCII) y el arrastre de la ventana con el mouse - la
+    mitad reutilizable de _construir_barra_titulo_propia, para pantallas
+    que ya tienen su propio header con logo/estado (monitoreo del agente,
+    supervision) y solo necesitan sumarle los controles de ventana, sin
+    duplicar un segundo header generico encima.
+
+    Orden de izquierda a derecha (como en Windows/la mayoria de las apps):
+    minimizar, maximizar/restaurar (si permitir_maximizar), cerrar - el
+    ultimo boton empacado queda en el borde real.
 
     arrastrable_en: lista de widgets (ademas de 'parent') donde tambien se
     habilita el arrastre - normalmente el resto del header existente.
@@ -1679,26 +1730,61 @@ def _agregar_controles_ventana(parent, win, bg, permitir_minimizar=True, on_cerr
                 pass
         win.destroy()
 
-    def _boton_barra(texto, comando, peligro=False):
-        btn = tk.Label(der, text=texto, bg=bg, fg=COLORS["text_dim"],
-                       font=("Segoe UI", 10), width=5, cursor="hand2")
+    def _boton_barra(tipo_icono, comando, peligro=False):
+        btn = tk.Frame(der, bg=bg, width=42, cursor="hand2")
         btn.pack(side="left", fill="y")
-        def _entrar(_e):
-            btn.configure(bg=(COLORS["danger"] if peligro else COLORS["card_alt"]),
-                         fg=("#FFFFFF" if peligro else COLORS["text"]))
-        def _salir(_e):
-            btn.configure(bg=bg, fg=COLORS["text_dim"])
-        btn.bind("<Enter>", _entrar)
-        btn.bind("<Leave>", _salir)
-        btn.bind("<Button-1>", lambda _e: comando())
+        btn.pack_propagate(False)
+        _img_normal = ctk_icono(tipo_icono, COLORS["text_dim"], 12)
+        lbl = ctk.CTkLabel(btn, image=_img_normal, text="", fg_color="transparent", bg_color=bg)
+        lbl.image = _img_normal
+        lbl.pack(expand=True)
+        def _entrar(_e=None):
+            nuevo_bg = COLORS["danger"] if peligro else COLORS["card_alt"]
+            color_icono = "#FFFFFF" if peligro else COLORS["text"]
+            _img = ctk_icono(tipo_icono, color_icono, 12)
+            btn.configure(bg=nuevo_bg)
+            lbl.configure(image=_img, bg_color=nuevo_bg)
+            lbl.image = _img
+        def _salir(_e=None):
+            _img = ctk_icono(tipo_icono, COLORS["text_dim"], 12)
+            btn.configure(bg=bg)
+            lbl.configure(image=_img, bg_color=bg)
+            lbl.image = _img
+        for w_ in (btn, lbl):
+            w_.bind("<Enter>", _entrar)
+            w_.bind("<Leave>", _salir)
+            w_.bind("<Button-1>", lambda _e: comando())
         return btn
 
-    _boton_barra("✕", _cerrar, peligro=True)
+    def _minimizar():
+        try:
+            win.iconify()
+        except Exception:
+            pass
+
+    _estado_maximizado = {"geometria_previa": None}
+    def _alternar_maximizar():
+        try:
+            if _estado_maximizado["geometria_previa"] is None:
+                _estado_maximizado["geometria_previa"] = win.geometry()
+                win.state("zoomed")
+            else:
+                win.state("normal")
+                win.geometry(_estado_maximizado["geometria_previa"])
+                _estado_maximizado["geometria_previa"] = None
+        except Exception:
+            pass
+
     if permitir_minimizar:
-        _boton_barra("–", win.iconify)
+        _boton_barra("minimize", _minimizar)
+    if permitir_maximizar:
+        _boton_barra("expandir", _alternar_maximizar)
+    _boton_barra("close", _cerrar, peligro=True)
 
     # Como ya no hay barra nativa, tampoco hay zona nativa para arrastrar
     # la ventana con el mouse - se reimplementa tomandola desde el header.
+    # Doble click alterna maximizar/restaurar, igual que en una barra
+    # nativa - solo tiene sentido si esta ventana tiene ese boton.
     _estado_arrastre = {"x": 0, "y": 0}
     def _empezar_arrastre(e):
         _estado_arrastre["x"] = e.x
@@ -1712,8 +1798,18 @@ def _agregar_controles_ventana(parent, win, bg, permitir_minimizar=True, on_cerr
     for widget in (parent, *(arrastrable_en or [])):
         widget.bind("<ButtonPress-1>", _empezar_arrastre)
         widget.bind("<B1-Motion>", _arrastrar)
+        if permitir_maximizar:
+            widget.bind("<Double-Button-1>", lambda _e: _alternar_maximizar())
 
     _quitar_barra_titulo_nativa(win)
+    # Sin barra nativa, algunas ventanas .transient() quedaban tapadas por
+    # la ventana principal en vez de al frente (habia que buscarlas en la
+    # barra de tareas) - se fuerza a que quede al frente y con foco una
+    # vez que termino de armarse.
+    try:
+        win.after(30, lambda: (win.lift(), win.focus_force()))
+    except Exception:
+        pass
     return der
 
 
@@ -1776,7 +1872,15 @@ def configurar_ventana(win, ancho, alto, ancho_min=None, alto_min=None,
     pos_x = max(pos_x, 0)
     pos_y = max(pos_y, 0)
     win.geometry(f"{ancho}x{alto_total}+{pos_x}+{pos_y}")
-    _construir_barra_titulo_propia(win, win.title())
+    # bg tomado de lo que el llamador ya haya configurado en la ventana
+    # (win.configure(bg=...) casi siempre se llama justo antes que esto),
+    # para que la barra combine con el fondo real del dialogo en vez de
+    # quedar de un color fijo que puede no coincidir.
+    try:
+        bg_ventana = win.cget("bg")
+    except Exception:
+        bg_ventana = None
+    _construir_barra_titulo_propia(win, win.title(), bg=bg_ventana)
 
 
 def encabezado_ventana(parent, icono, titulo, subtitulo=None, bg=None):
@@ -3023,7 +3127,8 @@ class MDYCallReminderApp:
         # revertirlo aca, si no el login queda con ese fondo por detras de
         # todo lo que no cubre un widget propio.
         self.root.configure(bg=COLORS["bg"])
-        _construir_barra_titulo_propia(self.root, "MDY Call Reminder", on_cerrar=self.solicitar_cierre)
+        _construir_barra_titulo_propia(self.root, "MDY Call Reminder", bg=COLORS["bg"],
+                                       on_cerrar=self.solicitar_cierre)
         tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
         # Logo horizontal real de marca (isotipo + wordmark "MDY CALL
         # REMINDER" ya compuestos en el PNG). Si el asset no esta disponible
@@ -3226,7 +3331,8 @@ class MDYCallReminderApp:
         # header en vez de una barra de titulo generica aparte - se
         # empacan PRIMERO (side="right") para quedar en el borde real, con
         # el avatar/nombre del agente (lado_der, mas abajo) a su izquierda.
-        _agregar_controles_ventana(header, self.root, COLORS["bg_header"], on_cerrar=self.solicitar_cierre)
+        _agregar_controles_ventana(header, self.root, COLORS["bg_header"], on_cerrar=self.solicitar_cierre,
+                                   permitir_maximizar=True)
         _logo_header_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(28), dark_image=_isotipo_marca_pil(28),
                                         size=(28, 28))
         lbl_logo_header = ctk.CTkLabel(header, image=_logo_header_ctk, text="", fg_color="transparent",
@@ -6373,7 +6479,8 @@ class MDYCallReminderApp:
         # header, empacados PRIMERO (side="right") para quedar en el
         # borde real, con el nombre/rol del usuario (lado_der_marca, mas
         # abajo) a su izquierda.
-        _agregar_controles_ventana(header_marca, self.root, COLORS["bg_header"], on_cerrar=self.solicitar_cierre)
+        _agregar_controles_ventana(header_marca, self.root, COLORS["bg_header"], on_cerrar=self.solicitar_cierre,
+                                   permitir_maximizar=True)
         _logo_header_sup_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(26), dark_image=_isotipo_marca_pil(26),
                                             size=(26, 26))
         lbl_logo_header_sup = ctk.CTkLabel(header_marca, image=_logo_header_sup_ctk, text="",
