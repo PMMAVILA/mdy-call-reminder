@@ -6224,7 +6224,6 @@ class MDYCallReminderApp:
         ).pack(pady=5)
         icono_sidebar_en(cont_submenu, "chart", self.abrir_cumplimiento_campana)
         icono_sidebar_en(cont_submenu, "plus", self.abrir_alta_personal)
-        icono_sidebar_en(cont_submenu, "phone", self.abrir_agentes_conectados)
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
@@ -6236,6 +6235,16 @@ class MDYCallReminderApp:
                 sidebar, text="", command=self.abrir_gestion_agentes, width=40, height=40, corner_radius=12,
                 fg_color="transparent", hover_color=COLORS["card_alt"],
                 image=ctk_icono("user", COLORS["text_muted"], 18), bg_color=COLORS["card"],
+            ).pack(pady=(5, 2))
+        if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
+            # Atajo permanente a "Agentes conectados" (aplicar configuracion
+            # en masa) - antes vivia escondido dentro del submenu "..." y
+            # era dificil de encontrar, asi que se paso a un icono siempre
+            # visible junto a Configuracion/Gestionar agentes.
+            ctk.CTkButton(
+                sidebar, text="", command=self.abrir_agentes_conectados, width=40, height=40, corner_radius=12,
+                fg_color="transparent", hover_color=COLORS["card_alt"],
+                image=ctk_icono("phone", COLORS["text_muted"], 18), bg_color=COLORS["card"],
             ).pack(pady=(5, 2))
         if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             # Acceso a "Configuracion" desde esta pantalla para los 3 roles
@@ -6844,8 +6853,18 @@ class MDYCallReminderApp:
         self.campana_seleccionada = None
         self.campanas_asignadas = []
         self.rol_actual = ROL_AGENTE
+        # La pantalla de Supervisor/Ejecutivo/Master deja la ventana en
+        # 1160x720, redimensionable y con minsize(960, 600); el login se
+        # diseno para 480x540 fija (igual que al arrancar la app, ver
+        # __init__). Sin resetear el minsize, Tk lo sigue respetando como
+        # piso aunque se pida un geometry mas chico: la ventana queda
+        # forzada a 960x600 con el formulario de login angosto perdido en
+        # una ventana mucho mas grande y casi vacia (se ve "en blanco").
         self.root.resizable(False, False)
+        self.root.minsize(1, 1)
+        self.root.geometry("480x540")
         self._construir_pantalla_login()
+        self.root.update_idletasks()
 
     # -------------------------------------------------
     # SUPERVISOR: BITACORAS
