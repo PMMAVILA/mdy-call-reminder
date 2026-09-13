@@ -38,10 +38,13 @@ Source: "dist\MDYWatchdog.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "call_reminder_auth.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "crypto.key"; DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\tabler-icons.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\tray-icon-256-transparent.png"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\logotipo-horizontal.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\MDY Call Reminder"; Filename: "{app}\MDYWatchdog.exe"
-Name: "{autodesktop}\MDY Call Reminder"; Filename: "{app}\MDYWatchdog.exe"
+Name: "{group}\MDY Call Reminder"; Filename: "{app}\MDYWatchdog.exe"; IconFilename: "{app}\assets\icon.ico"
+Name: "{autodesktop}\MDY Call Reminder"; Filename: "{app}\MDYWatchdog.exe"; IconFilename: "{app}\assets\icon.ico"
 
 [Run]
 ; Inicia el watchdog automáticamente al terminar la instalación

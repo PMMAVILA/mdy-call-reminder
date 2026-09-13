@@ -20,9 +20,13 @@ echo.
 echo Compilando mdy_call_reminder.py ...
 pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYCallReminder" ^
+  --icon "assets\icon.ico" ^
   --add-data "call_reminder_auth.json;." ^
   --add-data "crypto.key;." ^
   --add-data "assets\tabler-icons.ttf;assets" ^
+  --add-data "assets\icon.ico;assets" ^
+  --add-data "assets\tray-icon-256-transparent.png;assets" ^
+  --add-data "assets\logotipo-horizontal.png;assets" ^
   --collect-data customtkinter ^
   mdy_call_reminder.py
 
@@ -30,6 +34,7 @@ echo.
 echo Compilando mdy_watchdog.py ...
 pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYWatchdog" ^
+  --icon "assets\icon.ico" ^
   mdy_watchdog.py
 
 echo.

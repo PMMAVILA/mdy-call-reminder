@@ -1456,6 +1456,70 @@ def insignia_icono(parent, tipo, tam_caja=40, tam_icono=19, bg_caja=None, color_
     return lbl
 
 
+_CACHE_ISOTIPO_MARCA = {}
+
+
+def _isotipo_marca_pil(tam):
+    """Isotipo real de marca (assets/tray-icon-256-transparent.png: el
+    ecualizador de 5 barras, ya en sus colores finales), reescalado con
+    LANCZOS y cacheado por tamano. Si el asset no esta disponible (por
+    ejemplo corriendo el .py suelto sin la carpeta assets/ completa), cae de
+    vuelta al glifo generico anterior para no romper la pantalla."""
+    if tam in _CACHE_ISOTIPO_MARCA:
+        return _CACHE_ISOTIPO_MARCA[tam]
+    ruta = os.path.join(BASE_DIR, "assets", "tray-icon-256-transparent.png")
+    try:
+        img = Image.open(ruta).convert("RGBA").resize((tam, tam), Image.LANCZOS)
+    except Exception:
+        img = _icono_pil("phone", COLORS["accent"], tam)
+    _CACHE_ISOTIPO_MARCA[tam] = img
+    return img
+
+
+def insignia_logo(parent, tam_caja=56, bg_caja=None, bg_exterior=None, radio=None):
+    """Insignia cuadrada-redondeada con el isotipo real de marca (multicolor)
+    pegado adentro, en vez de un glifo monocromo de _icono_pil. Misma tecnica
+    de dibujo que insignia_icono (PIL a 4x + LANCZOS)."""
+    bg_caja = bg_caja or COLORS["card"]
+    radio = radio if radio is not None else int(tam_caja * 0.3)
+    esc = 4
+    S = tam_caja * esc
+    fondo = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    ImageDraw.Draw(fondo).rounded_rectangle([0, 0, S - 1, S - 1], radius=radio * esc, fill=bg_caja)
+    fondo = fondo.resize((tam_caja, tam_caja), Image.LANCZOS)
+    tam_icono = int(tam_caja * 0.62)
+    icono_img = _isotipo_marca_pil(tam_icono)
+    offset = ((tam_caja - tam_icono) // 2, (tam_caja - tam_icono) // 2)
+    fondo.paste(icono_img, offset, icono_img)
+    imagen = ctk.CTkImage(light_image=fondo, dark_image=fondo, size=(tam_caja, tam_caja))
+    lbl = ctk.CTkLabel(parent, image=imagen, text="", fg_color="transparent",
+                       bg_color=(bg_exterior or "transparent"))
+    lbl.image = imagen
+    return lbl
+
+
+_CACHE_LOGO_HORIZONTAL = {}
+
+
+def _logo_horizontal_pil(ancho):
+    """Logotipo horizontal real de marca (isotipo + wordmark 'MDY CALL
+    REMINDER'), recortado a su contenido visible (el PNG trae margen
+    transparente) y reescalado a 'ancho' manteniendo proporcion. Cacheado por
+    ancho. Devuelve None si el asset no esta disponible."""
+    if ancho in _CACHE_LOGO_HORIZONTAL:
+        return _CACHE_LOGO_HORIZONTAL[ancho]
+    ruta = os.path.join(BASE_DIR, "assets", "logotipo-horizontal.png")
+    try:
+        img = Image.open(ruta).convert("RGBA")
+        img = img.crop(img.getbbox())
+        alto = round(ancho * img.height / img.width)
+        img = img.resize((ancho, alto), Image.LANCZOS)
+    except Exception:
+        img = None
+    _CACHE_LOGO_HORIZONTAL[ancho] = img
+    return img
+
+
 def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
     """Interruptor pill nativo de CustomTkinter (con antialiasing real),
     vinculado a un tk.BooleanVar existente."""
@@ -2430,6 +2494,7 @@ class MDYCallReminderApp:
         self.root.geometry("480x540")
         self.root.resizable(False, False)
         self.root.configure(bg=COLORS["bg"])
+        self._configurar_icono_ventana()
         aplicar_estilo_ttk(self.root)
         self.pantalla_completa = False
         self.geometria_mediana = "1200x680"
@@ -2440,6 +2505,26 @@ class MDYCallReminderApp:
         self.tray_icon = None
         if TRAY_AVAILABLE and IS_WINDOWS:
             self._iniciar_bandeja()
+
+    def _configurar_icono_ventana(self):
+        """Icono de la ventana/barra de tareas (isotipo de marca). iconphoto
+        funciona en Windows/Linux/Mac; iconbitmap (.ico) se suma solo en
+        Windows porque ahi es lo que realmente controla el icono del titulo y
+        del Alt+Tab. Si algun asset falta, no rompe el arranque de la app."""
+        try:
+            ruta_png = os.path.join(BASE_DIR, "assets", "tray-icon-256-transparent.png")
+            if os.path.exists(ruta_png):
+                self._icono_ventana_img = tk.PhotoImage(file=ruta_png)
+                self.root.iconphoto(True, self._icono_ventana_img)
+        except Exception:
+            pass
+        if IS_WINDOWS:
+            try:
+                ruta_ico = os.path.join(BASE_DIR, "assets", "icon.ico")
+                if os.path.exists(ruta_ico):
+                    self.root.iconbitmap(ruta_ico)
+            except Exception:
+                pass
 
     # -------------------------------------------------
     # PANTALLA DE CARGA (arranque / conexiones en curso)
@@ -2600,12 +2685,23 @@ class MDYCallReminderApp:
         for w in self.root.winfo_children():
             w.destroy()
         tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
-        insignia_icono(self.root, "phone", tam_caja=56, tam_icono=26, bg_caja=COLORS["card"],
-                      color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(pady=(26, 10))
-        tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
-                 font=("Segoe UI", 24, "bold")).pack()
-        tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
-                 font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
+        _logo_login = _logo_horizontal_pil(240)
+        if _logo_login is not None:
+            _logo_login_ctk = ctk.CTkImage(light_image=_logo_login, dark_image=_logo_login,
+                                           size=_logo_login.size)
+            lbl_logo_login = ctk.CTkLabel(self.root, image=_logo_login_ctk, text="",
+                                          fg_color="transparent", bg_color=COLORS["bg"])
+            lbl_logo_login.image = _logo_login_ctk
+            lbl_logo_login.pack(pady=(30, 18))
+        else:
+            # Respaldo si falta assets/logotipo-horizontal.png (p.ej. corriendo
+            # el .py suelto sin la carpeta assets/ completa).
+            insignia_icono(self.root, "phone", tam_caja=56, tam_icono=26, bg_caja=COLORS["card"],
+                          color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(pady=(26, 10))
+            tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
+                     font=("Segoe UI", 24, "bold")).pack()
+            tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
+                     font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
         tk.Label(self.root, text="Controla tus tiempos de espera en cada llamada",
                  bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 9),
                  justify="center").pack(pady=(0, 22))
@@ -2786,8 +2882,14 @@ class MDYCallReminderApp:
         header = tk.Frame(main, bg=COLORS["bg_header"], height=54)
         header.pack(fill="x")
         header.pack_propagate(False)
+        _logo_header_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(28), dark_image=_isotipo_marca_pil(28),
+                                        size=(28, 28))
+        lbl_logo_header = ctk.CTkLabel(header, image=_logo_header_ctk, text="", fg_color="transparent",
+                                       bg_color=COLORS["bg_header"])
+        lbl_logo_header.image = _logo_header_ctk
+        lbl_logo_header.pack(side="left", padx=(16, 8), pady=10)
         tk.Label(header, text="MDY Call Reminder", bg=COLORS["bg_header"], fg=COLORS["text"],
-                 font=("Segoe UI", 13, "bold")).pack(side="left", padx=(16, 12), pady=10)
+                 font=("Segoe UI", 13, "bold")).pack(side="left", padx=(0, 12), pady=10)
         self.pill_estado_header = insignia_pill(
             header, "Escuchando", COLORS["bg_header"], COLORS["accent_dark"],
             COLORS["accent_dim"], borde=COLORS["accent"], font=("Segoe UI", 9, "bold"), ancho=150)
@@ -6883,11 +6985,17 @@ class MDYCallReminderApp:
 
     def _iniciar_bandeja(self):
         def crear_imagen():
-            img = Image.new("RGB", (64, 64), COLORS["bg"])
-            d = ImageDraw.Draw(img)
-            d.ellipse((8, 8, 56, 56), fill=COLORS["accent"])
-            d.text((20, 24), "MDY", fill="white")
-            return img
+            ruta = os.path.join(BASE_DIR, "assets", "tray-icon-256-transparent.png")
+            try:
+                return Image.open(ruta).convert("RGBA")
+            except Exception:
+                # Respaldo si falta el asset (p.ej. corriendo el .py suelto
+                # sin la carpeta assets/ completa).
+                img = Image.new("RGB", (64, 64), COLORS["bg"])
+                d = ImageDraw.Draw(img)
+                d.ellipse((8, 8, 56, 56), fill=COLORS["accent"])
+                d.text((20, 24), "MDY", fill="white")
+                return img
         def on_restaurar(icon, item):
             self.root.after(0, self._restaurar_ventana)
         def on_salir(icon, item):

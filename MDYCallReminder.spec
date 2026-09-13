@@ -1,7 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_data_files
 
-datas = [('call_reminder_auth.json', '.'), ('assets\\tabler-icons.ttf', 'assets')]
+datas = [
+    ('call_reminder_auth.json', '.'),
+    ('assets\\tabler-icons.ttf', 'assets'),
+    ('assets\\icon.ico', 'assets'),
+    ('assets\\tray-icon-256-transparent.png', 'assets'),
+    ('assets\\logotipo-horizontal.png', 'assets'),
+]
 datas += collect_data_files('customtkinter')
 
 
@@ -39,4 +45,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon='assets\\icon.ico',
 )
