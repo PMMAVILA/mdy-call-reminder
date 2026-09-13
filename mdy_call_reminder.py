@@ -1476,6 +1476,28 @@ def _isotipo_marca_pil(tam):
     return img
 
 
+_CACHE_LOGO_HORIZONTAL = {}
+
+
+def _logo_horizontal_pil(ancho):
+    """Logotipo horizontal real de marca (isotipo + wordmark 'MDY CALL
+    REMINDER'), recortado a su contenido visible (el PNG trae margen
+    transparente) y reescalado a 'ancho' manteniendo proporcion. Cacheado por
+    ancho. Devuelve None si el asset no esta disponible."""
+    if ancho in _CACHE_LOGO_HORIZONTAL:
+        return _CACHE_LOGO_HORIZONTAL[ancho]
+    ruta = os.path.join(BASE_DIR, "assets", "logotipo-horizontal.png")
+    try:
+        img = Image.open(ruta).convert("RGBA")
+        img = img.crop(img.getbbox())
+        alto = round(ancho * img.height / img.width)
+        img = img.resize((ancho, alto), Image.LANCZOS)
+    except Exception:
+        img = None
+    _CACHE_LOGO_HORIZONTAL[ancho] = img
+    return img
+
+
 def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
     """Interruptor pill nativo de CustomTkinter (con antialiasing real),
     vinculado a un tk.BooleanVar existente."""
@@ -2645,20 +2667,30 @@ class MDYCallReminderApp:
         # todo lo que no cubre un widget propio.
         self.root.configure(bg=COLORS["bg"])
         tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
-        # Isotipo real (transparente, sin caja de color) + texto aparte, en
-        # vez de la imagen unica "logotipo-horizontal.png" (trae el isotipo
-        # metido en una caja verde solida que no se pidio aca).
-        _isotipo_login = _isotipo_marca_pil(56)
-        _isotipo_login_ctk = ctk.CTkImage(light_image=_isotipo_login, dark_image=_isotipo_login,
-                                          size=_isotipo_login.size)
-        lbl_isotipo_login = ctk.CTkLabel(self.root, image=_isotipo_login_ctk, text="",
-                                         fg_color="transparent", bg_color=COLORS["bg"])
-        lbl_isotipo_login.image = _isotipo_login_ctk
-        lbl_isotipo_login.pack(pady=(26, 10))
-        tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
-                 font=("Segoe UI", 24, "bold")).pack()
-        tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
-                 font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
+        # Logo horizontal real de marca (isotipo + wordmark "MDY CALL
+        # REMINDER" ya compuestos en el PNG). Si el asset no esta disponible
+        # (ej. corriendo el .py suelto sin la carpeta assets/ completa), cae
+        # de vuelta al isotipo transparente + texto dibujado a mano.
+        _logo_login = _logo_horizontal_pil(240)
+        if _logo_login is not None:
+            _logo_login_ctk = ctk.CTkImage(light_image=_logo_login, dark_image=_logo_login,
+                                           size=_logo_login.size)
+            lbl_logo_login = ctk.CTkLabel(self.root, image=_logo_login_ctk, text="",
+                                          fg_color="transparent", bg_color=COLORS["bg"])
+            lbl_logo_login.image = _logo_login_ctk
+            lbl_logo_login.pack(pady=(30, 18))
+        else:
+            _isotipo_login = _isotipo_marca_pil(56)
+            _isotipo_login_ctk = ctk.CTkImage(light_image=_isotipo_login, dark_image=_isotipo_login,
+                                              size=_isotipo_login.size)
+            lbl_isotipo_login = ctk.CTkLabel(self.root, image=_isotipo_login_ctk, text="",
+                                             fg_color="transparent", bg_color=COLORS["bg"])
+            lbl_isotipo_login.image = _isotipo_login_ctk
+            lbl_isotipo_login.pack(pady=(26, 10))
+            tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
+                     font=("Segoe UI", 24, "bold")).pack()
+            tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
+                     font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
         tk.Label(self.root, text="Controla tus tiempos de espera en cada llamada",
                  bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 9),
                  justify="center").pack(pady=(0, 22))
