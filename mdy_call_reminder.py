@@ -1163,6 +1163,22 @@ def aplicar_estilo_ttk(root):
     return style
 
 
+def _mezclar_color(hex1, hex2, factor):
+    """Mezcla lineal entre dos colores hexadecimales (#RRGGBB). factor=0 ->
+    hex1, factor=1 -> hex2. Sirve para aproximar transparencias (rgba(...))
+    del mockup de diseno, ya que Tkinter no compone alfa real."""
+    def _rgb(h):
+        h = h.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+    r1, g1, b1 = _rgb(hex1)
+    r2, g2, b2 = _rgb(hex2)
+    factor = max(0.0, min(1.0, factor))
+    r = round(r1 + (r2 - r1) * factor)
+    g = round(g1 + (g2 - g1) * factor)
+    b = round(b1 + (b2 - b1) * factor)
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
 def _dibujar_rect_redondeado(canvas, x1, y1, x2, y2, radio, **kwargs):
     puntos = [
         x1 + radio, y1, x2 - radio, y1, x2, y1, x2, y1 + radio,
@@ -1292,6 +1308,38 @@ def _icono_pil(tipo, color, tam):
     img = img.resize((tam, tam), Image.LANCZOS)
     _CACHE_ICONOS[clave] = img
     return img
+
+
+def _pil_isotipo_carga(fases, tam=120):
+    """Isotipo de la pantalla de carga: el mismo ecualizador de 5 barras del
+    set de marca, dibujado como una sola imagen PIL antialiased. 'fases' trae
+    5 valores 0..1 con la altura relativa de cada barra en este cuadro de la
+    animacion (un nuevo frame por tick de '_tick_animacion_carga')."""
+    esc = 3
+    S = tam * esc
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle(
+        [0, 0, S - 1, S - 1], radius=int(S * 0.233),
+        fill=_mezclar_color(COLORS["jade_dark"], "#FFFFFF", 0.08),
+        outline=_mezclar_color(COLORS["jade_dark"], "#FFFFFF", 0.12),
+        width=max(1, int(S * 0.006)),
+    )
+    tenue = _mezclar_color(COLORS["jade_dark"], "#FFFFFF", 0.45)
+    colores = [tenue, COLORS["jade_light"], "#FFFFFF", COLORS["jade_light"], tenue]
+    n = len(colores)
+    barra_ancho = S * 0.052
+    espacio = S * 0.047
+    alto_max = S * 0.367
+    ancho_total = n * barra_ancho + (n - 1) * espacio
+    x0 = (S - ancho_total) / 2
+    cy = S / 2
+    for i, (color, fase) in enumerate(zip(colores, fases)):
+        alto = max(barra_ancho, alto_max * fase)
+        x1 = x0 + i * (barra_ancho + espacio)
+        x2 = x1 + barra_ancho
+        d.rounded_rectangle([x1, cy - alto / 2, x2, cy + alto / 2], radius=barra_ancho / 2, fill=color)
+    return img.resize((tam, tam), Image.LANCZOS)
 
 
 _CACHE_ANILLOS = {}
@@ -2387,11 +2435,106 @@ class MDYCallReminderApp:
         self.geometria_mediana = "1200x680"
         self.root.protocol("WM_DELETE_WINDOW", self.solicitar_cierre)
         self.monitor = None
-        self._construir_pantalla_login()
+        self._construir_pantalla_carga()
         self._iniciar_conexion_sheets_en_segundo_plano()
         self.tray_icon = None
         if TRAY_AVAILABLE and IS_WINDOWS:
             self._iniciar_bandeja()
+
+    # -------------------------------------------------
+    # PANTALLA DE CARGA (arranque / conexiones en curso)
+    # -------------------------------------------------
+    def _construir_pantalla_carga(self):
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.root.configure(bg=COLORS["jade_dark"])
+        self._carga_activa = True
+        self._carga_t0 = time.time()
+
+        cont = tk.Frame(self.root, bg=COLORS["jade_dark"])
+        cont.pack(fill="both", expand=True)
+        tk.Frame(cont, bg=COLORS["jade_dark"]).pack(expand=True)
+
+        self.lbl_isotipo_carga = ctk.CTkLabel(cont, text="", fg_color="transparent",
+                                              bg_color=COLORS["jade_dark"])
+        self.lbl_isotipo_carga.pack(pady=(0, 26))
+
+        tk.Label(cont, text="MDY Call Reminder", bg=COLORS["jade_dark"], fg="#FFFFFF",
+                 font=("Segoe UI", 16, "bold")).pack()
+
+        fila_subtitulo = tk.Frame(cont, bg=COLORS["jade_dark"])
+        fila_subtitulo.pack(pady=(6, 0))
+        tk.Label(fila_subtitulo, text="Iniciando conexiones", bg=COLORS["jade_dark"],
+                 fg="#C7E4D3", font=("Segoe UI", 10)).pack(side="left")
+        self._lbls_puntos_carga = []
+        for _ in range(3):
+            lbl = tk.Label(fila_subtitulo, text=".", bg=COLORS["jade_dark"], fg="#C7E4D3",
+                           font=("Segoe UI", 10, "bold"))
+            lbl.pack(side="left")
+            self._lbls_puntos_carga.append(lbl)
+
+        self._canvas_barra_carga = tk.Canvas(cont, width=220, height=6, bg=COLORS["jade_dark"],
+                                             highlightthickness=0)
+        self._canvas_barra_carga.pack(pady=(22, 10))
+
+        tk.Label(cont, text="Conectando con Google Sheets y microfono...", bg=COLORS["jade_dark"],
+                 fg="#8FBFA4", font=("Segoe UI", 8)).pack()
+        tk.Frame(cont, bg=COLORS["jade_dark"]).pack(expand=True)
+
+        self._tick_animacion_carga()
+
+    def _fase_eq(self, t, delay, periodo=1.3):
+        """Altura relativa (0.45..1.0) de una barra del ecualizador en el
+        instante t, replicando el keyframe CSS 'eqPulse' del mockup (sube y
+        baja con easing suave tipo coseno, con un desfase 'delay' por barra)."""
+        fase = ((t - delay) % periodo) / periodo
+        return 0.45 + 0.55 * (0.5 - 0.5 * math.cos(2 * math.pi * fase))
+
+    def _fase_dot(self, t, delay, periodo=1.2):
+        """Opacidad relativa (0.25..1.0) de uno de los puntos animados de
+        'Iniciando conexiones...', replicando el keyframe CSS 'dotFade'."""
+        fase = ((t - delay) % periodo) / periodo
+        return 0.25 + 0.75 * (0.5 - 0.5 * math.cos(2 * math.pi * fase))
+
+    def _tick_animacion_carga(self):
+        if not getattr(self, "_carga_activa", False):
+            return
+        try:
+            t = time.time() - self._carga_t0
+            fases = [self._fase_eq(t, d) for d in (0.3, 0.1, 0.0, 0.2, 0.4)]
+            img = _pil_isotipo_carga(fases)
+            imagen_ctk = ctk.CTkImage(light_image=img, dark_image=img, size=(120, 120))
+            self.lbl_isotipo_carga.configure(image=imagen_ctk)
+            self.lbl_isotipo_carga.image = imagen_ctk
+
+            for i, lbl in enumerate(self._lbls_puntos_carga):
+                factor = self._fase_dot(t, i * 0.2)
+                lbl.configure(fg=_mezclar_color(COLORS["jade_dark"], "#C7E4D3", factor))
+
+            ancho_track, alto_track = 220, 6
+            cvs = self._canvas_barra_carga
+            cvs.delete("all")
+            _dibujar_rect_redondeado(cvs, 0, 1, ancho_track, alto_track - 1, 2,
+                                     fill=_mezclar_color(COLORS["jade_dark"], "#FFFFFF", 0.12), outline="")
+            ancho_slider = 0.35 * ancho_track
+            x1 = (-0.6 + ((t % 1.4) / 1.4) * 2.2) * ancho_track
+            _dibujar_rect_redondeado(cvs, x1, 1, x1 + ancho_slider, alto_track - 1, 2,
+                                     fill=COLORS["jade_light"], outline="")
+        except tk.TclError:
+            # La ventana o sus widgets ya no existen (p.ej. la app se cerro
+            # mientras esta pantalla estaba activa); simplemente no reprogramar.
+            return
+        self._despues_animacion_carga = self.root.after(40, self._tick_animacion_carga)
+
+    def _detener_animacion_carga(self):
+        self._carga_activa = False
+        id_after = getattr(self, "_despues_animacion_carga", None)
+        if id_after is not None:
+            try:
+                self.root.after_cancel(id_after)
+            except Exception:
+                pass
+            self._despues_animacion_carga = None
 
     def _iniciar_conexion_sheets_en_segundo_plano(self):
         self._conectando_sheets = True
@@ -2424,6 +2567,9 @@ class MDYCallReminderApp:
                 self.worksheet_bitacora = ws_bitacora
                 self.worksheet_agenda = ws_agenda
                 self._conectando_sheets = False
+                if getattr(self, "_carga_activa", False):
+                    self._detener_animacion_carga()
+                    self._construir_pantalla_login()
                 fallidas = []
                 if ws_agentes is None: fallidas.append("agentes")
                 if ws is None: fallidas.append("eventos")
