@@ -5588,6 +5588,35 @@ class MDYCallReminderApp:
         contenido_wrap = tk.Frame(cascaron, bg=COLORS["bg"])
         contenido_wrap.pack(side="left", fill="both", expand=True)
 
+        # ---------- HEADER DE MARCA ----------
+        # Igual que en la pantalla de monitoreo del agente (isotipo real +
+        # nombre de la app): antes esta pantalla (Supervisor/Ejecutivo/
+        # Master) no tenia ningun elemento de marca, solo la barra lateral
+        # con un icono generico.
+        header_marca = tk.Frame(contenido_wrap, bg=COLORS["bg_header"], height=48)
+        header_marca.pack(fill="x", side="top")
+        header_marca.pack_propagate(False)
+        _logo_header_sup_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(26), dark_image=_isotipo_marca_pil(26),
+                                            size=(26, 26))
+        lbl_logo_header_sup = ctk.CTkLabel(header_marca, image=_logo_header_sup_ctk, text="",
+                                           fg_color="transparent", bg_color=COLORS["bg_header"])
+        lbl_logo_header_sup.image = _logo_header_sup_ctk
+        lbl_logo_header_sup.pack(side="left", padx=(16, 8), pady=8)
+        tk.Label(header_marca, text="MDY Call Reminder", bg=COLORS["bg_header"], fg=COLORS["text"],
+                 font=("Segoe UI", 12, "bold")).pack(side="left", pady=8)
+        lado_der_marca = tk.Frame(header_marca, bg=COLORS["bg_header"])
+        lado_der_marca.pack(side="right", padx=14)
+        iniciales_marca = (self.nombre_agente or self.usuario or "A").strip()[:1].upper()
+        avatar_marca = ctk.CTkFrame(lado_der_marca, width=30, height=30, corner_radius=15,
+                                    fg_color=COLORS["accent_dark"], bg_color=COLORS["bg_header"])
+        avatar_marca.pack(side="right", padx=(8, 0))
+        avatar_marca.pack_propagate(False)
+        ctk.CTkLabel(avatar_marca, text=iniciales_marca, text_color=COLORS["accent_dim"],
+                     font=("Segoe UI", 11, "bold"), fg_color="transparent").place(relx=0.5, rely=0.5, anchor="center")
+        tk.Label(lado_der_marca, text=f"{self.nombre_agente or self.usuario} · {self.rol_actual}",
+                 bg=COLORS["bg_header"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="right")
+        tk.Frame(contenido_wrap, bg=COLORS["border"], height=1).pack(fill="x", side="top")
+
         mostrar_selector_campana = (
             self.rol_actual == ROL_MASTER
             or self.rol_actual == ROL_EJECUTIVO
@@ -5621,8 +5650,15 @@ class MDYCallReminderApp:
         contenido = tk.Frame(contenido_wrap, bg=COLORS["bg"])
         contenido.pack(fill="both", expand=True)
 
-        insignia_icono(sidebar, "bell", tam_caja=34, tam_icono=16, bg_caja=COLORS["accent"],
-                      color_icono=COLORS["on_accent"], bg_exterior=COLORS["card"]).pack(pady=(16, 18))
+        # Isotipo real de marca (el mismo PNG que usan login/carga/monitoreo)
+        # en vez de un icono generico de campana, para que esta pantalla
+        # tambien quede brandeada.
+        _logo_sidebar_sup_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(30), dark_image=_isotipo_marca_pil(30),
+                                             size=(30, 30))
+        lbl_logo_sidebar_sup = ctk.CTkLabel(sidebar, image=_logo_sidebar_sup_ctk, text="",
+                                            fg_color="transparent", bg_color=COLORS["card"])
+        lbl_logo_sidebar_sup.image = _logo_sidebar_sup_ctk
+        lbl_logo_sidebar_sup.pack(pady=(16, 18))
 
         def icono_sidebar(tipo, comando, activo=False, tooltip=""):
             btn = ctk.CTkButton(
