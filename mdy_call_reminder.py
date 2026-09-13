@@ -5702,23 +5702,25 @@ class MDYCallReminderApp:
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
-            # El Supervisor no tiene acceso al panel de Configuracion
-            # completo (eso sigue siendo exclusivo de Ejecutivo/Master),
-            # pero si puede gestionar el personal de su propia campana -
-            # "Gestionar agentes" ya filtra la tabla y bloquea la campana
-            # segun quien la abre, asi que es seguro darle este atajo.
+            # Atajo directo a "Gestionar agentes" (ademas de poder llegar
+            # ahi mismo desde dentro de Configuracion): la tabla ya se
+            # filtra y la campana queda bloqueada segun quien la abre, asi
+            # que es seguro darle este atajo al Supervisor.
             ctk.CTkButton(
                 sidebar, text="", command=self.abrir_gestion_agentes, width=40, height=40, corner_radius=12,
                 fg_color="transparent", hover_color=COLORS["card_alt"],
                 image=ctk_icono("user", COLORS["text_muted"], 18), bg_color=COLORS["card"],
             ).pack(pady=(5, 2))
-        if self.rol_actual in (ROL_EJECUTIVO, ROL_MASTER):
-            # Unico acceso a "Configuracion" (Gestionar agentes, permisos,
-            # etc.) desde esta pantalla - antes no existia ninguno aqui, la
-            # unica forma de llegar era cerrar sesion y usar el enlace
-            # "Acceso administrador" del login. Ya esta autenticado en esta
-            # sesion como Ejecutivo/Master, asi que abre el panel directo
-            # sin volver a pedir usuario/contrasena.
+        if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
+            # Acceso a "Configuracion" desde esta pantalla para los 3 roles
+            # con panel de administracion - antes solo lo tenian Ejecutivo/
+            # Master. El Supervisor tambien puede configurar todo (tiempos,
+            # sensibilidad, semaforo, notificaciones, proceso/URL, inicio
+            # automatico): la unica restriccion que le aplica es de
+            # campana, y esa ya la impone _alcance_campana_creacion() /
+            # _campana_activa() dentro de "Gestionar agentes", no el acceso
+            # al panel en si. Ya esta autenticado en esta sesion, asi que
+            # abre el panel directo sin volver a pedir usuario/contrasena.
             ctk.CTkButton(
                 sidebar, text="", command=self._abrir_panel_configuracion, width=40, height=40, corner_radius=12,
                 fg_color="transparent", hover_color=COLORS["card_alt"],
