@@ -56,6 +56,8 @@ import sys
 import queue
 import platform
 import math
+import faulthandler
+import atexit
 import numpy as np
 import sounddevice as sd
 import gspread
@@ -146,6 +148,7 @@ CONFIG_PATH = os.path.join(DATA_DIR, "mdy_config.json")
 JSON_KEY_FILE = os.path.join(BASE_DIR, "call_reminder_auth.json")
 CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 LOG_PATH = os.path.join(DATA_DIR, "mdy_sheets_log.txt")
+CRASH_LOG_PATH = os.path.join(DATA_DIR, "mdy_crash.log")
 RUTA_FUENTE_ICONOS = os.path.join(BASE_DIR, "assets", "tabler-icons.ttf")
 
 
@@ -160,13 +163,82 @@ def log_evento(mensaje):
         pass
 
 
+def activar_diagnostico_de_cierres():
+    """Instala toda la red de deteccion de cierres intempestivos, para que
+    si la app se cierra sola (como el crash reportado de la barra de
+    titulo) quede un rastro util en disco en vez de desaparecer sin dejar
+    pista. Se llama una sola vez, lo antes posible al arrancar.
+
+    Cubre 3 categorias distintas de cierre, cada una con su propio
+    mecanismo porque NINGUNO por si solo las cubre todas:
+
+    1. Crash NATIVO (segfault, access violation de Windows, stack
+       overflow) - el tipico "se cerro solo, ni siquiera hay traceback de
+       Python". Un try/except normal NO PUEDE atajar esto (el proceso
+       muere a nivel del sistema operativo, no lanza una excepcion de
+       Python). Se usa faulthandler.enable(), que registra un manejador a
+       nivel del interprete de C: si el proceso recibe una señal fatal
+       (o, en Windows, una excepcion estructurada como un access
+       violation), vuelca el estado de todos los hilos de Python a
+       mdy_crash.log ANTES de morir.
+    2. Excepcion de Python sin capturar que escape del hilo principal
+       fuera de cualquier try/except (poco comun, pero posible antes de
+       que exista la ventana o dentro de codigo a nivel de modulo) -
+       sys.excepthook.
+    3. Excepcion sin capturar dentro de un hilo en segundo plano (esta
+       app crea muchos threading.Thread para las llamadas a Google
+       Sheets) - por defecto Python solo la imprime a stderr, invisible
+       en un .exe --windowed. threading.excepthook la deja en el log.
+
+    Ademas dej a un marcador de "sesion iniciada" con el PID al arrancar y
+    uno de "cierre normal" via atexit - si en el log aparece un inicio sin
+    su cierre normal correspondiente, eso por si solo ya confirma que esa
+    sesion termino de forma anormal, incluso si ninguno de los mecanismos
+    de arriba logro registrar la causa exacta."""
+    try:
+        _archivo_crash = open(CRASH_LOG_PATH, "a", encoding="utf-8")
+        faulthandler.enable(file=_archivo_crash, all_threads=True)
+    except Exception:
+        pass
+
+    def _excepthook(tipo, valor, tb):
+        try:
+            import traceback
+            log_evento("EXCEPCION NO CAPTURADA (hilo principal):\n"
+                      + "".join(traceback.format_exception(tipo, valor, tb)))
+        except Exception:
+            pass
+        sys.__excepthook__(tipo, valor, tb)
+    sys.excepthook = _excepthook
+
+    def _threading_excepthook(args):
+        try:
+            import traceback
+            nombre_hilo = getattr(args.thread, "name", "?")
+            log_evento(f"EXCEPCION NO CAPTURADA (hilo '{nombre_hilo}'):\n"
+                      + "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
+        except Exception:
+            pass
+    try:
+        threading.excepthook = _threading_excepthook
+    except Exception:
+        pass
+
+    pid = os.getpid()
+    log_evento(f"===== INICIO DE SESION (PID {pid}, build {globals().get('APP_BUILD', '?')}) =====")
+
+    def _marcar_cierre_normal():
+        log_evento(f"===== CIERRE NORMAL (PID {pid}) =====")
+    atexit.register(_marcar_cierre_normal)
+
+
 SPREADSHEET_ID = "16JoylekXICMwufUOCd-bXFOX9XwNr3XbdlhTh9-w380"
 APP_NAME = "MDYCallReminder"
 # Se muestra en chiquito en el login (ver _construir_pantalla_login_impl) y
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.4 (fix crash + iconos reales + maximizar)"
+APP_BUILD = "2026-09-13.5 (diagnostico de cierres intempestivos)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -2839,6 +2911,7 @@ class MDYCallReminderApp:
         self.alerta_primaria_disparada = False
         self.siguiente_umbral_critico = None
         self.root = tk.Tk()
+        self.root.report_callback_exception = self._log_excepcion_callback_tk
         self.root.title("MDY CALL REMINDER")
         self.root.geometry(f"480x{540 + ALTURA_BARRA_TITULO_PROPIA}")
         self.root.resizable(False, False)
@@ -2854,6 +2927,21 @@ class MDYCallReminderApp:
         self.tray_icon = None
         if TRAY_AVAILABLE and IS_WINDOWS:
             self._iniciar_bandeja()
+
+    def _log_excepcion_callback_tk(self, tipo, valor, tb):
+        """Reemplaza el manejador por defecto de Tkinter para excepciones
+        dentro de un callback (click de boton, un after(), un bind, etc.):
+        por defecto Tkinter solo las imprime a stderr, invisible en un
+        .exe --windowed sin consola - literalmente se pierden. Esto cubre
+        cualquier excepcion de callback en TODA la app (no solo las
+        pantallas envueltas en _reconstruir_pantalla_segura), dejandola en
+        mdy_sheets_log.txt para poder diagnosticar despues."""
+        try:
+            import traceback
+            log_evento("EXCEPCION EN CALLBACK DE TK:\n"
+                      + "".join(traceback.format_exception(tipo, valor, tb)))
+        except Exception:
+            pass
 
     def _configurar_icono_ventana(self):
         """Icono de la ventana/barra de tareas (isotipo de marca). iconphoto
@@ -8181,6 +8269,7 @@ class MDYCallReminderApp:
 
 
 if __name__ == "__main__":
+    activar_diagnostico_de_cierres()
     if not UI_MODERNA_DISPONIBLE:
         _root_err = tk.Tk()
         _root_err.withdraw()
