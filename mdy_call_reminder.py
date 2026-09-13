@@ -2635,6 +2635,19 @@ class MDYCallReminderApp:
         try:
             funcion_impl()
             self.root.update_idletasks()
+            # Segundo intento mas agresivo: en algunas maquinas Windows
+            # update_idletasks() no alcanza para forzar el repintado
+            # despues de destruir/reconstruir de golpe un arbol grande de
+            # widgets (sospecha: interaccion con el rastreador de escalado
+            # de CustomTkinter, que corre en su propio after() y puede
+            # quedar pisando un frame a medio pintar). Ocultar y volver a
+            # mostrar la ventana obliga a Windows a repintarla entera.
+            try:
+                self.root.withdraw()
+                self.root.deiconify()
+                self.root.update_idletasks()
+            except Exception:
+                pass
         except Exception as e:
             import traceback
             tb_texto = traceback.format_exc()
