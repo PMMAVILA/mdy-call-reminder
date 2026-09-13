@@ -232,13 +232,58 @@ def activar_diagnostico_de_cierres():
     atexit.register(_marcar_cierre_normal)
 
 
+def activar_dpi_awareness():
+    """Sin esto, en una PC con la escala de pantalla de Windows en mas de
+    100% (muy comun en laptops modernas: 125%, 150%...) el proceso corre
+    en modo "DPI-unaware": Windows dibuja toda la ventana a 96 DPI y
+    despues la estira por bitmap para que ocupe el tamano fisico
+    correcto. Eso se ve borroso y, mas relevante para lo reportado, hace
+    que el contenido armado dentro de una geometria fija (ej.
+    "1200x680") no entre en el espacio real ya estirado - dando la
+    sensacion de una ventana "recortada" que solo se arregla
+    redimensionandola a mano (al hacerlo, Tk recalcula su layout con mas
+    espacio disponible y el contenido faltante aparece).
+
+    Pedirle a Windows que el proceso sea consciente del DPI evita ese
+    estiramiento: se prueban las 3 formas de pedirlo, de la mas nueva a
+    la mas vieja, quedandose con la primera que funcione en esa version
+    de Windows. Debe llamarse UNA vez, antes de crear cualquier ventana
+    (root = tk.Tk()) - despues de eso ya no tiene efecto. Si todas
+    fallan (otro sistema operativo, Windows muy viejo) no hace nada y la
+    app sigue funcionando como hasta ahora."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+    except Exception:
+        return
+    try:
+        # Windows 10 1703+: reconoce la escala de cada monitor por
+        # separado (varios monitores con distinto DPI conectados a la vez).
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        return
+    except Exception:
+        pass
+    try:
+        # Windows 8.1+: un solo valor de DPI para todo el sistema.
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return
+    except Exception:
+        pass
+    try:
+        # Windows Vista/7: variante mas vieja y limitada, mejor que nada.
+        ctypes.windll.user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 SPREADSHEET_ID = "16JoylekXICMwufUOCd-bXFOX9XwNr3XbdlhTh9-w380"
 APP_NAME = "MDYCallReminder"
 # Se muestra en chiquito en el login (ver _construir_pantalla_login_impl) y
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.5 (diagnostico de cierres intempestivos)"
+APP_BUILD = "2026-09-13.6 (barra de titulo en dialogos, tamano de ventana, voz para agente)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1378,6 +1423,12 @@ def _icono_pil(tipo, color, tam):
               fill=color, width=w, joint="curve")
         d.line([(cx - r * 0.3, cy + r * 0.9), (cx - r * 0.9, cy + r * 0.9), (cx - r * 0.9, cy + r * 0.3)],
               fill=color, width=w, joint="curve")
+    elif tipo == "mic":
+        d.rounded_rectangle([cx - r * 0.35, cy - r * 0.95, cx + r * 0.35, cy + r * 0.15],
+                            radius=S * 0.05, outline=color, width=w)
+        d.arc([cx - r * 0.65, cy - r * 0.3, cx + r * 0.65, cy + r * 0.55], 0, 180, fill=color, width=w)
+        d.line([(cx, cy + r * 0.55), (cx, cy + r * 0.95)], fill=color, width=w)
+        d.line([(cx - r * 0.35, cy + r * 0.95), (cx + r * 0.35, cy + r * 0.95)], fill=color, width=w)
     elif tipo == "minimize":
         d.line([(cx - r * 0.6, cy), (cx + r * 0.6, cy)], fill=color, width=w)
     elif tipo == "close":
@@ -1846,6 +1897,14 @@ def _agregar_controles_ventana(parent, win, bg, permitir_minimizar=True, on_cerr
                 _estado_maximizado["geometria_previa"] = None
         except Exception:
             pass
+        # wm state() puede hacer que Tk vuelva a armar el "wrapper" nativo
+        # de la ventana (ver comentario grande mas abajo sobre por que se
+        # reintenta _quitar_barra_titulo_nativa) - se vuelve a pedir por
+        # las dudas despues de maximizar/restaurar.
+        try:
+            win.after(30, lambda: _quitar_barra_titulo_nativa(win))
+        except Exception:
+            pass
 
     if permitir_minimizar:
         _boton_barra("minimize", _minimizar)
@@ -1874,6 +1933,22 @@ def _agregar_controles_ventana(parent, win, bg, permitir_minimizar=True, on_cerr
             widget.bind("<Double-Button-1>", lambda _e: _alternar_maximizar())
 
     _quitar_barra_titulo_nativa(win)
+    # Casi todos los dialogos de la app llaman .transient()/.grab_set()
+    # (y a veces .state()) justo DESPUES de configurar_ventana(), en el
+    # mismo bloque de codigo sincronico que arma la ventana. En el puerto
+    # de Tk para Windows, esas llamadas de "wm" pueden hacer que Tk vuelva
+    # a armar el wrapper nativo de la ventana - lo que le devuelve el
+    # WS_CAPTION/WS_SYSMENU que se acaba de quitar arriba. El sintoma:
+    # la ventana quedaba con la barra nativa Y la propia dibujada encima,
+    # una debajo de la otra. Como la funcion es idempotente, se vuelve a
+    # pedir una vez que el bucle de eventos queda libre (despues de que
+    # termine todo el codigo sincronico restante de quien armo esta
+    # ventana, incluido cualquier transient/grab_set/state posterior),
+    # para que esta sea la ultima palabra sobre el estilo de la ventana.
+    try:
+        win.after(60, lambda: _quitar_barra_titulo_nativa(win))
+    except Exception:
+        pass
     # Sin barra nativa, algunas ventanas .transient() quedaban tapadas por
     # la ventana principal en vez de al frente (habia que buscarlas en la
     # barra de tareas) - se fuerza a que quede al frente y con foco una
@@ -2919,7 +2994,15 @@ class MDYCallReminderApp:
         self._configurar_icono_ventana()
         aplicar_estilo_ttk(self.root)
         self.pantalla_completa = False
-        self.geometria_mediana = "1200x680"
+        # Tamano "ideal" de la vista de agente, pero sin exceder nunca el
+        # area util de la pantalla del usuario (portatiles con pantallas
+        # chicas) - antes era un tamano fijo ("1200x680") que en varias
+        # PCs quedaba mas chico que el contenido real de esa pantalla,
+        # obligando a agrandar la ventana a mano para verlo completo.
+        _ancho_ideal_mediana, _alto_ideal_mediana = 1220, 760
+        _ancho_mediana = min(_ancho_ideal_mediana, max(1140, self.root.winfo_screenwidth() - 60))
+        _alto_mediana = min(_alto_ideal_mediana, max(660, self.root.winfo_screenheight() - 90))
+        self.geometria_mediana = f"{_ancho_mediana}x{_alto_mediana}"
         self.root.protocol("WM_DELETE_WINDOW", self.solicitar_cierre)
         self.monitor = None
         self._construir_pantalla_carga()
@@ -3403,6 +3486,11 @@ class MDYCallReminderApp:
         _btn_rail("chart", self.abrir_mi_bitacora)
         _btn_rail("calendar", self._refrescar_agenda_desde_sheet)
         _btn_rail("clock", self.abrir_registro_esperas)
+        # Acceso directo del agente a SU parte de la configuracion (solo
+        # sensibilidad de voz), sin pedir credenciales de administrador -
+        # a diferencia del icono "settings" de mas abajo, que sigue
+        # siendo el acceso administrativo completo vía login Ejecutivo.
+        _btn_rail("mic", lambda: self._abrir_panel_configuracion(solo_categoria="voz"))
         tk.Frame(rail, bg=COLORS["jade_dark"]).pack(fill="both", expand=True)
         _btn_rail("expandir", self._alternar_pantalla_completa)
         _btn_rail("settings", self.abrir_login_admin)
@@ -4537,12 +4625,24 @@ class MDYCallReminderApp:
         if self._validar_credenciales_ejecutivo(usuario, password):
             self._abrir_panel_configuracion()
 
-    def _abrir_panel_configuracion(self):
+    def _abrir_panel_configuracion(self, solo_categoria=None):
+        """solo_categoria: si se da (ej. "voz"), el panel muestra
+        directamente esa categoria sin la grilla de navegacion ni las
+        demas - pensado para darle al Agente un acceso propio, sin
+        credenciales de administrador, a solo su parte de la
+        configuracion (la sensibilidad de deteccion de voz), sin
+        exponerle el resto (gestion de agentes, proceso/ventana
+        restringidos, etc). None (el uso de siempre, desde el panel de
+        administracion) muestra las 6 categorias completas."""
         panel = tk.Toplevel(self.root)
-        panel.title("Configuracion - MDY Call Reminder")
+        _titulos_cat_ventana = {"alertas": "alertas", "voz": "voz", "semaforo": "semaforo",
+                                "agentes": "agentes", "avisos": "avisos", "sistema": "sistema"}
+        panel.title("Configuracion - MDY Call Reminder" if not solo_categoria
+                   else f"Configuracion de {_titulos_cat_ventana.get(solo_categoria, solo_categoria)} - MDY Call Reminder")
         panel.configure(bg=COLORS["bg"])
-        ancho_p, alto_p = 560, 700
-        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=480, centrar_en=self.root)
+        ancho_p, alto_p = (560, 460) if solo_categoria else (560, 700)
+        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=380 if solo_categoria else 480,
+                          centrar_en=self.root)
         panel.grab_set()
         # La barra de titulo propia (isotipo + "Configuracion - MDY Call
         # Reminder" + cerrar/minimizar) ya la agrega configurar_ventana();
@@ -4816,10 +4916,15 @@ class MDYCallReminderApp:
 
         barra_volver = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
         barra_volver.pack(fill="x", padx=18, pady=(14, 6))
-        boton_moderno(barra_volver, "< Volver", mostrar_grid, primario=False, ancho=10).pack(side="left")
+        if not solo_categoria:
+            # En modo restringido (solo_categoria) no hay grilla a la que
+            # volver - esta es la unica categoria visible, asi que no
+            # tiene sentido un boton "< Volver" que le mostraria al
+            # Agente el resto de las categorias que no deberia ver.
+            boton_moderno(barra_volver, "< Volver", mostrar_grid, primario=False, ancho=10).pack(side="left")
         etiqueta_volver_titulo = tk.Label(barra_volver, text="", bg=COLORS["bg_panel"], fg=COLORS["text"],
                                           font=FONT_LABEL_BOLD)
-        etiqueta_volver_titulo.pack(side="left", padx=(10, 0))
+        etiqueta_volver_titulo.pack(side="left", padx=(10 if not solo_categoria else 0, 0))
 
         def _vincular_click(widget, nombre):
             def _click(_e=None, n=nombre):
@@ -4948,35 +5053,56 @@ class MDYCallReminderApp:
                 pass
         panel.after(150, _cargar_conteo_agentes)
 
-        _actualizar_previsualizaciones()
-        vista_grid.pack(fill="both", expand=True)
+        # categorias_guardado: que campos toca "Guardar configuracion" al
+        # apretarlo. En modo restringido (solo_categoria) solo se tocan
+        # los campos de esa categoria - el resto de self.cfg queda
+        # intacto, aunque sus widgets existan de fondo (nunca se muestran
+        # ni se pueden editar, asi que sus valores nunca cambian de
+        # todos modos; no tocarlos es ademas mas explicito sobre la
+        # intencion de esta pantalla).
+        categorias_guardado = ({"alertas", "voz", "semaforo", "avisos", "sistema"}
+                               if not solo_categoria else {solo_categoria})
+
+        if solo_categoria:
+            etiqueta_volver_titulo.configure(text=titulos_categoria.get(solo_categoria, solo_categoria))
+            marcos_categoria[solo_categoria].pack(fill="both", expand=True)
+            vista_detalle.pack(fill="both", expand=True)
+        else:
+            _actualizar_previsualizaciones()
+            vista_grid.pack(fill="both", expand=True)
 
         tk.Frame(contenedor, bg=COLORS["bg_panel"], height=18).pack(fill="x")
         def guardar():
             try:
-                self.cfg["primera_alerta_seg"] = int(e_primera.get())
-                self.cfg["tiempo_critico_seg"] = int(e_critico.get())
-                self.cfg["loop_alerta_critica_seg"] = int(e_loop_critico.get())
-                self.cfg["tiempo_espera_inicio_conteo"] = int(e_gracia.get())
-                self.cfg["mute_primera_alerta_seg"] = int(e_mute_primera.get())
-                self.cfg["mute_tiempo_critico_seg"] = int(e_mute_critico.get())
-                self.cfg["mute_loop_alerta_critica_seg"] = int(e_mute_loop.get())
-                self.cfg["semaforo_verde_min"] = int(e_verde.get())
-                self.cfg["semaforo_amarillo_min"] = int(e_amarillo.get())
+                if "alertas" in categorias_guardado:
+                    self.cfg["primera_alerta_seg"] = int(e_primera.get())
+                    self.cfg["tiempo_critico_seg"] = int(e_critico.get())
+                    self.cfg["loop_alerta_critica_seg"] = int(e_loop_critico.get())
+                    self.cfg["tiempo_espera_inicio_conteo"] = int(e_gracia.get())
+                    self.cfg["mute_primera_alerta_seg"] = int(e_mute_primera.get())
+                    self.cfg["mute_tiempo_critico_seg"] = int(e_mute_critico.get())
+                    self.cfg["mute_loop_alerta_critica_seg"] = int(e_mute_loop.get())
+                if "semaforo" in categorias_guardado:
+                    self.cfg["semaforo_verde_min"] = int(e_verde.get())
+                    self.cfg["semaforo_amarillo_min"] = int(e_amarillo.get())
             except ValueError:
                 messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.")
                 return
-            self.cfg["umbral_silencio"] = ctrl_sensibilidad_agente.get()
-            self.cfg["umbral_silencio_cliente"] = ctrl_sensibilidad_cliente.get()
-            self.cfg["popup_activado"] = var_popup.get()
-            self.cfg["sonido_activado"] = var_sonido.get()
-            self.cfg["vibracion_activada"] = var_vibracion.get()
-            self.cfg["proceso_monitoreado"] = combo_proceso.get().strip()
-            self.cfg["url_permitida"] = combo_url.get().strip()
-            self.cfg["autoarranque"] = var_autoarranque.get()
-            self.cfg["usar_deteccion_audifono"] = var_deteccion_audifono.get()
+            if "voz" in categorias_guardado:
+                self.cfg["umbral_silencio"] = ctrl_sensibilidad_agente.get()
+                self.cfg["umbral_silencio_cliente"] = ctrl_sensibilidad_cliente.get()
+                self.cfg["usar_deteccion_audifono"] = var_deteccion_audifono.get()
+            if "avisos" in categorias_guardado:
+                self.cfg["popup_activado"] = var_popup.get()
+                self.cfg["sonido_activado"] = var_sonido.get()
+                self.cfg["vibracion_activada"] = var_vibracion.get()
+            if "sistema" in categorias_guardado:
+                self.cfg["proceso_monitoreado"] = combo_proceso.get().strip()
+                self.cfg["url_permitida"] = combo_url.get().strip()
+                self.cfg["autoarranque"] = var_autoarranque.get()
             guardar_config(self.cfg)
-            configurar_autoarranque(self.cfg["autoarranque"])
+            if "sistema" in categorias_guardado:
+                configurar_autoarranque(self.cfg["autoarranque"])
             if self.monitor:
                 self.monitor.cfg = self.cfg
             if hasattr(self, "barra_tiempo"):
@@ -8270,6 +8396,7 @@ class MDYCallReminderApp:
 
 if __name__ == "__main__":
     activar_diagnostico_de_cierres()
+    activar_dpi_awareness()
     if not UI_MODERNA_DISPONIBLE:
         _root_err = tk.Tk()
         _root_err.withdraw()
