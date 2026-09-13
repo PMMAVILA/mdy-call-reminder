@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.6 (barra de titulo en dialogos, tamano de ventana, voz para agente)"
+APP_BUILD = "2026-09-13.7 (botones/tarjetas con relieve, tamano real de la vista de agente)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1643,7 +1643,42 @@ def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
     return sw
 
 
+def _bg_efectivo(widget):
+    """Intenta averiguar el color de fondo 'real' de un widget contenedor,
+    sea un tk.Frame clasico (opcion 'bg') o un CTkFrame (fg_color, que
+    puede venir como tupla claro/oscuro - la app siempre corre en modo
+    claro, asi que se toma el primer valor). Si no se puede determinar
+    (o el contenedor es transparente), cae al fondo general de la app en
+    vez de romper - se usa para pintar el "hueco" que deja la sombra de
+    un boton/tarjeta con bisel, para que combine con lo que ya habia
+    detras en vez de un color inventado."""
+    try:
+        return widget.cget("bg")
+    except Exception:
+        pass
+    try:
+        valor = widget.cget("fg_color")
+        if isinstance(valor, (tuple, list)):
+            valor = valor[0]
+        if valor and valor != "transparent":
+            return valor
+    except Exception:
+        pass
+    return COLORS["bg"]
+
+
 def boton_moderno(parent, text, command, primario=True, ancho=24, peligro=False, icono=None):
+    """Boton con sensacion de objeto real (bisel abombado + sombra propia)
+    en vez de un rectangulo de color plano - se arma con 3 piezas dentro
+    de un envoltorio, todas ubicadas con .place() en proporcion al ancho
+    final (asi sigue funcionando igual con .pack(fill="x"), que varios
+    llamadores usan para que el boton ocupe todo el ancho disponible):
+    una "sombra" solida detras (otro CTkFrame redondeado, mas oscuro,
+    corrido unos pixeles hacia abajo-derecha), el boton en si (el
+    CTkButton de siempre, con su propio hover nativo intacto) y dos
+    franjas finas de 2px encima (mas clara arriba, mas oscura abajo) que
+    dan el efecto de abombado. El alto queda fijo (ningun llamador
+    estira estos botones verticalmente)."""
     if peligro:
         bg, bg_hover, fg = COLORS["danger"], COLORS["danger_hover"], "#FFFFFF"
     elif primario:
@@ -1651,16 +1686,84 @@ def boton_moderno(parent, text, command, primario=True, ancho=24, peligro=False,
     else:
         bg, bg_hover, fg = COLORS["card_alt"], COLORS.get("card_hover", COLORS["border_light"]), COLORS["text"]
     ancho_px = max(110, int(ancho) * 8 + 40)
+    alto_px = 40
+    radio = 20
+    margen_sombra = 3
+    bg_exterior = _bg_efectivo(parent)
+
+    envoltorio = tk.Frame(parent, bg=bg_exterior, width=ancho_px + margen_sombra,
+                         height=alto_px + margen_sombra + 1)
+    envoltorio.pack_propagate(False)
+
     imagen = ctk_icono(icono, fg, 16) if icono else None
-    btn = ctk.CTkButton(
-        parent, text=text, command=command, width=ancho_px, height=40, corner_radius=20,
-        fg_color=bg, hover_color=bg_hover, text_color=fg, font=FONT_BUTTON,
-        image=imagen, compound="left", anchor="center",
-        bg_color="transparent",
-    )
-    if imagen:
-        btn.image = imagen
-    return btn
+    color_sombra = _mezclar_color(bg_exterior, "#000000", 0.28)
+    _piezas = {"sombra": None, "btn": None, "ancho": None}
+
+    def _armar(ancho_boton):
+        # CTkButton/CTkFrame no soportan un ancho relativo (relwidth) por
+        # .place() como los Frame nativos de Tk, y volver a pedirles un
+        # ancho distinto via .configure() DESPUES de construidos sale mal
+        # en esta version de CustomTkinter (las esquinas redondeadas
+        # quedan corrompidas, como una imagen mal recortada asomando en
+        # las puntas) - en vez de reconfigurar, se destruyen y se vuelven
+        # a construir de cero con el ancho correcto, que es la unica
+        # forma de que salgan limpias. Solo pasa cuando el ancho
+        # realmente cambia (ej. los botones "Guardar..." que usan
+        # .pack(fill="x") para ocupar el ancho disponible del pie de la
+        # ventana, que no se conoce hasta que Tk arma el layout).
+        if _piezas["sombra"] is not None:
+            _piezas["sombra"].destroy()
+        if _piezas["btn"] is not None:
+            _piezas["btn"].destroy()
+        sombra = ctk.CTkFrame(envoltorio, corner_radius=radio, fg_color=color_sombra,
+                              border_width=0, bg_color=bg_exterior, width=ancho_boton, height=alto_px)
+        sombra.place(x=margen_sombra, y=margen_sombra + 1)
+        btn = ctk.CTkButton(
+            envoltorio, text=text, command=command, width=ancho_boton, height=alto_px, corner_radius=radio,
+            fg_color=bg, hover_color=bg_hover, text_color=fg, font=FONT_BUTTON,
+            image=imagen, compound="left", anchor="center",
+            bg_color=bg_exterior,
+        )
+        if imagen:
+            btn.image = imagen
+        btn.place(x=0, y=0)
+        # Las franjas del bisel se crearon antes que este boton exista
+        # todavia (o, en un rearmado, antes que este boton NUEVO) - hay
+        # que traerlas de nuevo al frente para que no queden tapadas por
+        # la superficie del boton, que en la pila de apilado de Tk queda
+        # arriba de todo por haberse creado despues.
+        try:
+            franja_luz.lift()
+            franja_sombra.lift()
+        except NameError:
+            pass
+        _piezas["sombra"], _piezas["btn"], _piezas["ancho"] = sombra, btn, ancho_boton
+        # Para el unico llamador que necesita deshabilitar el boton
+        # despues de armado (ver "Eliminar" en Gestionar agentes): el
+        # CTkButton real sigue accesible via .btn_interno, ya que el
+        # objeto devuelto es el envoltorio (un tk.Frame, sin opcion
+        # "state" propia).
+        envoltorio.btn_interno = btn
+
+    _armar(ancho_px)
+
+    franja_luz = tk.Frame(envoltorio, bg=_mezclar_color(bg, "#FFFFFF", 0.30))
+    franja_luz.place(relx=0, x=radio, rely=0, y=3,
+                    relwidth=1.0, width=-(2 * radio + margen_sombra), height=2)
+    franja_sombra = tk.Frame(envoltorio, bg=_mezclar_color(bg, "#000000", 0.16))
+    franja_sombra.place(relx=0, x=radio, y=alto_px - 3,
+                       relwidth=1.0, width=-(2 * radio + margen_sombra), height=2)
+
+    def _reajustar_ancho(_evento=None):
+        ancho_total = envoltorio.winfo_width()
+        if ancho_total <= margen_sombra:
+            return
+        nuevo_ancho = ancho_total - margen_sombra
+        if nuevo_ancho != _piezas["ancho"]:
+            _armar(nuevo_ancho)
+    envoltorio.bind("<Configure>", _reajustar_ancho)
+
+    return envoltorio
 
 
 def tarjeta_redondeada(parent, bg_exterior, bg_tarjeta, radio=20, borde=None, grosor_borde=1, sombra=True):
@@ -3460,7 +3563,6 @@ class MDYCallReminderApp:
     def _construir_pantalla_monitoreo_impl(self):
         for w in self.root.winfo_children():
             w.destroy()
-        self.root.geometry(self.geometria_mediana)
         self.root.resizable(True, True)
         self.root.minsize(1140, 660)
 
@@ -3809,6 +3911,23 @@ class MDYCallReminderApp:
         self._renderizar_registros_espera()
         self._renderizar_pendientes_hoy()
         self._actualizar_donut_asesor_periodo("dia")
+
+        # Tamano final de la ventana: en vez de adivinar un numero de
+        # pixeles fijo (que en una PC con otra escala de pantalla o
+        # fuente puede quedar mas chico que el contenido real y obligar a
+        # agrandar la ventana a mano para verlo completo), se deja que Tk
+        # calcule cuanto necesita realmente todo lo que se acaba de armar
+        # (winfo_reqwidth/reqheight reflejan el pedido natural del
+        # contenido, sin importar el tamano que tuviera la ventana antes
+        # de este rearmado) y se acota ese tamano al area util de la
+        # pantalla del usuario.
+        self.root.update_idletasks()
+        ancho_nat = max(self.root.winfo_reqwidth(), 1140)
+        alto_nat = max(self.root.winfo_reqheight(), 660)
+        ancho_final = min(ancho_nat, self.root.winfo_screenwidth() - 40)
+        alto_final = min(alto_nat, self.root.winfo_screenheight() - 80)
+        self.geometria_mediana = f"{ancho_final}x{alto_final}"
+        self.root.geometry(self.geometria_mediana)
     def _actualizar_badges_estado(self, texto, bg, fg, borde=None):
         """Actualiza a la vez el badge del panel central y el pill del header."""
         for pill in (getattr(self, "lbl_status_badge", None), getattr(self, "pill_estado_header", None)):
@@ -4938,8 +5057,60 @@ class MDYCallReminderApp:
                 _vincular_click(hijo, nombre)
 
         def _tile(nombre, titulo, icono, fila, columna):
-            card_ext, card = tarjeta_redondeada(rejilla, COLORS["bg_panel"], COLORS["card"], radio=16)
-            card_ext.grid(row=fila, column=columna, padx=6, pady=6, sticky="nsew")
+            """Tarjeta de la grilla de "Estado actual", rediseñada para que
+            se sienta como un boton fisico de verdad en vez de un bloque de
+            color plano: esquinas redondeadas + una sombra propia detras
+            (corrida hacia abajo-derecha) + un bisel de 2px encima (mas
+            claro arriba, mas oscuro abajo) que da sensacion de volumen.
+            Mismo truco de piezas superpuestas con .place() que
+            boton_moderno(), en proporcion al tamano final de la celda de
+            la grilla (asi la columna sigue repartiendose en partes iguales
+            entre ambas tarjetas de cada fila, gracias a uniform="tile")."""
+            alto_tile = 96
+            radio_tile = 16
+            margen_sombra = 3
+            exterior = tk.Frame(rejilla, bg=COLORS["bg_panel"], height=alto_tile)
+            exterior.grid(row=fila, column=columna, padx=6, pady=6, sticky="nsew")
+
+            color_sombra = _mezclar_color(COLORS["bg_panel"], "#000000", 0.22)
+            sombra = ctk.CTkFrame(exterior, corner_radius=radio_tile, fg_color=color_sombra,
+                                  border_width=0, bg_color=COLORS["bg_panel"])
+            sombra.place(x=margen_sombra, y=margen_sombra + 1)
+
+            card_ext, card = tarjeta_redondeada(exterior, COLORS["bg_panel"], COLORS["card"], radio=radio_tile)
+            # Sin esto, el tamano de card_ext se recalcula solo a partir de
+            # su contenido empacado adentro (el "interior" de
+            # tarjeta_redondeada) cada vez que Tk revisa la geometria,
+            # pisando por encima cualquier .configure(width=, height=) que
+            # se le haga mas abajo - la tarjeta quedaba encogida a su
+            # contenido en vez de ocupar toda la celda de la grilla.
+            card_ext.pack_propagate(False)
+            card_ext.place(x=0, y=0)
+
+            def _reajustar_tile(_evento=None, _exterior=exterior, _sombra=sombra, _card_ext=card_ext):
+                # CTkFrame no acepta un tamano relativo (relwidth/relheight)
+                # por .place() como los Frame nativos de Tk - hay que
+                # reasignarle el tamano a mano via .configure() cada vez
+                # que la celda de la grilla cambia de tamano (la ventana de
+                # configuracion es redimensionable).
+                ancho_total = _exterior.winfo_width()
+                alto_total = _exterior.winfo_height()
+                if ancho_total <= margen_sombra or alto_total <= margen_sombra + 1:
+                    return
+                try:
+                    _sombra.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
+                    _card_ext.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
+                except Exception:
+                    pass
+            exterior.bind("<Configure>", _reajustar_tile)
+
+            franja_luz = tk.Frame(card, bg=_mezclar_color(COLORS["card"], "#FFFFFF", 0.35))
+            franja_luz.place(relx=0, x=radio_tile, rely=0, y=2,
+                            relwidth=1.0, width=-(2 * radio_tile), height=2)
+            franja_sombra_int = tk.Frame(card, bg=_mezclar_color(COLORS["card"], "#000000", 0.12))
+            franja_sombra_int.place(relx=0, x=radio_tile, rely=1.0, y=-3,
+                                   relwidth=1.0, width=-(2 * radio_tile), height=2)
+
             cab = tk.Frame(card, bg=COLORS["card"])
             cab.pack(fill="x", padx=12, pady=(12, 2))
             insignia_icono(cab, icono, tam_caja=24, tam_icono=14, bg_caja=COLORS["accent_dark"],
@@ -5437,7 +5608,7 @@ class MDYCallReminderApp:
                                      primario=False, peligro=True, ancho=14)
         btn_eliminar.pack(side="left", padx=6)
         if self.rol_actual != ROL_MASTER:
-            btn_eliminar.configure(state="disabled")
+            btn_eliminar.btn_interno.configure(state="disabled")
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
 
     # -------------------------------------------------
