@@ -3932,13 +3932,35 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     # GESTION DE AGENTES
     # -------------------------------------------------
-    def _construir_selector_campana(self, card, dlg, valor_inicial=""):
+    def _alcance_campana_creacion(self):
+        """Determina como debe comportarse el selector de campana al crear/
+        editar un agente, segun el rol de quien lo esta haciendo:
+        devuelve (campanas_permitidas, bloqueada, valor_por_defecto).
+        campanas_permitidas=None significa sin restriccion (Master, o un
+        Ejecutivo/Supervisor sin campanas asignadas por el Master)."""
+        if self.rol_actual == ROL_SUPERVISOR:
+            opciones = self.campanas_asignadas or ([self.campana] if self.campana else [])
+            if len(opciones) <= 1:
+                return None, True, (opciones[0] if opciones else "")
+            return opciones, False, ""
+        if self.rol_actual == ROL_EJECUTIVO and self.campanas_asignadas:
+            return self.campanas_asignadas, False, ""
+        return None, False, ""
+
+    def _construir_selector_campana(self, card, dlg, valor_inicial="", campanas_permitidas=None, bloqueada=False):
         """Campo 'Campana' como seleccionable de la lista maestra (hoja
         'Campanas'), con un boton '+' para dar de alta una campana nueva -
         reemplaza el campo de texto libre para no generar variantes del
         mismo nombre (mayusculas, espacios, tipeos) que despues rompen los
         filtros de la vista de supervisor. Devuelve el StringVar con el
-        valor elegido (usar .get().strip() al guardar)."""
+        valor elegido (usar .get().strip() al guardar).
+
+        campanas_permitidas: si se da, el desplegable solo ofrece esas
+        campanas (ej. un Ejecutivo restringido a sus campanas asignadas)
+        en vez de la lista maestra completa.
+        bloqueada: si es True, el campo queda fijo en valor_inicial y no se
+        puede cambiar (ej. un Supervisor solo crea/edita en su propia
+        campana)."""
         if self.worksheet_campanas is None:
             self.worksheet_campanas = conectar_hoja_campanas()
         tk.Label(card, text="Campana", bg=COLORS["card"], fg=COLORS["text_dim"],
@@ -3950,7 +3972,10 @@ class MDYCallReminderApp:
         cb_campana.pack(side="left", fill="x", expand=True, ipady=3)
 
         def _refrescar(seleccionar=None):
-            nombres = listar_campanas(self.worksheet_campanas)
+            if campanas_permitidas is not None:
+                nombres = sorted(campanas_permitidas, key=str.lower)
+            else:
+                nombres = listar_campanas(self.worksheet_campanas)
             cb_campana["values"] = nombres
             if seleccionar:
                 var_campana.set(seleccionar)
@@ -3976,8 +4001,9 @@ class MDYCallReminderApp:
                                           fg_color=COLORS["accent"], hover_color=COLORS.get("accent2", COLORS["accent_hover"]),
                                           command=_nueva_campana)
         btn_nueva_campana.pack(side="left", padx=(6, 0))
-        if self.rol_actual != ROL_MASTER:
+        if self.rol_actual != ROL_MASTER or bloqueada:
             btn_nueva_campana.configure(state="disabled")
+        if self.rol_actual != ROL_MASTER:
             tk.Label(card, text="Solo una cuenta Master puede crear campanas nuevas.",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
         if self.worksheet_campanas is None:
@@ -3986,6 +4012,10 @@ class MDYCallReminderApp:
         _refrescar()
         if valor_inicial:
             var_campana.set(valor_inicial)
+        if bloqueada:
+            cb_campana.configure(state="disabled")
+            tk.Label(card, text="Solo puedes crear/editar cuentas de esta campana.",
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
         return var_campana
 
     def _construir_selector_multi_campanas(self, card, valores_iniciales=None):
@@ -4051,7 +4081,12 @@ class MDYCallReminderApp:
         tabla.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         def refrescar_tabla():
             tabla.delete(*tabla.get_children())
-            for registro in listar_agentes(self.worksheet_agentes):
+            for registro in listar_agentes(self.worksheet_agentes, campana=self._campana_activa()):
+                # Un perfil Master solo lo ve/gestiona otra cuenta Master -
+                # ni Ejecutivo ni Supervisor pueden verlo en esta tabla,
+                # aunque su campana (si tuviera) calzara con el filtro.
+                if rol_de_registro(registro) == ROL_MASTER and self.rol_actual != ROL_MASTER:
+                    continue
                 tabla.insert("", "end", values=(
                     registro.get("Usuario", ""), registro.get("Nombre del Agente", ""),
                     registro.get("Campana", ""), registro.get("Fecha de Alta", ""),
@@ -4084,8 +4119,18 @@ class MDYCallReminderApp:
             e_usuario = campo("Usuario", registro.get("Usuario", "") if registro else "",
                               solo_lectura=(modo == "editar"))
             e_nombre = campo("Nombre del Agente", registro.get("Nombre del Agente", "") if registro else "")
+            # Alcance de campana segun quien esta creando/editando: un
+            # Supervisor solo trabaja dentro de sus campanas (la suya
+            # propia, o las que el Master le haya asignado); un Ejecutivo
+            # restringido por el Master solo ve sus campanas asignadas en
+            # el desplegable; Master no tiene restriccion. Al editar un
+            # agente ya existente se muestra su campana actual (la tabla ya
+            # garantiza que esta dentro del alcance de quien edita).
+            campanas_permitidas, campana_bloqueada, valor_por_defecto = self._alcance_campana_creacion()
+            valor_inicial_campana = registro.get("Campana", "") if registro else valor_por_defecto
             var_campana = self._construir_selector_campana(
-                card, dlg, registro.get("Campana", "") if registro else "")
+                card, dlg, valor_inicial_campana,
+                campanas_permitidas=campanas_permitidas, bloqueada=campana_bloqueada)
             etiqueta_clave = "Contrasena generica inicial" if modo == "nuevo" else "Nueva contrasena (opcional)"
             e_clave = campo(etiqueta_clave, "")
             e_clave.configure(show="*")
@@ -4116,6 +4161,23 @@ class MDYCallReminderApp:
                     messagebox.showerror("Permiso denegado",
                                          "Solo una cuenta Master puede crear o editar cuentas Ejecutivo o Master.",
                                          parent=dlg)
+                    return
+                # Defensa en profundidad: el desplegable ya restringe esto
+                # (bloqueado o con opciones limitadas), pero se revalida aca
+                # por si acaso.
+                if campana_bloqueada and campana_v != valor_por_defecto:
+                    messagebox.showerror("Permiso denegado",
+                                         "Solo puedes crear/editar cuentas de tu(s) campana(s) asignada(s).",
+                                         parent=dlg)
+                    return
+                if (campanas_permitidas is not None
+                        and campana_v.lower() not in {c.strip().lower() for c in campanas_permitidas}):
+                    messagebox.showerror("Permiso denegado",
+                                         "Solo puedes crear/editar cuentas de tus campanas asignadas.", parent=dlg)
+                    return
+                if registro is not None and rol_de_registro(registro) == ROL_MASTER and self.rol_actual != ROL_MASTER:
+                    messagebox.showerror("Permiso denegado",
+                                         "Solo una cuenta Master puede modificar un perfil Master.", parent=dlg)
                     return
                 campanas_asignadas_v = obtener_campanas_asignadas() if obtener_campanas_asignadas else None
                 if modo == "nuevo":
@@ -4157,6 +4219,10 @@ class MDYCallReminderApp:
             fila, registro = buscar_agente(self.worksheet_agentes, usuario)
             if registro is None:
                 messagebox.showerror("Error", "No se encontro el agente.", parent=win)
+                return
+            if rol_de_registro(registro) == ROL_MASTER and self.rol_actual != ROL_MASTER:
+                messagebox.showerror("Permiso denegado",
+                                     "Solo una cuenta Master puede ver o modificar un perfil Master.", parent=win)
                 return
             dialogo_agente("editar", registro=registro, fila=fila)
         def eliminar_agente_seleccionado():
@@ -5158,6 +5224,17 @@ class MDYCallReminderApp:
         icono_sidebar_en(cont_submenu, "plus", self.abrir_alta_personal)
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
+        if self.rol_actual == ROL_SUPERVISOR:
+            # El Supervisor no tiene acceso al panel de Configuracion
+            # completo (eso sigue siendo exclusivo de Ejecutivo/Master),
+            # pero si puede gestionar el personal de su propia campana -
+            # "Gestionar agentes" ya filtra la tabla y bloquea la campana
+            # segun quien la abre, asi que es seguro darle este atajo.
+            ctk.CTkButton(
+                sidebar, text="", command=self.abrir_gestion_agentes, width=40, height=40, corner_radius=12,
+                fg_color="transparent", hover_color=COLORS["card_alt"],
+                image=ctk_icono("user", COLORS["text_muted"], 18), bg_color=COLORS["card"],
+            ).pack(pady=(5, 2))
         if self.rol_actual in (ROL_EJECUTIVO, ROL_MASTER):
             # Unico acceso a "Configuracion" (Gestionar agentes, permisos,
             # etc.) desde esta pantalla - antes no existia ninguno aqui, la
@@ -6058,9 +6135,10 @@ class MDYCallReminderApp:
             return e
         e_usuario = campo("Usuario")
         e_nombre = campo("Nombre completo")
-        _campana_activa_actual = self._campana_activa()
-        valor_inicial_campana = _campana_activa_actual if isinstance(_campana_activa_actual, str) else ""
-        var_campana = self._construir_selector_campana(card, dlg, valor_inicial_campana)
+        campanas_permitidas, campana_bloqueada, valor_inicial_campana = self._alcance_campana_creacion()
+        var_campana = self._construir_selector_campana(
+            card, dlg, valor_inicial_campana,
+            campanas_permitidas=campanas_permitidas, bloqueada=campana_bloqueada)
         e_clave = campo("Contrasena generica inicial")
         e_clave.configure(show="*")
         tk.Label(card, text="Debera cambiarla en su primer inicio de sesion.",
@@ -6089,6 +6167,15 @@ class MDYCallReminderApp:
                 messagebox.showerror("Permiso denegado",
                                      "Solo una cuenta Master puede crear cuentas Ejecutivo o Master.",
                                      parent=dlg)
+                return
+            if campana_bloqueada and campana_v != valor_inicial_campana:
+                messagebox.showerror("Permiso denegado",
+                                     "Solo puedes crear cuentas de tu(s) campana(s) asignada(s).", parent=dlg)
+                return
+            if (campanas_permitidas is not None
+                    and campana_v.lower() not in {c.strip().lower() for c in campanas_permitidas}):
+                messagebox.showerror("Permiso denegado",
+                                     "Solo puedes crear cuentas de tus campanas asignadas.", parent=dlg)
                 return
             fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila_existente is not None:
