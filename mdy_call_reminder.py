@@ -4746,21 +4746,25 @@ class MDYCallReminderApp:
 
     def _abrir_panel_configuracion(self, solo_categoria=None):
         """solo_categoria: si se da (ej. "voz"), el panel muestra
-        directamente esa categoria sin la grilla de navegacion ni las
-        demas - pensado para darle al Agente un acceso propio, sin
+        directamente esa categoria sin la barra lateral de navegacion ni
+        las demas - pensado para darle al Agente un acceso propio, sin
         credenciales de administrador, a solo su parte de la
         configuracion (la sensibilidad de deteccion de voz), sin
         exponerle el resto (gestion de agentes, proceso/ventana
         restringidos, etc). None (el uso de siempre, desde el panel de
-        administracion) muestra las 6 categorias completas."""
+        administracion) muestra las 6 categorias completas con una barra
+        lateral de navegacion persistente (Alertas, Deteccion de voz,
+        Semaforo, Avisos, Sistema, Agentes) en vez de la grilla de
+        tarjetas de antes que habia que tocar para entrar al detalle."""
         panel = tk.Toplevel(self.root)
         _titulos_cat_ventana = {"alertas": "alertas", "voz": "voz", "semaforo": "semaforo",
                                 "agentes": "agentes", "avisos": "avisos", "sistema": "sistema"}
         panel.title("Configuracion - MDY Call Reminder" if not solo_categoria
                    else f"Configuracion de {_titulos_cat_ventana.get(solo_categoria, solo_categoria)} - MDY Call Reminder")
         panel.configure(bg=COLORS["bg"])
-        ancho_p, alto_p = (560, 460) if solo_categoria else (560, 700)
-        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=380 if solo_categoria else 480,
+        ancho_p, alto_p = (560, 460) if solo_categoria else (900, 640)
+        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480 if solo_categoria else 760,
+                          alto_min=380 if solo_categoria else 480,
                           centrar_en=self.root)
         panel.grab_set()
         # La barra de titulo propia (isotipo + "Configuracion - MDY Call
@@ -4769,27 +4773,42 @@ class MDYCallReminderApp:
         # segundo boton "X" - quedaba duplicado, se saco.
         body_wrap = tk.Frame(panel, bg=COLORS["bg_panel"])
         body_wrap.pack(fill="both", expand=True)
-        canvas_scroll = tk.Canvas(body_wrap, bg=COLORS["bg_panel"], highlightthickness=0)
-        scrollbar = ttk.Scrollbar(body_wrap, orient="vertical", command=canvas_scroll.yview)
-        contenedor = tk.Frame(canvas_scroll, bg=COLORS["bg_panel"])
-        contenedor.bind("<Configure>", lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")))
-        _id_ventana_canvas = canvas_scroll.create_window((0, 0), window=contenedor, anchor="nw", width=ancho_p - 18)
-        canvas_scroll.bind("<Configure>", lambda e: canvas_scroll.itemconfig(_id_ventana_canvas, width=max(e.width - 18, 200)))
-        canvas_scroll.configure(yscrollcommand=scrollbar.set)
-        canvas_scroll.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-        def _rueda_mouse(event):
-            canvas_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
-        canvas_scroll.bind_all("<MouseWheel>", _rueda_mouse)
 
         # -------------------------------------------------
-        # Navegacion tipo tarjetas: una grilla de categorias con
-        # vista previa en vivo (se nota de un vistazo que esta
-        # activado, sin necesidad de abrirla) y, al tocar una, su
-        # vista de detalle con los campos editables de siempre.
+        # Navegacion: barra lateral fija con una fila por categoria (en
+        # vez de la vieja grilla de tarjetas que habia que tocar para
+        # entrar al detalle) + una columna de contenido con su propio
+        # encabezado (titulo + subtitulo de la seccion activa) y el
+        # cuerpo con scroll de esa seccion. En modo solo_categoria no hay
+        # nada entre que navegar, asi que se omite la barra lateral por
+        # completo y la columna de contenido ocupa toda la ventana,
+        # igual que el modo restringido de siempre.
         # -------------------------------------------------
-        vista_grid = tk.Frame(contenedor, bg=COLORS["bg_panel"])
-        vista_detalle = tk.Frame(contenedor, bg=COLORS["bg_panel"])
+        if not solo_categoria:
+            sidebar = tk.Frame(body_wrap, width=208, bg=COLORS["card_alt"])
+            sidebar.pack(side="left", fill="y")
+            sidebar.pack_propagate(False)
+
+        columna_contenido = tk.Frame(body_wrap, bg=COLORS["bg_panel"])
+        columna_contenido.pack(side="left", fill="both", expand=True)
+
+        if not solo_categoria:
+            encabezado_seccion = tk.Frame(columna_contenido, bg=COLORS["bg_panel"])
+            encabezado_seccion.pack(fill="x", padx=22, pady=(18, 2))
+            lbl_titulo_seccion = tk.Label(encabezado_seccion, text="", bg=COLORS["bg_panel"],
+                                          fg=COLORS["text"], font=("Segoe UI", 14, "bold"))
+            lbl_titulo_seccion.pack(anchor="w")
+            lbl_subtitulo_seccion = tk.Label(encabezado_seccion, text="", bg=COLORS["bg_panel"],
+                                             fg=COLORS["text_dim"], font=FONT_LABEL)
+            lbl_subtitulo_seccion.pack(anchor="w", pady=(2, 0))
+        else:
+            etiqueta_volver_titulo = tk.Label(columna_contenido, text="", bg=COLORS["bg_panel"],
+                                              fg=COLORS["text"], font=FONT_LABEL_BOLD)
+            etiqueta_volver_titulo.pack(anchor="w", padx=18, pady=(14, 6))
+
+        area_scroll = ctk.CTkScrollableFrame(columna_contenido, fg_color=COLORS["bg_panel"], corner_radius=0)
+        area_scroll.pack(fill="both", expand=True, padx=(18, 10), pady=(0, 8))
+        vista_detalle = area_scroll
 
         def tarjeta(parent, titulo_seccion, icono="settings"):
             wrap = tk.Frame(parent, bg=COLORS["bg_panel"])
@@ -4872,11 +4891,6 @@ class MDYCallReminderApp:
                 def get(self):
                     return _nivel_a_valor(estado["nivel"])
             return _ControlBarras()
-        def _nivel_voz_previsualizacion(v, n_barras=5, minimo=0.001, maximo=0.05):
-            v = max(minimo, min(maximo, v))
-            ratio = math.log(v / maximo) / math.log(minimo / maximo)
-            return max(1, min(n_barras, round(1 + ratio * (n_barras - 1))))
-
         # ---- categoria: ALERTAS ----
         cat_alertas = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
         card_tiempos = tarjeta(cat_alertas, "TIEMPOS DE ALERTA", icono="clock")
@@ -4998,18 +5012,11 @@ class MDYCallReminderApp:
         var_autoarranque = fila_check(card_admin, "Iniciar automaticamente con Windows", self.cfg.get("autoarranque", True))
 
         # -------------------------------------------------
-        # Grilla de entrada: 6 tarjetas con vista previa en vivo
+        # Barra lateral de navegacion: una fila por categoria, siempre
+        # visible (a diferencia de la vieja grilla que habia que tocar
+        # para entrar al detalle). Reemplaza tambien el viejo boton
+        # "< Volver": ahora todas las secciones estan a un clic entre si.
         # -------------------------------------------------
-        tk.Frame(vista_grid, bg=COLORS["bg_panel"], height=14).pack(fill="x")
-        tk.Label(vista_grid, text="Estado actual", bg=COLORS["bg_panel"], fg=COLORS["text"],
-                 font=FONT_LABEL_BOLD).pack(anchor="w", padx=18)
-        tk.Label(vista_grid, text="Toca una tarjeta para ver o cambiar sus opciones.",
-                 bg=COLORS["bg_panel"], fg=COLORS["text_dim"], font=FONT_SMALL).pack(anchor="w", padx=18, pady=(2, 10))
-        rejilla = tk.Frame(vista_grid, bg=COLORS["bg_panel"])
-        rejilla.pack(fill="x", padx=14, pady=(0, 14))
-        rejilla.grid_columnconfigure(0, weight=1, uniform="tile")
-        rejilla.grid_columnconfigure(1, weight=1, uniform="tile")
-
         marcos_categoria = {
             "alertas": cat_alertas, "voz": cat_voz, "semaforo": cat_semaforo,
             "agentes": cat_agentes, "avisos": cat_avisos, "sistema": cat_sistema,
@@ -5018,211 +5025,83 @@ class MDYCallReminderApp:
             "alertas": "Alertas", "voz": "Deteccion de voz", "semaforo": "Semaforo de pendientes",
             "agentes": "Agentes", "avisos": "Notificaciones", "sistema": "Sistema",
         }
+        subtitulos_categoria = {
+            "alertas": "Tiempos antes de marcar un silencio como alerta o critico.",
+            "voz": "Sensibilidad del microfono propio y del cliente.",
+            "semaforo": "Cuando un pendiente pasa de verde a amarillo a rojo.",
+            "agentes": "Crear, editar o eliminar los usuarios de los agentes.",
+            "avisos": "Como se notifica una alerta: pop-up, sonido, vibracion.",
+            "sistema": "Proceso monitoreado e inicio automatico con Windows.",
+        }
 
-        def mostrar_grid():
-            _actualizar_previsualizaciones()
-            vista_detalle.pack_forget()
-            vista_grid.pack(fill="both", expand=True)
+        seccion_activa = {"id": None}
+        actualizadores_nav = []
 
         def mostrar_categoria(nombre):
-            vista_grid.pack_forget()
             for marco in marcos_categoria.values():
                 marco.pack_forget()
-            etiqueta_volver_titulo.configure(text=titulos_categoria[nombre])
             marcos_categoria[nombre].pack(fill="both", expand=True)
-            vista_detalle.pack(fill="both", expand=True)
-            canvas_scroll.yview_moveto(0)
-
-        barra_volver = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        barra_volver.pack(fill="x", padx=18, pady=(14, 6))
-        if not solo_categoria:
-            # En modo restringido (solo_categoria) no hay grilla a la que
-            # volver - esta es la unica categoria visible, asi que no
-            # tiene sentido un boton "< Volver" que le mostraria al
-            # Agente el resto de las categorias que no deberia ver.
-            boton_moderno(barra_volver, "< Volver", mostrar_grid, primario=False, ancho=10).pack(side="left")
-        etiqueta_volver_titulo = tk.Label(barra_volver, text="", bg=COLORS["bg_panel"], fg=COLORS["text"],
-                                          font=FONT_LABEL_BOLD)
-        etiqueta_volver_titulo.pack(side="left", padx=(10 if not solo_categoria else 0, 0))
-
-        def _vincular_click(widget, nombre):
-            def _click(_e=None, n=nombre):
-                mostrar_categoria(n)
-            try:
-                widget.configure(cursor="hand2")
-            except Exception:
-                pass
-            widget.bind("<Button-1>", _click)
-            for hijo in widget.winfo_children():
-                _vincular_click(hijo, nombre)
-
-        def _tile(nombre, titulo, icono, fila, columna):
-            """Tarjeta de la grilla de "Estado actual", rediseñada para que
-            se sienta como un boton fisico de verdad en vez de un bloque de
-            color plano: esquinas redondeadas + una sombra propia detras
-            (corrida hacia abajo-derecha) + un bisel de 2px encima (mas
-            claro arriba, mas oscuro abajo) que da sensacion de volumen.
-            Mismo truco de piezas superpuestas con .place() que
-            boton_moderno(), en proporcion al tamano final de la celda de
-            la grilla (asi la columna sigue repartiendose en partes iguales
-            entre ambas tarjetas de cada fila, gracias a uniform="tile")."""
-            alto_tile = 96
-            radio_tile = 16
-            margen_sombra = 3
-            exterior = tk.Frame(rejilla, bg=COLORS["bg_panel"], height=alto_tile)
-            exterior.grid(row=fila, column=columna, padx=6, pady=6, sticky="nsew")
-
-            color_sombra = _mezclar_color(COLORS["bg_panel"], "#000000", 0.22)
-            sombra = ctk.CTkFrame(exterior, corner_radius=radio_tile, fg_color=color_sombra,
-                                  border_width=0, bg_color=COLORS["bg_panel"])
-            sombra.place(x=margen_sombra, y=margen_sombra + 1)
-
-            card_ext, card = tarjeta_redondeada(exterior, COLORS["bg_panel"], COLORS["card"], radio=radio_tile)
-            # Sin esto, el tamano de card_ext se recalcula solo a partir de
-            # su contenido empacado adentro (el "interior" de
-            # tarjeta_redondeada) cada vez que Tk revisa la geometria,
-            # pisando por encima cualquier .configure(width=, height=) que
-            # se le haga mas abajo - la tarjeta quedaba encogida a su
-            # contenido en vez de ocupar toda la celda de la grilla.
-            card_ext.pack_propagate(False)
-            card_ext.place(x=0, y=0)
-
-            def _reajustar_tile(_evento=None, _exterior=exterior, _sombra=sombra, _card_ext=card_ext):
-                # CTkFrame no acepta un tamano relativo (relwidth/relheight)
-                # por .place() como los Frame nativos de Tk - hay que
-                # reasignarle el tamano a mano via .configure() cada vez
-                # que la celda de la grilla cambia de tamano (la ventana de
-                # configuracion es redimensionable).
-                ancho_total = _exterior.winfo_width()
-                alto_total = _exterior.winfo_height()
-                if ancho_total <= margen_sombra or alto_total <= margen_sombra + 1:
-                    return
-                try:
-                    _sombra.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
-                    _card_ext.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
-                except Exception:
-                    pass
-            exterior.bind("<Configure>", _reajustar_tile)
-
-            franja_luz = tk.Frame(card, bg=_mezclar_color(COLORS["card"], "#FFFFFF", 0.35))
-            franja_luz.place(relx=0, x=radio_tile, rely=0, y=2,
-                            relwidth=1.0, width=-(2 * radio_tile), height=2)
-            franja_sombra_int = tk.Frame(card, bg=_mezclar_color(COLORS["card"], "#000000", 0.12))
-            franja_sombra_int.place(relx=0, x=radio_tile, rely=1.0, y=-3,
-                                   relwidth=1.0, width=-(2 * radio_tile), height=2)
-
-            cab = tk.Frame(card, bg=COLORS["card"])
-            cab.pack(fill="x", padx=12, pady=(12, 2))
-            insignia_icono(cab, icono, tam_caja=24, tam_icono=14, bg_caja=COLORS["accent_dark"],
-                          color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
-            tk.Label(cab, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
-                     font=("Segoe UI", 10, "bold")).pack(side="left", padx=6)
-            contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=2)
-            contenido.pack(fill="both", expand=True, pady=(0, 10))
-            return contenido, card_ext
-
-        # -- tile Alertas --
-        cont_alertas, ext_alertas = _tile("alertas", "Alertas", "clock", 0, 0)
-        lbl_prev_alertas = tk.Label(cont_alertas, text="", bg=COLORS["card"], fg=COLORS["accent"],
-                                    font=("Segoe UI", 12, "bold"))
-        lbl_prev_alertas.pack(anchor="w")
-        tk.Label(cont_alertas, text="1ra alerta -> critico", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
-
-        # -- tile Voz --
-        cont_voz, ext_voz = _tile("voz", "Voz", "phone", 0, 1)
-        fila_mini_voz = tk.Frame(cont_voz, bg=COLORS["card"])
-        fila_mini_voz.pack(anchor="w", pady=(2, 2))
-        barras_mini_voz = []
-        for _i in range(5):
-            b = tk.Frame(fila_mini_voz, bg=COLORS["border_light"], width=8, height=8 + _i * 3)
-            b.pack(side="left", padx=1, anchor="s")
-            b.pack_propagate(False)
-            barras_mini_voz.append(b)
-        tk.Label(cont_voz, text="Sensibilidad del agente", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
-
-        # -- tile Semaforo --
-        cont_semaforo, ext_semaforo = _tile("semaforo", "Semaforo", "alert", 1, 0)
-        fila_puntos_semaforo = tk.Frame(cont_semaforo, bg=COLORS["card"])
-        fila_puntos_semaforo.pack(anchor="w", pady=(2, 2))
-        for _color in (COLORS["semaforo_verde"], COLORS["semaforo_amarillo"], COLORS["semaforo_rojo"]):
-            _punto = tk.Frame(fila_puntos_semaforo, bg=_color, width=14, height=14)
-            _punto.pack(side="left", padx=2)
-            _punto.pack_propagate(False)
-        lbl_prev_semaforo = tk.Label(cont_semaforo, text="", bg=COLORS["card"],
-                                     fg=COLORS["text_muted"], font=("Segoe UI", 8))
-        lbl_prev_semaforo.pack(anchor="w")
-
-        # -- tile Agentes --
-        cont_agentes, ext_agentes = _tile("agentes", "Agentes", "user", 1, 1)
-        lbl_prev_agentes = tk.Label(cont_agentes, text="Gestionar", bg=COLORS["card"], fg=COLORS["accent"],
-                                    font=("Segoe UI", 12, "bold"))
-        lbl_prev_agentes.pack(anchor="w")
-        tk.Label(cont_agentes, text="usuarios de agentes", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
-
-        # -- tile Avisos --
-        cont_avisos, ext_avisos = _tile("avisos", "Avisos", "bell", 2, 0)
-        fila_puntos_avisos = tk.Frame(cont_avisos, bg=COLORS["card"])
-        fila_puntos_avisos.pack(anchor="w", pady=(2, 2))
-        puntos_avisos = []
-        for _etiqueta in ("Pop-up", "Sonido", "Vibra"):
-            _columna_punto = tk.Frame(fila_puntos_avisos, bg=COLORS["card"])
-            _columna_punto.pack(side="left", padx=(0, 8))
-            _punto = tk.Frame(_columna_punto, bg=COLORS["border_light"], width=12, height=12)
-            _punto.pack()
-            _punto.pack_propagate(False)
-            tk.Label(_columna_punto, text=_etiqueta, bg=COLORS["card"], fg=COLORS["text_muted"],
-                     font=("Segoe UI", 7)).pack()
-            puntos_avisos.append(_punto)
-
-        # -- tile Sistema --
-        cont_sistema, ext_sistema = _tile("sistema", "Sistema", "lock", 2, 1)
-        lbl_prev_sistema = tk.Label(cont_sistema, text="", bg=COLORS["card"], fg=COLORS["text_dim"],
-                                    font=("Segoe UI", 8), wraplength=180, justify="left")
-        lbl_prev_sistema.pack(anchor="w")
-
-        for _ext, _nombre in ((ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
-                               (ext_agentes, "agentes"), (ext_avisos, "avisos"), (ext_sistema, "sistema")):
-            _vincular_click(_ext, _nombre)
-
-        def _actualizar_previsualizaciones():
-            try:
-                lbl_prev_alertas.configure(text=f"{e_primera.get()}s -> {e_critico.get()}s")
-            except Exception:
-                lbl_prev_alertas.configure(text="--")
-            nivel_voz = _nivel_voz_previsualizacion(ctrl_sensibilidad_agente.get())
-            for i, b in enumerate(barras_mini_voz, start=1):
-                b.configure(bg=COLORS["accent"] if i <= nivel_voz else COLORS["border_light"])
-            try:
-                lbl_prev_semaforo.configure(text=f"{e_verde.get()}min / {e_amarillo.get()}min")
-            except Exception:
-                lbl_prev_semaforo.configure(text="--")
-            for punto, activo in zip(puntos_avisos, (var_popup.get(), var_sonido.get(), var_vibracion.get())):
-                punto.configure(bg=COLORS["accent"] if activo else COLORS["border_light"])
-            proceso_v = combo_proceso.get().strip()
-            url_v = combo_url.get().strip()
-            if not proceso_v and not url_v:
-                lbl_prev_sistema.configure(text="Sin restriccion de proceso ni ventana")
+            seccion_activa["id"] = nombre
+            if not solo_categoria:
+                lbl_titulo_seccion.configure(text=titulos_categoria[nombre])
+                lbl_subtitulo_seccion.configure(text=subtitulos_categoria[nombre])
+                for actualizar in actualizadores_nav:
+                    actualizar()
             else:
-                partes = []
-                if proceso_v:
-                    partes.append(f"Proceso: {proceso_v}")
-                if url_v:
-                    partes.append(f"Ventana: {url_v}")
-                lbl_prev_sistema.configure(text=" | ".join(partes))
-
-        def _cargar_conteo_agentes():
-            if self.worksheet_agentes is None:
-                lbl_prev_agentes.configure(text="Sin conexion")
-                return
+                etiqueta_volver_titulo.configure(text=titulos_categoria.get(nombre, nombre))
             try:
-                total = len(listar_agentes(self.worksheet_agentes, campana=self._campana_activa()))
-                lbl_prev_agentes.configure(text=f"{total} activos")
+                area_scroll._parent_canvas.yview_moveto(0)
             except Exception:
                 pass
-        panel.after(150, _cargar_conteo_agentes)
+
+        if not solo_categoria:
+            tk.Label(sidebar, text="PANEL DE ADMINISTRACION", bg=COLORS["card_alt"],
+                     fg=COLORS["text_muted"], font=("Segoe UI", 9, "bold")).pack(
+                anchor="w", padx=18, pady=(18, 10))
+
+            def _fila_nav(icono, etiqueta, id_seccion):
+                fila = tk.Frame(sidebar, bg=COLORS["card_alt"], cursor="hand2")
+                fila.pack(fill="x", padx=8, pady=1)
+                badge = insignia_icono(fila, icono, tam_caja=30, tam_icono=15, bg_caja=COLORS["card"],
+                                      color_icono=COLORS["accent"], bg_exterior=COLORS["card_alt"])
+                badge.pack(side="left", padx=(4, 10), pady=6)
+                etq = tk.Label(fila, text=etiqueta, bg=COLORS["card_alt"], fg=COLORS["text"],
+                              font=FONT_LABEL_BOLD)
+                etq.pack(side="left")
+
+                def _pintar(bg):
+                    fila.configure(bg=bg)
+                    etq.configure(bg=bg)
+                    badge.configure(bg_color=bg)
+
+                def _actualizar_estado():
+                    _pintar(COLORS["card_selected"] if seccion_activa["id"] == id_seccion
+                           else COLORS["card_alt"])
+
+                def _entrar(_e=None):
+                    if seccion_activa["id"] != id_seccion:
+                        _pintar(COLORS["card_hover"])
+
+                def _salir(_e=None):
+                    _actualizar_estado()
+
+                def _click(_e=None):
+                    mostrar_categoria(id_seccion)
+
+                for w_ in (fila, etq):
+                    w_.bind("<Enter>", _entrar)
+                    w_.bind("<Leave>", _salir)
+                    w_.bind("<Button-1>", _click)
+                _actualizar_estado()
+                return _actualizar_estado
+
+            for id_seccion, icono in (("alertas", "clock"), ("voz", "phone"), ("semaforo", "alert"),
+                                      ("avisos", "bell"), ("sistema", "lock"), ("agentes", "user")):
+                actualizadores_nav.append(_fila_nav(icono, titulos_categoria[id_seccion], id_seccion))
+
+            tk.Label(sidebar, text="Los cambios pendientes se envian a los\nagentes conectados al aplicar.",
+                     bg=COLORS["card_alt"], fg=COLORS["text_muted"], font=("Segoe UI", 8),
+                     justify="left", wraplength=180).pack(side="bottom", anchor="w", padx=16, pady=(0, 16))
 
         # categorias_guardado: que campos toca "Guardar configuracion" al
         # apretarlo. En modo restringido (solo_categoria) solo se tocan
@@ -5234,15 +5113,8 @@ class MDYCallReminderApp:
         categorias_guardado = ({"alertas", "voz", "semaforo", "avisos", "sistema"}
                                if not solo_categoria else {solo_categoria})
 
-        if solo_categoria:
-            etiqueta_volver_titulo.configure(text=titulos_categoria.get(solo_categoria, solo_categoria))
-            marcos_categoria[solo_categoria].pack(fill="both", expand=True)
-            vista_detalle.pack(fill="both", expand=True)
-        else:
-            _actualizar_previsualizaciones()
-            vista_grid.pack(fill="both", expand=True)
+        mostrar_categoria(solo_categoria if solo_categoria else "alertas")
 
-        tk.Frame(contenedor, bg=COLORS["bg_panel"], height=18).pack(fill="x")
         def guardar():
             try:
                 if "alertas" in categorias_guardado:
@@ -5279,16 +5151,12 @@ class MDYCallReminderApp:
             if hasattr(self, "barra_tiempo"):
                 self.barra_tiempo.configure(maximum=max(self.cfg["tiempo_critico_seg"], 1))
             messagebox.showinfo("Configuracion", "Cambios guardados correctamente.")
-            canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
         footer = tk.Frame(panel, bg=COLORS["status_bar"], height=58)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
         boton_moderno(footer, "Guardar configuracion", guardar, primario=True, ancho=30, icono="check").pack(pady=11, padx=20, fill="x")
-        def _al_cerrar():
-            canvas_scroll.unbind_all("<MouseWheel>")
-            panel.destroy()
-        panel.protocol("WM_DELETE_WINDOW", _al_cerrar)
+        panel.protocol("WM_DELETE_WINDOW", panel.destroy)
 
     # -------------------------------------------------
     # GESTION DE AGENTES
