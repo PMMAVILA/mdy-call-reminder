@@ -3941,9 +3941,18 @@ class MDYCallReminderApp:
         def _rueda_mouse(event):
             canvas_scroll.yview_scroll(int(-1 * (event.delta / 120)), "units")
         canvas_scroll.bind_all("<MouseWheel>", _rueda_mouse)
-        tk.Frame(contenedor, bg=COLORS["bg_panel"], height=14).pack(fill="x")
-        def tarjeta(titulo_seccion, icono="settings"):
-            wrap = tk.Frame(contenedor, bg=COLORS["bg_panel"])
+
+        # -------------------------------------------------
+        # Navegacion tipo tarjetas: una grilla de categorias con
+        # vista previa en vivo (se nota de un vistazo que esta
+        # activado, sin necesidad de abrirla) y, al tocar una, su
+        # vista de detalle con los campos editables de siempre.
+        # -------------------------------------------------
+        vista_grid = tk.Frame(contenedor, bg=COLORS["bg_panel"])
+        vista_detalle = tk.Frame(contenedor, bg=COLORS["bg_panel"])
+
+        def tarjeta(parent, titulo_seccion, icono="settings"):
+            wrap = tk.Frame(parent, bg=COLORS["bg_panel"])
             wrap.pack(fill="x", padx=18, pady=(6, 4))
             card_ext, card = tarjeta_redondeada(wrap, COLORS["bg_panel"], COLORS["card"], radio=16)
             card_ext.pack(fill="x")
@@ -4020,24 +4029,21 @@ class MDYCallReminderApp:
                 def get(self):
                     return _nivel_a_valor(estado["nivel"])
             return _ControlBarras()
-        card_tiempos = tarjeta("TIEMPOS DE ALERTA", icono="clock")
+        def _nivel_voz_previsualizacion(v, n_barras=5, minimo=0.001, maximo=0.05):
+            v = max(minimo, min(maximo, v))
+            ratio = math.log(v / maximo) / math.log(minimo / maximo)
+            return max(1, min(n_barras, round(1 + ratio * (n_barras - 1))))
+
+        # ---- categoria: ALERTAS ----
+        cat_alertas = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        card_tiempos = tarjeta(cat_alertas, "TIEMPOS DE ALERTA", icono="clock")
         e_primera = fila_numero(card_tiempos, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
         e_critico = fila_numero(card_tiempos, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
         e_loop_critico = fila_numero(card_tiempos, "Repetir alerta critica cada (segundos)",
                                      self.cfg.get("loop_alerta_critica_seg", 30))
         e_gracia = fila_numero(card_tiempos, "Espera antes de empezar a contar (segundos)",
                                self.cfg.get("tiempo_espera_inicio_conteo", 10))
-        card_sensibilidad = tarjeta("DETECCION DE VOZ", icono="phone")
-        ctrl_sensibilidad_agente = fila_sensibilidad(
-            card_sensibilidad, "Sensibilidad de voz del agente (microfono)",
-            self.cfg.get("umbral_silencio", 0.012))
-        ctrl_sensibilidad_cliente = fila_sensibilidad(
-            card_sensibilidad, "Sensibilidad de voz del cliente (audifono)",
-            self.cfg.get("umbral_silencio_cliente", self.cfg.get("umbral_silencio", 0.012)))
-        var_deteccion_audifono = fila_check(card_sensibilidad,
-                                            "Detectar audifono para evitar falsas alertas (cliente hablando)",
-                                            self.cfg.get("usar_deteccion_audifono", True))
-        card_tiempos_mute = tarjeta("TIEMPOS DE ALERTA DE MUTE", icono="clock")
+        card_tiempos_mute = tarjeta(cat_alertas, "TIEMPOS DE ALERTA DE MUTE", icono="clock")
         e_mute_primera = fila_numero(card_tiempos_mute, "Primera alerta (segundos)",
                                      self.cfg.get("mute_primera_alerta_seg", 120))
         e_mute_critico = fila_numero(card_tiempos_mute, "Tiempo critico (segundos)",
@@ -4047,12 +4053,30 @@ class MDYCallReminderApp:
         if not PYCAW_AVAILABLE:
             tk.Label(card_tiempos_mute, text="Falta instalar pycaw/comtypes: la deteccion de mute esta desactivada.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w", pady=(6, 0))
-        # NUEVO: semaforo
-        card_semaforo = tarjeta("SEMAFORO DE PENDIENTES", icono="alert")
+
+        # ---- categoria: VOZ ----
+        cat_voz = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        card_sensibilidad = tarjeta(cat_voz, "DETECCION DE VOZ", icono="phone")
+        ctrl_sensibilidad_agente = fila_sensibilidad(
+            card_sensibilidad, "Sensibilidad de voz del agente (microfono)",
+            self.cfg.get("umbral_silencio", 0.012))
+        ctrl_sensibilidad_cliente = fila_sensibilidad(
+            card_sensibilidad, "Sensibilidad de voz del cliente (audifono)",
+            self.cfg.get("umbral_silencio_cliente", self.cfg.get("umbral_silencio", 0.012)))
+        var_deteccion_audifono = fila_check(card_sensibilidad,
+                                            "Detectar audifono para evitar falsas alertas (cliente hablando)",
+                                            self.cfg.get("usar_deteccion_audifono", True))
+
+        # ---- categoria: SEMAFORO ----
+        cat_semaforo = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        card_semaforo = tarjeta(cat_semaforo, "SEMAFORO DE PENDIENTES", icono="alert")
         e_verde = fila_numero(card_semaforo, "Verde: falta mas de (minutos)", self.cfg.get("semaforo_verde_min", 30))
         e_amarillo = fila_numero(card_semaforo, "Amarillo: falta mas de (minutos, 0 = solo rojo si vencio)",
                                  self.cfg.get("semaforo_amarillo_min", 0))
-        card_agentes = tarjeta("AGENTES", icono="user")
+
+        # ---- categoria: AGENTES ----
+        cat_agentes = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        card_agentes = tarjeta(cat_agentes, "AGENTES", icono="user")
         tk.Label(card_agentes, text="Crea, edita o elimina los usuarios de los agentes.",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 10))
         boton_moderno(card_agentes, "Gestionar agentes", self.abrir_gestion_agentes,
@@ -4060,11 +4084,17 @@ class MDYCallReminderApp:
         if self.worksheet_agentes is None:
             tk.Label(card_agentes, text="Sin conexion a la hoja de agentes.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w")
-        card_notif = tarjeta("NOTIFICACIONES", icono="bell")
+
+        # ---- categoria: AVISOS ----
+        cat_avisos = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        card_notif = tarjeta(cat_avisos, "NOTIFICACIONES", icono="bell")
         var_popup = fila_check(card_notif, "Mensaje pop-up activado", self.cfg["popup_activado"])
         var_sonido = fila_check(card_notif, "Sonido activado", self.cfg["sonido_activado"])
         var_vibracion = fila_check(card_notif, "Vibracion activada", self.cfg["vibracion_activada"])
-        card_proceso = tarjeta("PROCESO A MONITOREAR")
+
+        # ---- categoria: SISTEMA ----
+        cat_sistema = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        card_proceso = tarjeta(cat_sistema, "PROCESO A MONITOREAR")
         tk.Label(card_proceso, text="Selecciona de la lista de procesos en ejecucion",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         procesos_disponibles = listar_procesos_activos()
@@ -4107,7 +4137,7 @@ class MDYCallReminderApp:
         boton_moderno(card_proceso, "Detectar usando el microfono ahora",
                      detectar_proceso_por_microfono, primario=True, ancho=30,
                      icono="phone").pack(fill="x", pady=(4, 2))
-        card_url = tarjeta("PAGINA O VENTANA PERMITIDA")
+        card_url = tarjeta(cat_sistema, "PAGINA O VENTANA PERMITIDA")
         tk.Label(card_url, text="Selecciona de las ventanas abiertas actualmente",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         ventanas_disponibles = listar_titulos_ventana()
@@ -4118,11 +4148,185 @@ class MDYCallReminderApp:
         def refrescar_ventanas():
             combo_url["values"] = listar_titulos_ventana()
         boton_moderno(card_url, "Actualizar lista", refrescar_ventanas, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
-        card_admin = tarjeta("INICIO AUTOMATICO")
+        card_admin = tarjeta(cat_sistema, "INICIO AUTOMATICO")
         tk.Label(card_admin, text="El acceso de administrador ya no usa un usuario/clave local: "
                  "se valida contra una cuenta con rol Ejecutivo de la hoja de agentes.",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 6))
         var_autoarranque = fila_check(card_admin, "Iniciar automaticamente con Windows", self.cfg.get("autoarranque", True))
+
+        # -------------------------------------------------
+        # Grilla de entrada: 6 tarjetas con vista previa en vivo
+        # -------------------------------------------------
+        tk.Frame(vista_grid, bg=COLORS["bg_panel"], height=14).pack(fill="x")
+        tk.Label(vista_grid, text="Estado actual", bg=COLORS["bg_panel"], fg=COLORS["text"],
+                 font=FONT_LABEL_BOLD).pack(anchor="w", padx=18)
+        tk.Label(vista_grid, text="Toca una tarjeta para ver o cambiar sus opciones.",
+                 bg=COLORS["bg_panel"], fg=COLORS["text_dim"], font=FONT_SMALL).pack(anchor="w", padx=18, pady=(2, 10))
+        rejilla = tk.Frame(vista_grid, bg=COLORS["bg_panel"])
+        rejilla.pack(fill="x", padx=14, pady=(0, 14))
+        rejilla.grid_columnconfigure(0, weight=1, uniform="tile")
+        rejilla.grid_columnconfigure(1, weight=1, uniform="tile")
+
+        marcos_categoria = {
+            "alertas": cat_alertas, "voz": cat_voz, "semaforo": cat_semaforo,
+            "agentes": cat_agentes, "avisos": cat_avisos, "sistema": cat_sistema,
+        }
+        titulos_categoria = {
+            "alertas": "Alertas", "voz": "Deteccion de voz", "semaforo": "Semaforo de pendientes",
+            "agentes": "Agentes", "avisos": "Notificaciones", "sistema": "Sistema",
+        }
+
+        def mostrar_grid():
+            _actualizar_previsualizaciones()
+            vista_detalle.pack_forget()
+            vista_grid.pack(fill="both", expand=True)
+
+        def mostrar_categoria(nombre):
+            vista_grid.pack_forget()
+            for marco in marcos_categoria.values():
+                marco.pack_forget()
+            etiqueta_volver_titulo.configure(text=titulos_categoria[nombre])
+            marcos_categoria[nombre].pack(fill="both", expand=True)
+            vista_detalle.pack(fill="both", expand=True)
+            canvas_scroll.yview_moveto(0)
+
+        barra_volver = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        barra_volver.pack(fill="x", padx=18, pady=(14, 6))
+        boton_moderno(barra_volver, "< Volver", mostrar_grid, primario=False, ancho=10).pack(side="left")
+        etiqueta_volver_titulo = tk.Label(barra_volver, text="", bg=COLORS["bg_panel"], fg=COLORS["text"],
+                                          font=FONT_LABEL_BOLD)
+        etiqueta_volver_titulo.pack(side="left", padx=(10, 0))
+
+        def _vincular_click(widget, nombre):
+            def _click(_e=None, n=nombre):
+                mostrar_categoria(n)
+            try:
+                widget.configure(cursor="hand2")
+            except Exception:
+                pass
+            widget.bind("<Button-1>", _click)
+            for hijo in widget.winfo_children():
+                _vincular_click(hijo, nombre)
+
+        def _tile(nombre, titulo, icono, fila, columna):
+            card_ext, card = tarjeta_redondeada(rejilla, COLORS["bg_panel"], COLORS["card"], radio=16)
+            card_ext.grid(row=fila, column=columna, padx=6, pady=6, sticky="nsew")
+            cab = tk.Frame(card, bg=COLORS["card"])
+            cab.pack(fill="x", padx=12, pady=(12, 2))
+            insignia_icono(cab, icono, tam_caja=24, tam_icono=14, bg_caja=COLORS["accent_dark"],
+                          color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
+            tk.Label(cab, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
+                     font=("Segoe UI", 10, "bold")).pack(side="left", padx=6)
+            contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=(2, 12))
+            contenido.pack(fill="both", expand=True)
+            return contenido, card_ext
+
+        # -- tile Alertas --
+        cont_alertas, ext_alertas = _tile("alertas", "Alertas", "clock", 0, 0)
+        lbl_prev_alertas = tk.Label(cont_alertas, text="", bg=COLORS["card"], fg=COLORS["accent"],
+                                    font=("Segoe UI", 12, "bold"))
+        lbl_prev_alertas.pack(anchor="w")
+        tk.Label(cont_alertas, text="1ra alerta -> critico", bg=COLORS["card"],
+                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
+
+        # -- tile Voz --
+        cont_voz, ext_voz = _tile("voz", "Voz", "phone", 0, 1)
+        fila_mini_voz = tk.Frame(cont_voz, bg=COLORS["card"])
+        fila_mini_voz.pack(anchor="w", pady=(2, 2))
+        barras_mini_voz = []
+        for _i in range(5):
+            b = tk.Frame(fila_mini_voz, bg=COLORS["border_light"], width=8, height=8 + _i * 3)
+            b.pack(side="left", padx=1, anchor="s")
+            b.pack_propagate(False)
+            barras_mini_voz.append(b)
+        tk.Label(cont_voz, text="Sensibilidad del agente", bg=COLORS["card"],
+                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
+
+        # -- tile Semaforo --
+        cont_semaforo, ext_semaforo = _tile("semaforo", "Semaforo", "alert", 1, 0)
+        fila_puntos_semaforo = tk.Frame(cont_semaforo, bg=COLORS["card"])
+        fila_puntos_semaforo.pack(anchor="w", pady=(2, 2))
+        for _color in (COLORS["semaforo_verde"], COLORS["semaforo_amarillo"], COLORS["semaforo_rojo"]):
+            _punto = tk.Frame(fila_puntos_semaforo, bg=_color, width=14, height=14)
+            _punto.pack(side="left", padx=2)
+            _punto.pack_propagate(False)
+        lbl_prev_semaforo = tk.Label(cont_semaforo, text="", bg=COLORS["card"],
+                                     fg=COLORS["text_muted"], font=("Segoe UI", 8))
+        lbl_prev_semaforo.pack(anchor="w")
+
+        # -- tile Agentes --
+        cont_agentes, ext_agentes = _tile("agentes", "Agentes", "user", 1, 1)
+        lbl_prev_agentes = tk.Label(cont_agentes, text="Gestionar", bg=COLORS["card"], fg=COLORS["accent"],
+                                    font=("Segoe UI", 12, "bold"))
+        lbl_prev_agentes.pack(anchor="w")
+        tk.Label(cont_agentes, text="usuarios de agentes", bg=COLORS["card"],
+                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
+
+        # -- tile Avisos --
+        cont_avisos, ext_avisos = _tile("avisos", "Avisos", "bell", 2, 0)
+        fila_puntos_avisos = tk.Frame(cont_avisos, bg=COLORS["card"])
+        fila_puntos_avisos.pack(anchor="w", pady=(2, 2))
+        puntos_avisos = []
+        for _etiqueta in ("Pop-up", "Sonido", "Vibra"):
+            _columna_punto = tk.Frame(fila_puntos_avisos, bg=COLORS["card"])
+            _columna_punto.pack(side="left", padx=(0, 8))
+            _punto = tk.Frame(_columna_punto, bg=COLORS["border_light"], width=12, height=12)
+            _punto.pack()
+            _punto.pack_propagate(False)
+            tk.Label(_columna_punto, text=_etiqueta, bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=("Segoe UI", 7)).pack()
+            puntos_avisos.append(_punto)
+
+        # -- tile Sistema --
+        cont_sistema, ext_sistema = _tile("sistema", "Sistema", "lock", 2, 1)
+        lbl_prev_sistema = tk.Label(cont_sistema, text="", bg=COLORS["card"], fg=COLORS["text_dim"],
+                                    font=("Segoe UI", 8), wraplength=180, justify="left")
+        lbl_prev_sistema.pack(anchor="w")
+
+        for _ext, _nombre in ((ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
+                               (ext_agentes, "agentes"), (ext_avisos, "avisos"), (ext_sistema, "sistema")):
+            _vincular_click(_ext, _nombre)
+
+        def _actualizar_previsualizaciones():
+            try:
+                lbl_prev_alertas.configure(text=f"{e_primera.get()}s -> {e_critico.get()}s")
+            except Exception:
+                lbl_prev_alertas.configure(text="--")
+            nivel_voz = _nivel_voz_previsualizacion(ctrl_sensibilidad_agente.get())
+            for i, b in enumerate(barras_mini_voz, start=1):
+                b.configure(bg=COLORS["accent"] if i <= nivel_voz else COLORS["border_light"])
+            try:
+                lbl_prev_semaforo.configure(text=f"{e_verde.get()}min / {e_amarillo.get()}min")
+            except Exception:
+                lbl_prev_semaforo.configure(text="--")
+            for punto, activo in zip(puntos_avisos, (var_popup.get(), var_sonido.get(), var_vibracion.get())):
+                punto.configure(bg=COLORS["accent"] if activo else COLORS["border_light"])
+            proceso_v = combo_proceso.get().strip()
+            url_v = combo_url.get().strip()
+            if not proceso_v and not url_v:
+                lbl_prev_sistema.configure(text="Sin restriccion de proceso ni ventana")
+            else:
+                partes = []
+                if proceso_v:
+                    partes.append(f"Proceso: {proceso_v}")
+                if url_v:
+                    partes.append(f"Ventana: {url_v}")
+                lbl_prev_sistema.configure(text=" | ".join(partes))
+
+        def _cargar_conteo_agentes():
+            if self.worksheet_agentes is None:
+                lbl_prev_agentes.configure(text="Sin conexion")
+                return
+            try:
+                total = len(listar_agentes(self.worksheet_agentes, campana=self._campana_activa()))
+                lbl_prev_agentes.configure(text=f"{total} activos")
+            except Exception:
+                pass
+        panel.after(150, _cargar_conteo_agentes)
+
+        _actualizar_previsualizaciones()
+        vista_grid.pack(fill="both", expand=True)
+
         tk.Frame(contenedor, bg=COLORS["bg_panel"], height=18).pack(fill="x")
         def guardar():
             try:
