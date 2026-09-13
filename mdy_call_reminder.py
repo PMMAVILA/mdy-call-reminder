@@ -166,7 +166,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.2 (fix raiz TclError - monkeypatch CTk)"
+APP_BUILD = "2026-09-13.3 (barra de titulo propia sin bordes nativos)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1598,10 +1598,165 @@ def enlace_texto(parent, text, command):
     return lbl
 
 
+ALTURA_BARRA_TITULO_PROPIA = 34
+
+
+def _quitar_barra_titulo_nativa(win):
+    """Le saca a la ventana la barra de titulo nativa de Windows (icono,
+    texto y los botones min/max/cerrar del sistema), para dibujar una
+    propia mas moderna encima - el look de Spotify/Discord/VSCode, barra
+    de titulo "embebida" en el diseno de la app. A diferencia de
+    tk.overrideredirect (que tira abajo TODA la decoracion nativa y
+    obliga a reimplementar a mano el redimensionado desde los bordes),
+    esto solo quita la barra de titulo via la API de Windows: la ventana
+    sigue siendo una ventana normal para el sistema operativo, con
+    Aero Snap, sombra y redimensionado por los bordes intactos.
+    Solo tiene efecto en Windows. Si algo de esto falla (plataforma
+    distinta, ventana sin handle todavia, version de Windows rara), no
+    hace nada y la ventana se queda con su barra de titulo normal en vez
+    de romper la app - la barra propia dibujada encima sigue funcionando
+    igual (solo quedaria duplicada con la nativa)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        import ctypes
+        GWL_STYLE = -16
+        WS_CAPTION = 0x00C00000
+        WS_SYSMENU = 0x00080000
+        SWP_NOMOVE = 0x0002
+        SWP_NOSIZE = 0x0001
+        SWP_NOZORDER = 0x0004
+        SWP_FRAMECHANGED = 0x0020
+        win.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(win.winfo_id())
+        if not hwnd:
+            hwnd = win.winfo_id()
+        estilo_actual = ctypes.windll.user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+        ctypes.windll.user32.SetWindowLongPtrW(hwnd, GWL_STYLE, estilo_actual & ~WS_CAPTION & ~WS_SYSMENU)
+        ctypes.windll.user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED)
+        return True
+    except Exception:
+        return False
+
+
+def _agregar_controles_ventana(parent, win, bg, permitir_minimizar=True, on_cerrar=None,
+                               arrastrable_en=None):
+    """Agrega, DENTRO de un frame ya existente (parent), los botones de
+    minimizar/cerrar de la barra de titulo propia y el arrastre de la
+    ventana con el mouse - la mitad reutilizable de
+    _construir_barra_titulo_propia, para pantallas que ya tienen su
+    propio header con logo/estado (monitoreo del agente, supervision) y
+    solo necesitan sumarle los controles de ventana, sin duplicar un
+    segundo header generico encima.
+
+    arrastrable_en: lista de widgets (ademas de 'parent') donde tambien se
+    habilita el arrastre - normalmente el resto del header existente.
+
+    Si no se pasa on_cerrar, el boton de cerrar respeta lo que la propia
+    ventana ya tenga registrado con .protocol("WM_DELETE_WINDOW", ...) -
+    la mayoria de los dialogos de la app ya usan eso para su propia
+    limpieza (soltar binds globales, grab_release, etc.) antes de
+    destruirse. La consulta es al momento del click (no al armar el
+    boton), porque ese protocol casi siempre se registra mas adelante en
+    la misma funcion que arma el dialogo."""
+    der = tk.Frame(parent, bg=bg)
+    der.pack(side="right", fill="y")
+
+    def _cerrar():
+        if on_cerrar:
+            on_cerrar()
+            return
+        try:
+            comando_protocolo = win.protocol("WM_DELETE_WINDOW")
+        except Exception:
+            comando_protocolo = ""
+        if comando_protocolo:
+            try:
+                win.tk.call(comando_protocolo)
+                return
+            except Exception:
+                pass
+        win.destroy()
+
+    def _boton_barra(texto, comando, peligro=False):
+        btn = tk.Label(der, text=texto, bg=bg, fg=COLORS["text_dim"],
+                       font=("Segoe UI", 10), width=5, cursor="hand2")
+        btn.pack(side="left", fill="y")
+        def _entrar(_e):
+            btn.configure(bg=(COLORS["danger"] if peligro else COLORS["card_alt"]),
+                         fg=("#FFFFFF" if peligro else COLORS["text"]))
+        def _salir(_e):
+            btn.configure(bg=bg, fg=COLORS["text_dim"])
+        btn.bind("<Enter>", _entrar)
+        btn.bind("<Leave>", _salir)
+        btn.bind("<Button-1>", lambda _e: comando())
+        return btn
+
+    _boton_barra("✕", _cerrar, peligro=True)
+    if permitir_minimizar:
+        _boton_barra("–", win.iconify)
+
+    # Como ya no hay barra nativa, tampoco hay zona nativa para arrastrar
+    # la ventana con el mouse - se reimplementa tomandola desde el header.
+    _estado_arrastre = {"x": 0, "y": 0}
+    def _empezar_arrastre(e):
+        _estado_arrastre["x"] = e.x
+        _estado_arrastre["y"] = e.y
+    def _arrastrar(e):
+        try:
+            win.geometry(f"+{win.winfo_x() + (e.x - _estado_arrastre['x'])}"
+                        f"+{win.winfo_y() + (e.y - _estado_arrastre['y'])}")
+        except Exception:
+            pass
+    for widget in (parent, *(arrastrable_en or [])):
+        widget.bind("<ButtonPress-1>", _empezar_arrastre)
+        widget.bind("<B1-Motion>", _arrastrar)
+
+    _quitar_barra_titulo_nativa(win)
+    return der
+
+
+def _construir_barra_titulo_propia(win, titulo, bg=None, permitir_minimizar=True, on_cerrar=None):
+    """Dibuja una barra de titulo propia completa (isotipo de marca +
+    texto + minimizar/cerrar) con los colores de la app, para reemplazar
+    visualmente a la barra nativa de Windows que se le quita en paralelo.
+    Se empaca PRIMERO (side='top') para quedar arriba de cualquier
+    contenido que la ventana arme despues - los llamadores no necesitan
+    cambiar nada de como empacan su contenido. Pensada para ventanas que
+    todavia no tienen su propio header (dialogos, login, pantalla de
+    carga); las que ya tienen uno (monitoreo, supervision) usan
+    directamente _agregar_controles_ventana sobre su header existente en
+    vez de esto, para no duplicar la marca dos veces."""
+    bg = bg or COLORS["bg_header"]
+    barra = tk.Frame(win, bg=bg, height=ALTURA_BARRA_TITULO_PROPIA)
+    barra.pack(fill="x", side="top")
+    barra.pack_propagate(False)
+
+    izq = tk.Frame(barra, bg=bg)
+    izq.pack(side="left", fill="y", padx=(10, 0))
+    _isotipo_barra = _isotipo_marca_pil(16)
+    _isotipo_barra_ctk = ctk.CTkImage(light_image=_isotipo_barra, dark_image=_isotipo_barra, size=(16, 16))
+    lbl_isotipo_barra = ctk.CTkLabel(izq, image=_isotipo_barra_ctk, text="", fg_color="transparent", bg_color=bg)
+    lbl_isotipo_barra.image = _isotipo_barra_ctk
+    lbl_isotipo_barra.pack(side="left", pady=8)
+    lbl_titulo_barra = tk.Label(izq, text=titulo, bg=bg, fg=COLORS["text"], font=("Segoe UI", 9, "bold"))
+    lbl_titulo_barra.pack(side="left", padx=(6, 0))
+
+    _agregar_controles_ventana(barra, win, bg, permitir_minimizar=permitir_minimizar,
+                               on_cerrar=on_cerrar, arrastrable_en=[izq, lbl_titulo_barra])
+    return barra
+
+
 def configurar_ventana(win, ancho, alto, ancho_min=None, alto_min=None,
                        redimensionable=True, centrar_en=None):
+    # La barra de titulo propia (ver _construir_barra_titulo_propia) vive
+    # DENTRO del area de cliente, asi que se le suma su alto al alto
+    # pedido - si no, el contenido de cada dialogo (ya pensado para el
+    # 'alto' original) quedaria con menos espacio real del que se penso.
+    alto_total = alto + ALTURA_BARRA_TITULO_PROPIA
     win.resizable(redimensionable, redimensionable)
-    win.minsize(ancho_min or int(ancho * 0.8), alto_min or int(alto * 0.8))
+    win.minsize(ancho_min or int(ancho * 0.8), (alto_min or int(alto * 0.8)) + ALTURA_BARRA_TITULO_PROPIA)
     win.update_idletasks()
     if centrar_en is not None:
         try:
@@ -1610,17 +1765,18 @@ def configurar_ventana(win, ancho, alto, ancho_min=None, alto_min=None,
             ref_w = centrar_en.winfo_width()
             ref_h = centrar_en.winfo_height()
             pos_x = ref_x + (ref_w - ancho) // 2
-            pos_y = ref_y + (ref_h - alto) // 2
+            pos_y = ref_y + (ref_h - alto_total) // 2
         except Exception:
             centrar_en = None
     if centrar_en is None:
         pantalla_w = win.winfo_screenwidth()
         pantalla_h = win.winfo_screenheight()
         pos_x = (pantalla_w - ancho) // 2
-        pos_y = (pantalla_h - alto) // 2
+        pos_y = (pantalla_h - alto_total) // 2
     pos_x = max(pos_x, 0)
     pos_y = max(pos_y, 0)
-    win.geometry(f"{ancho}x{alto}+{pos_x}+{pos_y}")
+    win.geometry(f"{ancho}x{alto_total}+{pos_x}+{pos_y}")
+    _construir_barra_titulo_propia(win, win.title())
 
 
 def encabezado_ventana(parent, icono, titulo, subtitulo=None, bg=None):
@@ -2580,7 +2736,7 @@ class MDYCallReminderApp:
         self.siguiente_umbral_critico = None
         self.root = tk.Tk()
         self.root.title("MDY CALL REMINDER")
-        self.root.geometry("480x540")
+        self.root.geometry(f"480x{540 + ALTURA_BARRA_TITULO_PROPIA}")
         self.root.resizable(False, False)
         self.root.configure(bg=COLORS["bg"])
         self._configurar_icono_ventana()
@@ -2707,6 +2863,8 @@ class MDYCallReminderApp:
         for w in self.root.winfo_children():
             w.destroy()
         self.root.configure(bg=COLORS["jade_dark"])
+        _construir_barra_titulo_propia(self.root, "MDY Call Reminder", bg=COLORS["jade_dark"],
+                                       on_cerrar=self.solicitar_cierre)
         self._carga_activa = True
         self._carga_t0 = time.time()
 
@@ -2865,6 +3023,7 @@ class MDYCallReminderApp:
         # revertirlo aca, si no el login queda con ese fondo por detras de
         # todo lo que no cubre un widget propio.
         self.root.configure(bg=COLORS["bg"])
+        _construir_barra_titulo_propia(self.root, "MDY Call Reminder", on_cerrar=self.solicitar_cierre)
         tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
         # Logo horizontal real de marca (isotipo + wordmark "MDY CALL
         # REMINDER" ya compuestos en el PNG). Si el asset no esta disponible
@@ -3063,6 +3222,11 @@ class MDYCallReminderApp:
         header = tk.Frame(main, bg=COLORS["bg_header"], height=54)
         header.pack(fill="x")
         header.pack_propagate(False)
+        # Controles de ventana (minimizar/cerrar) integrados a este mismo
+        # header en vez de una barra de titulo generica aparte - se
+        # empacan PRIMERO (side="right") para quedar en el borde real, con
+        # el avatar/nombre del agente (lado_der, mas abajo) a su izquierda.
+        _agregar_controles_ventana(header, self.root, COLORS["bg_header"], on_cerrar=self.solicitar_cierre)
         _logo_header_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(28), dark_image=_isotipo_marca_pil(28),
                                         size=(28, 28))
         lbl_logo_header = ctk.CTkLabel(header, image=_logo_header_ctk, text="", fg_color="transparent",
@@ -4186,20 +4350,10 @@ class MDYCallReminderApp:
         ancho_p, alto_p = 560, 700
         configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=480, centrar_en=self.root)
         panel.grab_set()
-        header = tk.Frame(panel, bg=COLORS["bg_header"], height=52)
-        header.pack(fill="x", side="top")
-        header.pack_propagate(False)
-        logo_frame = tk.Frame(header, bg=COLORS["bg_header"])
-        logo_frame.pack(side="left", padx=16, pady=8)
-        insignia_icono(logo_frame, "settings", tam_caja=32, tam_icono=16, bg_caja=COLORS["card_alt"],
-                      color_icono=COLORS["accent"], bg_exterior=COLORS["bg_header"]).pack(side="left")
-        tk.Label(logo_frame, text=" Configuracion", bg=COLORS["bg_header"],
-                 fg=COLORS["text"], font=("Segoe UI", 13, "bold")).pack(side="left")
-        btn_cerrar = tk.Button(header, text="X", command=panel.destroy,
-                               bg=COLORS["card"], fg=COLORS["text"], activebackground=COLORS["card_alt"],
-                               activeforeground=COLORS["text"], font=FONT_SMALL, bd=0, relief="flat",
-                               cursor="hand2", padx=8, pady=4, highlightthickness=0)
-        btn_cerrar.pack(side="right", padx=16, pady=8)
+        # La barra de titulo propia (isotipo + "Configuracion - MDY Call
+        # Reminder" + cerrar/minimizar) ya la agrega configurar_ventana();
+        # antes esta ventana tenia ademas su propio header manual con un
+        # segundo boton "X" - quedaba duplicado, se saco.
         body_wrap = tk.Frame(panel, bg=COLORS["bg_panel"])
         body_wrap.pack(fill="both", expand=True)
         canvas_scroll = tk.Canvas(body_wrap, bg=COLORS["bg_panel"], highlightthickness=0)
@@ -4644,7 +4798,6 @@ class MDYCallReminderApp:
             canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
         panel.protocol("WM_DELETE_WINDOW", _al_cerrar)
-        btn_cerrar.configure(command=_al_cerrar)
 
     # -------------------------------------------------
     # GESTION DE AGENTES
@@ -6216,6 +6369,11 @@ class MDYCallReminderApp:
         header_marca = tk.Frame(contenido_wrap, bg=COLORS["bg_header"], height=48)
         header_marca.pack(fill="x", side="top")
         header_marca.pack_propagate(False)
+        # Controles de ventana (minimizar/cerrar) integrados a este mismo
+        # header, empacados PRIMERO (side="right") para quedar en el
+        # borde real, con el nombre/rol del usuario (lado_der_marca, mas
+        # abajo) a su izquierda.
+        _agregar_controles_ventana(header_marca, self.root, COLORS["bg_header"], on_cerrar=self.solicitar_cierre)
         _logo_header_sup_ctk = ctk.CTkImage(light_image=_isotipo_marca_pil(26), dark_image=_isotipo_marca_pil(26),
                                             size=(26, 26))
         lbl_logo_header_sup = ctk.CTkLabel(header_marca, image=_logo_header_sup_ctk, text="",
@@ -6977,7 +7135,7 @@ class MDYCallReminderApp:
             pass
         self.root.resizable(False, False)
         self.root.minsize(1, 1)
-        self.root.geometry("480x540")
+        self.root.geometry(f"480x{540 + ALTURA_BARRA_TITULO_PROPIA}")
         self._construir_pantalla_login()
         self.root.update_idletasks()
         try:
