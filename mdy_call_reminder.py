@@ -4401,8 +4401,8 @@ class MDYCallReminderApp:
                           color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
             tk.Label(cab, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
                      font=("Segoe UI", 10, "bold")).pack(side="left", padx=6)
-            contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=(2, 12))
-            contenido.pack(fill="both", expand=True)
+            contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=2)
+            contenido.pack(fill="both", expand=True, pady=(0, 10))
             return contenido, card_ext
 
         # -- tile Alertas --
