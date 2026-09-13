@@ -6860,6 +6860,15 @@ class MDYCallReminderApp:
         # piso aunque se pida un geometry mas chico: la ventana queda
         # forzada a 960x600 con el formulario de login angosto perdido en
         # una ventana mucho mas grande y casi vacia (se ve "en blanco").
+        # Ademas, si el usuario maximizo la ventana (habitual en una
+        # pantalla de dashboard redimensionable), Windows la deja en
+        # estado "zoomed": mientras siga zoomed, geometry() no tiene
+        # efecto real (la ventana se sigue viendo maximizada, con el login
+        # angosto perdido adentro) hasta restaurarla primero con state().
+        try:
+            self.root.state("normal")
+        except Exception:
+            pass
         self.root.resizable(False, False)
         self.root.minsize(1, 1)
         self.root.geometry("480x540")
