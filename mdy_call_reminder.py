@@ -2613,6 +2613,56 @@ class MDYCallReminderApp:
     # -------------------------------------------------
     # PANTALLA DE CARGA (arranque / conexiones en curso)
     # -------------------------------------------------
+    def _reconstruir_pantalla_segura(self, nombre_pantalla, funcion_impl):
+        """Envoltura comun para las pantallas principales que reconstruyen
+        toda la ventana desde cero (destruyen todos los hijos de self.root
+        y arman una pantalla nueva encima). Si algo dentro de funcion_impl
+        lanza una excepcion no prevista, en vez de dejar la ventana vacia
+        sin ninguna pista (un .exe --windowed no tiene consola donde ver el
+        traceback) se muestra el error en pantalla con un boton para
+        reintentar - mismo patron que ya tenia solo _construir_pantalla_monitoreo,
+        generalizado para reusarlo tambien en login y en la pantalla de
+        supervision.
+
+        Ademas fuerza un repintado (update_idletasks) despues de armar la
+        pantalla: en Windows, destruir y reconstruir de golpe un arbol
+        grande de widgets desde un callback (ej. el after(0, ...) que dispara
+        la conexion a Sheets en segundo plano, o un boton de cerrar sesion)
+        a veces no repinta la ventana hasta que el usuario la toca
+        (mover/redimensionar) - se ve "en blanco" aunque los widgets ya
+        esten armados. Forzar el repintado aca corrige eso sin tener que
+        acordarse de hacerlo en cada pantalla."""
+        try:
+            funcion_impl()
+            self.root.update_idletasks()
+        except Exception as e:
+            import traceback
+            tb_texto = traceback.format_exc()
+            traceback.print_exc()
+            try:
+                log_evento(f"ERROR construyendo {nombre_pantalla}:\n" + tb_texto)
+            except Exception:
+                pass
+            for w in self.root.winfo_children():
+                w.destroy()
+            self.root.configure(bg=COLORS["bg"])
+            self.root.resizable(True, True)
+            self.root.minsize(1, 1)
+            self.root.geometry("560x420")
+            linea_origen = ""
+            for l in reversed(tb_texto.strip().splitlines()):
+                if l.strip().startswith("File") and "mdy_call_reminder" in l:
+                    linea_origen = l.strip()
+                    break
+            tk.Label(self.root, text=f"No se pudo construir {nombre_pantalla}.\n\n"
+                     + type(e).__name__ + ": " + str(e)[:150] + "\n\n" + linea_origen
+                     + "\n\nRevisa mdy_sheets_log.txt para el detalle completo.",
+                     bg=COLORS["bg"], fg=COLORS["danger"], font=FONT_LABEL,
+                     justify="center", wraplength=480).pack(expand=True, pady=40, padx=20)
+            boton_moderno(self.root, "Reintentar",
+                         lambda: self._reconstruir_pantalla_segura(nombre_pantalla, funcion_impl),
+                         primario=True, ancho=18, icono="refresh").pack(pady=10)
+
     def _construir_pantalla_carga(self):
         for w in self.root.winfo_children():
             w.destroy()
@@ -2766,6 +2816,9 @@ class MDYCallReminderApp:
     # LOGIN
     # -------------------------------------------------
     def _construir_pantalla_login(self):
+        self._reconstruir_pantalla_segura("el login", self._construir_pantalla_login_impl)
+
+    def _construir_pantalla_login_impl(self):
         for w in self.root.winfo_children():
             w.destroy()
         # La pantalla de carga previa deja root en jade_dark - hay que
@@ -2911,30 +2964,7 @@ class MDYCallReminderApp:
     # MONITOREO (dashboard principal)
     # -------------------------------------------------
     def _construir_pantalla_monitoreo(self):
-        try:
-            self._construir_pantalla_monitoreo_impl()
-        except Exception as e:
-            import traceback
-            tb_texto = traceback.format_exc()
-            traceback.print_exc()
-            try:
-                log_evento("ERROR pantalla monitoreo:\n" + tb_texto)
-            except Exception:
-                pass
-            for w in self.root.winfo_children():
-                w.destroy()
-            linea_origen = ""
-            for l in reversed(tb_texto.strip().splitlines()):
-                if l.strip().startswith("File") and "mdy_call_reminder" in l:
-                    linea_origen = l.strip()
-                    break
-            tk.Label(self.root, text="No se pudo construir la pantalla principal.\n\n"
-                     + type(e).__name__ + ": " + str(e)[:150] + "\n\n" + linea_origen
-                     + "\n\nRevisa mdy_sheets_log.txt para el detalle completo.",
-                     bg=COLORS["bg"], fg=COLORS["danger"], font=FONT_LABEL,
-                     justify="center", wraplength=520).pack(expand=True, pady=40, padx=20)
-            boton_moderno(self.root, "Reintentar", self._construir_pantalla_monitoreo,
-                         primario=True, ancho=18, icono="refresh").pack(pady=10)
+        self._reconstruir_pantalla_segura("la pantalla principal", self._construir_pantalla_monitoreo_impl)
 
     def _construir_pantalla_monitoreo_impl(self):
         for w in self.root.winfo_children():
@@ -6096,6 +6126,9 @@ class MDYCallReminderApp:
     # SUPERVISOR
     # -------------------------------------------------
     def _construir_pantalla_supervisor(self):
+        self._reconstruir_pantalla_segura("el panel de supervision", self._construir_pantalla_supervisor_impl)
+
+    def _construir_pantalla_supervisor_impl(self):
         for w in self.root.winfo_children():
             w.destroy()
         self.root.geometry("1160x720")
