@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.6 (calendario de la agenda calcado del mockup)"
+APP_BUILD = "2026-09-14.7 (onda de voz punteada, sin linea base, calcada del mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -4509,7 +4509,8 @@ class MDYCallReminderApp:
         if w < 10: w = 140
         if h < 10: h = 34
         centro_y = h / 2
-        canvas.create_line(0, centro_y, w, centro_y, fill=COLORS["border"], width=1, tags="onda")
+        # Sin linea de base: el mockup dibuja unicamente la polyline
+        # punteada, sin ninguna referencia horizontal detras.
         n = len(buffer)
         if n < 2:
             return
@@ -4523,7 +4524,9 @@ class MDYCallReminderApp:
             signo = 1 if i % 2 == 0 else -1
             y = centro_y - intensidad * amplitud * signo
             puntos.extend([x, y])
-        canvas.create_line(*puntos, fill=color, width=2, smooth=True, tags="onda")
+        # dash=(4,3): calca el "stroke-dasharray:4 3" del mockup (linea
+        # punteada en vez de solida).
+        canvas.create_line(*puntos, fill=color, width=2, smooth=True, dash=(4, 3), tags="onda")
 
     # -------------------------------------------------
     # REGISTROS DE ESPERA
