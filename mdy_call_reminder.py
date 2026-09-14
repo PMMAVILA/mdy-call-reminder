@@ -201,9 +201,27 @@ def activar_diagnostico_de_cierres():
     uno de "cierre normal" via atexit - si en el log aparece un inicio sin
     su cierre normal correspondiente, eso por si solo ya confirma que esa
     sesion termino de forma anormal, incluso si ninguno de los mecanismos
-    de arriba logro registrar la causa exacta."""
+    de arriba logro registrar la causa exacta.
+
+    mdy_crash.log en particular NO trae fecha/hora en sus propios volcados:
+    faulthandler los escribe desde un manejador de señal de muy bajo nivel
+    (para poder funcionar incluso en un access violation, que es
+    literalmente el proceso cayendose) que no puede llamar a codigo Python
+    arbitrario como datetime.now() de forma segura - por eso el formato del
+    volcado es fijo y no acepta timestamps propios. Para poder ubicar
+    CUANDO paso un crash real, se escribe una marca de fecha/hora en ESE
+    mismo archivo al arrancar la sesion y despues cada 60s mientras la app
+    siga viva (ver MDYCallReminderApp._latido_log_crash) - un crash real
+    queda "encajonado" entre la ultima marca antes de el (todavia vivo) y
+    la ausencia de la siguiente (murio antes de llegar a escribirla),
+    suficiente precision para cruzarlo con otros logs con hora
+    (mdy_sheets_log.txt)."""
     try:
         _archivo_crash = open(CRASH_LOG_PATH, "a", encoding="utf-8")
+        _archivo_crash.write(
+            f"\n[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
+            f"===== INICIO DE SESION (PID {os.getpid()}) =====\n")
+        _archivo_crash.flush()
         faulthandler.enable(file=_archivo_crash, all_threads=True)
     except Exception:
         pass
@@ -315,7 +333,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.21 (fix crash: access violation liberando un objeto COM de audio desde otro hilo)"
+APP_BUILD = "2026-09-14.22 (mdy_crash.log ahora trae marcas de fecha/hora para ubicar cuando paso un crash)"
 
 
 SCOPES = [
@@ -9312,9 +9330,27 @@ class MDYCallReminderApp:
         if hasattr(self, "root") and self.root.winfo_exists():
             self.root.after(120000, self._ciclo_gc_manual)
 
+    def _latido_log_crash(self):
+        """Ver el comentario largo en activar_diagnostico_de_cierres(): le
+        agrega fecha/hora a mdy_crash.log escribiendo una marca cada 60s,
+        ya que faulthandler vuelca la pila de hilos sin ningun timestamp
+        propio (no se le puede pedir que lo agregue - corre desde un
+        manejador de señal de bajo nivel). Con esto, un crash real en el
+        archivo queda ubicado entre la ultima marca antes de el y la
+        ausencia de la siguiente."""
+        try:
+            with open(CRASH_LOG_PATH, "a", encoding="utf-8") as f:
+                f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
+                       f"(sigue en ejecucion, PID {os.getpid()})\n")
+        except Exception:
+            pass
+        if hasattr(self, "root") and self.root.winfo_exists():
+            self.root.after(60000, self._latido_log_crash)
+
     def run(self):
         configurar_autoarranque(self.cfg.get("autoarranque", True))
         self._ciclo_gc_manual()
+        self._latido_log_crash()
         self.root.mainloop()
 
 
