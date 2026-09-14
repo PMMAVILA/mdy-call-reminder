@@ -314,7 +314,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.15 (barras de desplazamiento delgadas y redondeadas, calcadas del mockup)"
+APP_BUILD = "2026-09-14.16 (campos y listas desplegables modernas: blancas, con borde, sin gris de Windows)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1322,6 +1322,45 @@ def aplicar_estilo_ttk(root):
         thickness=6,
     )
     return style
+
+
+def _estilizar_desplegable_combobox(combobox):
+    """El menu desplegable de un ttk.Combobox (la lista de opciones que se
+    abre al hacer clic) NO es un widget ttk - es un tk.Listbox nativo que
+    ttk arma aparte por su cuenta (via el comando Tcl interno
+    ttk::combobox::PopdownWindow), asi que style.configure(...) no lo
+    toca en absoluto: por defecto sale con la seleccion resaltada en gris/
+    celeste de Windows, la fuente del sistema y ningun aire con el resto
+    de la app ya rediseñada - la razon real de que "las listboxes se vean
+    feas" pese a que el campo cerrado del combobox ya estuviera bien.
+
+    Se estiliza a mano via el mismo mecanismo Tcl que usa ttk
+    internamente. Conviene llamarla una vez, apenas se crea el
+    combobox (ttk::combobox::PopdownWindow crea la ventana del
+    desplegable en ese momento si todavia no existe, asi que no hace
+    falta esperar a que el usuario la abra la primera vez)."""
+    try:
+        popdown = combobox.tk.eval(f"ttk::combobox::PopdownWindow {combobox}")
+        combobox.tk.call(f"{popdown}.f.l", "configure",
+                         "-background", COLORS["card"], "-foreground", COLORS["text"],
+                         "-selectbackground", COLORS["card_alt"], "-selectforeground", COLORS["accent"],
+                         "-font", ("Archivo", 10), "-relief", "flat", "-borderwidth", 0,
+                         "-highlightthickness", 0, "-activestyle", "none")
+        combobox.tk.call(popdown, "configure", "-background", COLORS["border"])
+    except Exception:
+        pass
+
+
+def combobox_moderno(parent, **kwargs):
+    """Reemplazo de ttk.Combobox que calca el estilo del mockup: el mismo
+    uso/firma de siempre (parent + kwargs de toda la vida), pero fuerza el
+    estilo MDY.TCombobox (campo blanco con borde en vez del gris nativo)
+    y ademas estiliza a mano el menu desplegable, que ttk no toca por su
+    cuenta (ver _estilizar_desplegable_combobox)."""
+    kwargs.setdefault("style", "MDY.TCombobox")
+    cb = ttk.Combobox(parent, **kwargs)
+    _estilizar_desplegable_combobox(cb)
+    return cb
 
 
 def _mezclar_color(hex1, hex2, factor):
@@ -2446,13 +2485,19 @@ def encabezado_ventana(parent, icono, titulo, subtitulo=None, bg=None):
     return cont
 
 
-def campo_entry_moderno(parent, ancho=36, sin_borde=False):
+def campo_entry_moderno(parent, ancho=36, sin_borde=False, fondo_blanco=False):
     """sin_borde: campo relleno sin borde visible (fondo #EDF3EE que se
     funde con la tarjeta) - el estilo pedido para el login; el resto de
-    la app sigue usando el borde sutil de siempre por defecto."""
+    la app sigue usando el borde sutil de siempre por defecto.
+    fondo_blanco: fondo blanco con borde (en vez de relleno tenido) - el
+    estilo exacto de los inputs del mockup para el formulario de "Nuevo/
+    Editar agente" (input{border:1px solid #DCE7DE;background implicito
+    blanco}), sin cambiar el resto de la app que sigue con el relleno
+    tenido de siempre."""
     ancho_px = max(80, int(ancho) * 7)
     e = ctk.CTkEntry(parent, width=ancho_px, height=32, corner_radius=10,
-                     fg_color=COLORS["bg_alt"], text_color=COLORS["text"],
+                     fg_color=COLORS["card"] if fondo_blanco else COLORS["bg_alt"],
+                     text_color=COLORS["text"],
                      border_width=0 if sin_borde else 1,
                      border_color=COLORS["bg_alt"] if sin_borde else COLORS["border"],
                      font=FONT_SUBTITLE, bg_color="transparent")
@@ -5347,7 +5392,7 @@ class MDYCallReminderApp:
         tk.Label(card_proceso, text="Selecciona de la lista de procesos en ejecución",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         procesos_disponibles = listar_procesos_activos()
-        combo_proceso = ttk.Combobox(card_proceso, style="MDY.TCombobox", values=procesos_disponibles, font=FONT_SUBTITLE)
+        combo_proceso = combobox_moderno(card_proceso, style="MDY.TCombobox", values=procesos_disponibles, font=FONT_SUBTITLE)
         if self.cfg["proceso_monitoreado"]:
             combo_proceso.set(self.cfg["proceso_monitoreado"])
         combo_proceso.pack(fill="x", pady=(0, 4), ipady=4)
@@ -5390,7 +5435,7 @@ class MDYCallReminderApp:
         tk.Label(card_url, text="Selecciona de las ventanas abiertas actualmente",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         ventanas_disponibles = listar_titulos_ventana()
-        combo_url = ttk.Combobox(card_url, style="MDY.TCombobox", values=ventanas_disponibles, font=FONT_SUBTITLE)
+        combo_url = combobox_moderno(card_url, style="MDY.TCombobox", values=ventanas_disponibles, font=FONT_SUBTITLE)
         if self.cfg["url_permitida"]:
             combo_url.set(self.cfg["url_permitida"])
         combo_url.pack(fill="x", pady=(0, 4), ipady=4)
@@ -5793,7 +5838,8 @@ class MDYCallReminderApp:
         fila = tk.Frame(card, bg=COLORS["card"])
         fila.pack(fill="x")
         var_campana = tk.StringVar(value=valor_inicial)
-        cb_campana = ttk.Combobox(fila, textvariable=var_campana, state="readonly", font=FONT_LABEL)
+        cb_campana = combobox_moderno(fila, textvariable=var_campana, state="readonly", font=FONT_LABEL,
+                                  style="MDY.TCombobox")
         cb_campana.pack(side="left", fill="x", expand=True, ipady=3)
 
         def _refrescar(seleccionar=None):
@@ -5892,18 +5938,27 @@ class MDYCallReminderApp:
             pass
         style.configure("Agentes.Treeview", background=COLORS["card"], fieldbackground=COLORS["card"],
                         foreground=COLORS["text"], rowheight=26, borderwidth=0, font=FONT_LABEL)
-        style.configure("Agentes.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
+        # El mockup pinta el encabezado de tabla con fondo #F4F8F5 (no
+        # blanco), texto en mayusculas color text_dim (no el oscuro de
+        # siempre) - antes calzaba en tamano/negrita pero no en color/caja.
+        style.configure("Agentes.Treeview.Heading", background=COLORS["bg"], foreground=COLORS["text_dim"],
                         font=FONT_LABEL_BOLD, relief="flat")
         style.map("Agentes.Treeview", background=[("selected", COLORS["card_selected"])])
         cols = ("usuario", "nombre", "campana", "fecha", "debe_cambiar", "rol")
-        tabla = ttk.Treeview(win, columns=cols, show="headings", style="Agentes.Treeview", height=14)
+        # Borde sutil de 1px alrededor de la tabla, como el mockup
+        # (border:1px solid #DCE7DE) - antes la tabla iba sin ningun borde.
+        marco_tabla = tk.Frame(win, bg=COLORS["border"])
+        marco_tabla.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+        interior_tabla = tk.Frame(marco_tabla, bg=COLORS["card"])
+        interior_tabla.pack(fill="both", expand=True, padx=1, pady=1)
+        tabla = ttk.Treeview(interior_tabla, columns=cols, show="headings", style="Agentes.Treeview", height=14)
         encabezados = {"usuario": "Usuario", "nombre": "Nombre del Agente", "campana": "Campaña",
                        "fecha": "Fecha de Alta", "debe_cambiar": "Debe Cambiar Clave", "rol": "Rol"}
         anchos = {"usuario": 110, "nombre": 160, "campana": 110, "fecha": 130, "debe_cambiar": 100, "rol": 90}
         for c in cols:
-            tabla.heading(c, text=encabezados[c])
+            tabla.heading(c, text=encabezados[c].upper())
             tabla.column(c, width=anchos[c], anchor="w")
-        tabla.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+        tabla.pack(fill="both", expand=True)
         def refrescar_tabla():
             tabla.delete(*tabla.get_children())
             for registro in listar_agentes(self.worksheet_agentes, campana=self._campana_activa()):
@@ -5935,7 +5990,9 @@ class MDYCallReminderApp:
             def campo(etiqueta, valor="", solo_lectura=False):
                 tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
                          font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
-                e = campo_entry_moderno(card, ancho=28)
+                # fondo_blanco=True: el mockup pinta estos campos blancos
+                # con borde (no con el relleno tenido de siempre).
+                e = campo_entry_moderno(card, ancho=28, fondo_blanco=True)
                 e.insert(0, valor)
                 if solo_lectura:
                     e.configure(state="disabled")
@@ -5966,8 +6023,8 @@ class MDYCallReminderApp:
             valores_rol = ([ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER]
                           if self.rol_actual == ROL_MASTER else [ROL_AGENTE, ROL_SUPERVISOR])
             var_rol = tk.StringVar(value=rol_de_registro(registro) if registro else ROL_AGENTE)
-            cb_rol = ttk.Combobox(card, textvariable=var_rol, values=valores_rol,
-                                  state="readonly", font=FONT_LABEL)
+            cb_rol = combobox_moderno(card, textvariable=var_rol, values=valores_rol,
+                                  state="readonly", font=FONT_LABEL, style="MDY.TCombobox")
             cb_rol.pack(fill="x", ipady=3)
             obtener_campanas_asignadas = None
             if self.rol_actual == ROL_MASTER:
@@ -6034,7 +6091,15 @@ class MDYCallReminderApp:
                     dlg.destroy()
                 elif modo != "nuevo":
                     messagebox.showerror("Error", "No se pudo actualizar el agente.", parent=dlg)
-            boton_moderno(card, "Guardar", guardar_dialogo, primario=True, ancho=24, icono="check").pack(pady=(16, 0), fill="x")
+            # El mockup pone "Cancelar" + el boton principal lado a lado,
+            # cada uno ocupando la mitad - antes solo estaba "Guardar" a
+            # todo el ancho.
+            fila_botones_dlg = tk.Frame(card, bg=COLORS["card"])
+            fila_botones_dlg.pack(pady=(16, 0), fill="x")
+            boton_moderno(fila_botones_dlg, "Cancelar", dlg.destroy, primario=False, ancho=12).pack(
+                side="left", fill="x", expand=True, padx=(0, 5))
+            boton_moderno(fila_botones_dlg, "Guardar", guardar_dialogo, primario=True, ancho=12, icono="check").pack(
+                side="left", fill="x", expand=True, padx=(5, 0))
         def nuevo_agente():
             dialogo_agente("nuevo")
         def editar_agente():
@@ -6449,9 +6514,9 @@ class MDYCallReminderApp:
         dias = [str(d) for d in range(1, 32)]
         meses = [str(m) for m in range(1, 13)]
         anios = [str(a) for a in range(hoy.year - 3, hoy.year + 1)]
-        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
-        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
-        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia = combobox_moderno(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = combobox_moderno(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = combobox_moderno(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
         cb_dia.grid(row=0, column=2, padx=(2, 2))
         tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
         cb_mes.grid(row=0, column=4, padx=(2, 2))
@@ -6861,7 +6926,7 @@ class MDYCallReminderApp:
         tk.Label(fila_pos, text="Posponer:", bg=BG, fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD).pack(side="left", padx=(0, 10))
         var_posponer = tk.StringVar(value="Seleccionar tiempo...")
-        cb_posponer = ttk.Combobox(fila_pos, textvariable=var_posponer,
+        cb_posponer = combobox_moderno(fila_pos, textvariable=var_posponer,
                                    values=[t for t, _ in OPCIONES_POSPONER],
                                    state="readonly", font=FONT_LABEL, width=18, justify="center")
         cb_posponer.pack(side="left", ipady=3)
@@ -6965,7 +7030,7 @@ class MDYCallReminderApp:
             tk.Label(card, text="Agente *", bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
             var_agente_destino = tk.StringVar(value="")
-            cb_agente = ttk.Combobox(card, textvariable=var_agente_destino, state="readonly",
+            cb_agente = combobox_moderno(card, textvariable=var_agente_destino, state="readonly",
                                      values=list(mapa_agentes.keys()), font=FONT_LABEL)
             cb_agente.pack(fill="x", ipady=4, pady=(0, 12))
             tk.Label(card, text="Este pendiente se verá como \"Priorizado\" en la vista del agente.",
@@ -6978,7 +7043,7 @@ class MDYCallReminderApp:
         tk.Label(card, text="Tipo de seguimiento *", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
         var_tipo = tk.StringVar(value="Llamada")
-        cb_tipo = ttk.Combobox(card, textvariable=var_tipo, state="readonly",
+        cb_tipo = combobox_moderno(card, textvariable=var_tipo, state="readonly",
                                values=["Llamada", "Correo", "Visita", "Mensaje", "Otro"], font=FONT_LABEL)
         cb_tipo.pack(fill="x", ipady=4, pady=(0, 12))
         tk.Label(card, text="Fecha y hora del recordatorio", bg=COLORS["card"], fg=COLORS["text_dim"],
@@ -6994,11 +7059,11 @@ class MDYCallReminderApp:
         var_dia = tk.StringVar(value=str(fecha_inicial.day))
         var_mes = tk.StringVar(value=str(fecha_inicial.month))
         var_anio = tk.StringVar(value=str(fecha_inicial.year))
-        cb_dia = ttk.Combobox(fila_fecha, textvariable=var_dia, values=[str(d) for d in range(1, 32)],
+        cb_dia = combobox_moderno(fila_fecha, textvariable=var_dia, values=[str(d) for d in range(1, 32)],
                               width=4, state="readonly")
-        cb_mes = ttk.Combobox(fila_fecha, textvariable=var_mes, values=[str(m) for m in range(1, 13)],
+        cb_mes = combobox_moderno(fila_fecha, textvariable=var_mes, values=[str(m) for m in range(1, 13)],
                               width=4, state="readonly")
-        cb_anio = ttk.Combobox(fila_fecha, textvariable=var_anio,
+        cb_anio = combobox_moderno(fila_fecha, textvariable=var_anio,
                                values=[str(a) for a in range(date.today().year, date.today().year + 3)],
                                width=6, state="readonly")
         cb_dia.pack(side="left")
@@ -7008,9 +7073,9 @@ class MDYCallReminderApp:
         cb_anio.pack(side="left", padx=(0, 14))
         var_hora = tk.StringVar(value=f"{fecha_inicial.hour:02d}")
         var_min = tk.StringVar(value=f"{fecha_inicial.minute:02d}")
-        cb_hora = ttk.Combobox(fila_fecha, textvariable=var_hora, values=[f"{h:02d}" for h in range(24)],
+        cb_hora = combobox_moderno(fila_fecha, textvariable=var_hora, values=[f"{h:02d}" for h in range(24)],
                                width=4, state="readonly")
-        cb_min = ttk.Combobox(fila_fecha, textvariable=var_min, values=[f"{m:02d}" for m in range(0, 60, 5)],
+        cb_min = combobox_moderno(fila_fecha, textvariable=var_min, values=[f"{m:02d}" for m in range(0, 60, 5)],
                               width=4, state="readonly")
         cb_hora.pack(side="left")
         tk.Label(fila_fecha, text=":", bg=COLORS["card"], fg=COLORS["text_dim"]).pack(side="left", padx=2)
@@ -7386,7 +7451,7 @@ class MDYCallReminderApp:
             else:
                 campanas = sorted(self.campanas_asignadas, key=str.lower)
             var_campana_sel = tk.StringVar(value="Todas agrupadas")
-            cb_campana_sel = ttk.Combobox(barra_campana, textvariable=var_campana_sel,
+            cb_campana_sel = combobox_moderno(barra_campana, textvariable=var_campana_sel,
                                           state="readonly", values=["Todas agrupadas"] + campanas,
                                           font=FONT_LABEL, width=26)
             cb_campana_sel.pack(side="left", pady=8)
@@ -8137,9 +8202,9 @@ class MDYCallReminderApp:
         dias = [str(d) for d in range(1, 32)]
         meses = [str(m) for m in range(1, 13)]
         anios = [str(a) for a in range(hoy.year - 3, hoy.year + 1)]
-        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
-        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
-        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia = combobox_moderno(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = combobox_moderno(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = combobox_moderno(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
         cb_dia.grid(row=0, column=2, padx=2)
         tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
         cb_mes.grid(row=0, column=4, padx=2)
@@ -8259,9 +8324,9 @@ class MDYCallReminderApp:
         dias = [str(d) for d in range(1, 32)]
         meses = [str(m) for m in range(1, 13)]
         anios = [str(a) for a in range(hoy.year - 3, hoy.year + 1)]
-        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
-        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
-        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia = combobox_moderno(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = combobox_moderno(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = combobox_moderno(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
         cb_dia.grid(row=0, column=2, padx=2)
         tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
         cb_mes.grid(row=0, column=4, padx=2)
@@ -8282,7 +8347,7 @@ class MDYCallReminderApp:
         tk.Label(filtros2, text="Status:", bg=COLORS["bg"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD).pack(side="left", padx=(0, 8))
         var_status = tk.StringVar(value="Todos")
-        cb_status = ttk.Combobox(filtros2, textvariable=var_status, values=["Todos"],
+        cb_status = combobox_moderno(filtros2, textvariable=var_status, values=["Todos"],
                                  width=18, state="readonly")
         cb_status.pack(side="left", padx=(0, 10))
         def refrescar_opciones_status():
@@ -8395,7 +8460,9 @@ class MDYCallReminderApp:
         def campo(etiqueta):
             tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
-            e = campo_entry_moderno(card, ancho=28)
+            # fondo_blanco=True: el mockup pinta estos campos blancos con
+            # borde (no con el relleno tenido de siempre).
+            e = campo_entry_moderno(card, ancho=28, fondo_blanco=True)
             e.pack(fill="x", ipady=5)
             return e
         e_usuario = campo("Usuario")
@@ -8413,8 +8480,8 @@ class MDYCallReminderApp:
         var_rol = tk.StringVar(value=ROL_AGENTE)
         valores_rol = ([ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER]
                       if self.rol_actual == ROL_MASTER else [ROL_AGENTE, ROL_SUPERVISOR])
-        cb_rol = ttk.Combobox(card, textvariable=var_rol, values=valores_rol,
-                              state="readonly", font=FONT_LABEL)
+        cb_rol = combobox_moderno(card, textvariable=var_rol, values=valores_rol,
+                              state="readonly", font=FONT_LABEL, style="MDY.TCombobox")
         cb_rol.pack(fill="x", ipady=3)
         obtener_campanas_asignadas = None
         if self.rol_actual == ROL_MASTER:
@@ -8456,7 +8523,12 @@ class MDYCallReminderApp:
                 dlg.destroy()
             else:
                 messagebox.showerror("Error", "No se pudo crear la cuenta.", parent=dlg)
-        boton_moderno(card, "Crear cuenta", guardar, primario=True, ancho=26, icono="plus").pack(pady=(16, 0), fill="x")
+        fila_botones_alta = tk.Frame(card, bg=COLORS["card"])
+        fila_botones_alta.pack(pady=(16, 0), fill="x")
+        boton_moderno(fila_botones_alta, "Cancelar", dlg.destroy, primario=False, ancho=12).pack(
+            side="left", fill="x", expand=True, padx=(0, 5))
+        boton_moderno(fila_botones_alta, "Crear cuenta", guardar, primario=True, ancho=12, icono="plus").pack(
+            side="left", fill="x", expand=True, padx=(5, 0))
 
     # -------------------------------------------------
     # SUPERVISOR: AGENDA DE CAMPAÑA (con reasignacion)
@@ -8492,9 +8564,9 @@ class MDYCallReminderApp:
         dias = [str(d) for d in range(1, 32)]
         meses = [str(m) for m in range(1, 13)]
         anios = [str(a) for a in range(hoy.year - 1, hoy.year + 2)]
-        cb_dia = ttk.Combobox(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
-        cb_mes = ttk.Combobox(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
-        cb_anio = ttk.Combobox(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
+        cb_dia = combobox_moderno(filtros, textvariable=var_dia, values=dias, width=4, state="readonly")
+        cb_mes = combobox_moderno(filtros, textvariable=var_mes, values=meses, width=4, state="readonly")
+        cb_anio = combobox_moderno(filtros, textvariable=var_anio, values=anios, width=6, state="readonly")
         cb_dia.grid(row=0, column=2, padx=2)
         tk.Label(filtros, text="/", bg=COLORS["bg"], fg=COLORS["text_dim"]).grid(row=0, column=3)
         cb_mes.grid(row=0, column=4, padx=2)
@@ -8507,7 +8579,7 @@ class MDYCallReminderApp:
         tk.Label(filtros, text="Estado:", bg=COLORS["bg"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD).grid(row=0, column=9, sticky="w", padx=(10, 8))
         var_status = tk.StringVar(value="Todos")
-        cb_status = ttk.Combobox(filtros, textvariable=var_status,
+        cb_status = combobox_moderno(filtros, textvariable=var_status,
                                  values=["Todos", "Pendiente", "Atencion confirmada"],
                                  width=18, state="readonly")
         cb_status.grid(row=0, column=10, padx=(0, 10))
@@ -8678,7 +8750,7 @@ class MDYCallReminderApp:
         opciones = [f"{a.get('Usuario', '')} - {a.get('Nombre del Agente', '')} ({a.get('Campana', '')})"
                     for a in agentes_validos]
         var_agente = tk.StringVar(value=opciones[0])
-        cb = ttk.Combobox(card, textvariable=var_agente, values=opciones,
+        cb = combobox_moderno(card, textvariable=var_agente, values=opciones,
                           state="readonly", font=FONT_LABEL)
         cb.pack(fill="x", ipady=4, pady=(4, 10))
         tk.Label(card, text="Se notificará al nuevo agente en su próxima sincronización (15 min).",
