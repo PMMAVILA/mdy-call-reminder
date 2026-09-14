@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.9 (riel de Supervisor aplanado y calcado del mockup, sin submenu oculto)"
+APP_BUILD = "2026-09-14.10 (popup de alerta blanco con franja superior, calcado del mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -4792,12 +4792,21 @@ class MDYCallReminderApp:
         else:
             self._cerrar_popup_si_existe()
         es_critico = nivel == "critico"
+        # El mockup (popup de alerta) pinta el cuerpo SIEMPRE blanco: el
+        # color de severidad queda reducido a la franja superior de 4px
+        # (border-top), el icono y el boton principal - antes se tenia
+        # todo el fondo del popup, algo que el mockup no hace en ningun
+        # caso. "Nota" no tiene demo propia en el mockup (solo crítica/
+        # normal), pero sigue el mismo patron: acento fuerte + tinte
+        # clarito del mismo diccionario de colores (no un hex inventado).
         if es_mute:
-            color_fondo, color_franja = COLORS["warning_dim"], COLORS["warning"]
+            color_acento, color_icono_bg = COLORS["warning"], COLORS["warning_light"]
         elif es_critico:
-            color_fondo, color_franja = COLORS["danger"], "#8E2418"
+            color_acento, color_icono_bg = COLORS["danger"], COLORS["danger_light"]
         else:
-            color_fondo, color_franja = COLORS["accent_dark"], COLORS["accent_glow"]
+            color_acento, color_icono_bg = COLORS["accent"], COLORS["card_alt"]
+        color_franja = color_acento
+        color_fondo = COLORS["card"]
         popup = tk.Toplevel(self.root)
         popup.title("MDY Call Reminder")
         ancho_p, alto_p = (360, 190) if es_critico else (340, 170)
@@ -4819,8 +4828,11 @@ class MDYCallReminderApp:
         tk.Frame(popup, bg=color_franja, height=6 if es_critico else 5).pack(fill="x")
         contenido = tk.Frame(popup, bg=color_fondo)
         contenido.pack(fill="both", expand=True, padx=22, pady=16)
-        color_texto_principal = "#FFFFFF" if es_critico else COLORS["text"]
-        color_texto_secundario = "#FFE3E0" if es_critico else COLORS["text_dim"]
+        # Con el cuerpo ahora siempre blanco (calcando el mockup), el
+        # texto es siempre oscuro - antes el caso critico tenia el fondo
+        # tenido de rojo y por eso necesitaba texto blanco/rosado.
+        color_texto_principal = COLORS["text"]
+        color_texto_secundario = COLORS["text_dim"]
         if es_mute:
             mensaje = "Microfono en mute"
         elif es_critico:
@@ -4830,8 +4842,7 @@ class MDYCallReminderApp:
         fila_top = tk.Frame(contenido, bg=color_fondo)
         fila_top.pack(fill="x")
         insignia_icono(fila_top, "alert" if (es_critico or es_mute) else "bell", tam_caja=30, tam_icono=15,
-                      bg_caja=("#A83831" if es_critico else COLORS["card"]),
-                      color_icono=("#FFFFFF" if es_critico else COLORS["accent"]),
+                      bg_caja=color_icono_bg, color_icono=color_acento,
                       bg_exterior=color_fondo).pack(side="left", padx=(0, 10))
         tk.Label(fila_top, text=mensaje, bg=color_fondo, fg=color_texto_principal,
                  font=("Segoe UI", 14 if es_critico else 13, "bold"),
