@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-13.7 (botones/tarjetas con relieve, tamano real de la vista de agente)"
+APP_BUILD = "2026-09-14.1 (rediseno premium: login)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1429,6 +1429,15 @@ def _icono_pil(tipo, color, tam):
         d.arc([cx - r * 0.65, cy - r * 0.3, cx + r * 0.65, cy + r * 0.55], 0, 180, fill=color, width=w)
         d.line([(cx, cy + r * 0.55), (cx, cy + r * 0.95)], fill=color, width=w)
         d.line([(cx - r * 0.35, cy + r * 0.95), (cx + r * 0.35, cy + r * 0.95)], fill=color, width=w)
+    elif tipo == "eye":
+        d.arc([cx - r * 0.95, cy - r * 0.75, cx + r * 0.95, cy + r * 0.75], 200, 340, fill=color, width=w)
+        d.arc([cx - r * 0.95, cy - r * 0.75, cx + r * 0.95, cy + r * 0.75], 20, 160, fill=color, width=w)
+        d.ellipse([cx - r * 0.22, cy - r * 0.22, cx + r * 0.22, cy + r * 0.22], fill=color)
+    elif tipo == "eye-off":
+        d.arc([cx - r * 0.95, cy - r * 0.75, cx + r * 0.95, cy + r * 0.75], 200, 340, fill=color, width=w)
+        d.arc([cx - r * 0.95, cy - r * 0.75, cx + r * 0.95, cy + r * 0.75], 20, 160, fill=color, width=w)
+        d.ellipse([cx - r * 0.22, cy - r * 0.22, cx + r * 0.22, cy + r * 0.22], fill=color)
+        d.line([(cx - r * 0.85, cy - r * 0.85), (cx + r * 0.85, cy + r * 0.85)], fill=color, width=w)
     elif tipo == "minimize":
         d.line([(cx - r * 0.6, cy), (cx + r * 0.6, cy)], fill=color, width=w)
     elif tipo == "close":
@@ -2150,11 +2159,15 @@ def encabezado_ventana(parent, icono, titulo, subtitulo=None, bg=None):
     return cont
 
 
-def campo_entry_moderno(parent, ancho=36):
+def campo_entry_moderno(parent, ancho=36, sin_borde=False):
+    """sin_borde: campo relleno sin borde visible (fondo #EDF3EE que se
+    funde con la tarjeta) - el estilo pedido para el login; el resto de
+    la app sigue usando el borde sutil de siempre por defecto."""
     ancho_px = max(80, int(ancho) * 7)
     e = ctk.CTkEntry(parent, width=ancho_px, height=32, corner_radius=10,
                      fg_color=COLORS["bg_alt"], text_color=COLORS["text"],
-                     border_width=1, border_color=COLORS["border"],
+                     border_width=0 if sin_borde else 1,
+                     border_color=COLORS["bg_alt"] if sin_borde else COLORS["border"],
                      font=FONT_SUBTITLE, bg_color="transparent")
     return e
 
@@ -3187,6 +3200,13 @@ class MDYCallReminderApp:
         destruyeron, y ahi truena con "invalid command name". Se soluciona
         restaurando .configure/.config a los metodos originales de Tk
         antes de reconstruir, para que la cadena vieja no se dispare mas."""
+        # Cualquier animacion basada en self.root.after() de la pantalla
+        # ANTERIOR (ej. el isotipo animado del login) hay que pararla aca,
+        # antes de destruir sus widgets - si no, el siguiente tick
+        # programado intentaria reconfigurar una imagen sobre un widget ya
+        # destruido.
+        if getattr(self, "_login_logo_activo", False):
+            self._detener_animacion_login_logo()
         for _attr in ("configure", "config"):
             if _attr in self.root.__dict__:
                 try:
@@ -3331,6 +3351,37 @@ class MDYCallReminderApp:
                 pass
             self._despues_animacion_carga = None
 
+    def _tick_animacion_login_logo(self):
+        """Anima el isotipo chico del login (mismo ecualizador de 5 barras
+        que la pantalla de carga, reusando _pil_isotipo_carga/_fase_eq) -
+        sube y baja con el mismo easing tipo coseno, a un tick mas lento
+        (cada 120ms) porque aca es solo un detalle decorativo, no el foco
+        de atencion de la pantalla."""
+        if not getattr(self, "_login_logo_activo", False):
+            return
+        try:
+            t = time.time() - self._login_logo_t0
+            fases = [self._fase_eq(t, d) for d in (0.3, 0.1, 0.0, 0.2, 0.4)]
+            img = _pil_isotipo_carga(fases, tam=54)
+            imagen_ctk = ctk.CTkImage(light_image=img, dark_image=img, size=(54, 54))
+            self.lbl_isotipo_login.configure(image=imagen_ctk)
+            self.lbl_isotipo_login.image = imagen_ctk
+        except tk.TclError:
+            # La pantalla de login ya no esta (se paso a otra) - no
+            # reprogramar el siguiente tick.
+            return
+        self._despues_animacion_login_logo = self.root.after(120, self._tick_animacion_login_logo)
+
+    def _detener_animacion_login_logo(self):
+        self._login_logo_activo = False
+        id_after = getattr(self, "_despues_animacion_login_logo", None)
+        if id_after is not None:
+            try:
+                self.root.after_cancel(id_after)
+            except Exception:
+                pass
+            self._despues_animacion_login_logo = None
+
     def _iniciar_conexion_sheets_en_segundo_plano(self):
         self._conectando_sheets = True
         if hasattr(self, "lbl_estado_conexion") and self.lbl_estado_conexion.winfo_exists():
@@ -3403,76 +3454,99 @@ class MDYCallReminderApp:
         self.root.configure(bg=COLORS["bg"])
         _construir_barra_titulo_propia(self.root, "MDY Call Reminder", bg=COLORS["bg"],
                                        on_cerrar=self.solicitar_cierre)
-        tk.Frame(self.root, bg=COLORS["bg"], height=10).pack(fill="x")
-        # Logo horizontal real de marca (isotipo + wordmark "MDY CALL
-        # REMINDER" ya compuestos en el PNG). Si el asset no esta disponible
-        # (ej. corriendo el .py suelto sin la carpeta assets/ completa), cae
-        # de vuelta al isotipo transparente + texto dibujado a mano.
-        _logo_login = _logo_horizontal_pil(240)
-        if _logo_login is not None:
-            _logo_login_ctk = ctk.CTkImage(light_image=_logo_login, dark_image=_logo_login,
-                                           size=_logo_login.size)
-            lbl_logo_login = ctk.CTkLabel(self.root, image=_logo_login_ctk, text="",
-                                          fg_color="transparent", bg_color=COLORS["bg"])
-            lbl_logo_login.image = _logo_login_ctk
-            lbl_logo_login.pack(pady=(30, 18))
-        else:
-            _isotipo_login = _isotipo_marca_pil(56)
-            _isotipo_login_ctk = ctk.CTkImage(light_image=_isotipo_login, dark_image=_isotipo_login,
-                                              size=_isotipo_login.size)
-            lbl_isotipo_login = ctk.CTkLabel(self.root, image=_isotipo_login_ctk, text="",
-                                             fg_color="transparent", bg_color=COLORS["bg"])
-            lbl_isotipo_login.image = _isotipo_login_ctk
-            lbl_isotipo_login.pack(pady=(26, 10))
-            tk.Label(self.root, text="MDY", bg=COLORS["bg"], fg=COLORS["accent"],
-                     font=("Segoe UI", 24, "bold")).pack()
-            tk.Label(self.root, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["text"],
-                     font=("Segoe UI", 12, "bold")).pack(pady=(0, 6))
-        tk.Label(self.root, text="Controla tus tiempos de espera en cada llamada",
+
+        # Todo el login (logo, subtitulo, tarjeta de campos, enlaces y
+        # build) vive dentro de UN solo contenedor con borde sutil, en vez
+        # de elementos sueltos directo sobre la ventana - se lee como un
+        # unico panel en vez de piezas flotando cada una por su cuenta.
+        marco_ext, marco = tarjeta_redondeada(self.root, COLORS["bg"], COLORS["bg"], radio=16)
+        marco_ext.pack(padx=18, pady=(12, 10), fill="both", expand=True)
+
+        # Logo chico animado (mismo ecualizador de 5 barras de la pantalla
+        # de carga, junto al wordmark "MDY / CALL REMINDER") en vez del
+        # logotipo horizontal estatico de antes.
+        self._login_logo_activo = True
+        self._login_logo_t0 = time.time()
+        fila_logo = tk.Frame(marco, bg=COLORS["bg"])
+        fila_logo.pack(pady=(24, 4))
+        self.lbl_isotipo_login = ctk.CTkLabel(fila_logo, text="", fg_color="transparent",
+                                              bg_color=COLORS["bg"])
+        self.lbl_isotipo_login.pack(side="left", padx=(0, 12))
+        columna_wordmark = tk.Frame(fila_logo, bg=COLORS["bg"])
+        columna_wordmark.pack(side="left")
+        tk.Label(columna_wordmark, text="MDY", bg=COLORS["bg"], fg=COLORS["text"],
+                 font=("Segoe UI", 22, "bold")).pack(anchor="w")
+        tk.Label(columna_wordmark, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["accent"],
+                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        self._tick_animacion_login_logo()
+
+        tk.Label(marco, text="Controla tus tiempos de espera en cada llamada",
                  bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 9),
-                 justify="center").pack(pady=(0, 22))
-        card_ext, card = tarjeta_redondeada(self.root, COLORS["bg"], COLORS["card"], radio=20)
-        card_ext.pack(padx=40, fill="x")
-        try:
-            # En algunas maquinas Windows este configure() justo despues de
-            # crear/empacar el CTkFrame puede fallar con
-            # "invalid command name" (visto en produccion, log del
-            # usuario) - sospecha de una condicion de carrera con el
-            # rastreador de escalado por DPI de CustomTkinter cuando se
-            # acaba de destruir un arbol grande de widgets (la pantalla
-            # anterior). Es solo un alto fijo cosmetico: si falla, sigue
-            # con el alto natural en vez de tirar abajo todo el login.
-            card_ext.configure(height=232)
-        except Exception:
-            pass
-        interior = tk.Frame(card, bg=COLORS["card"], padx=26, pady=22)
+                 justify="center").pack(pady=(6, 20))
+
+        card_ext, card = tarjeta_redondeada(marco, COLORS["bg"], COLORS["card"], radio=14)
+        card_ext.pack(padx=36, fill="x")
+        interior = tk.Frame(card, bg=COLORS["card"], padx=24, pady=20)
         interior.pack(fill="both", expand=True)
-        def campo(etiqueta):
+
+        def etiqueta_campo(etiqueta):
             tk.Label(interior, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(6, 3))
-            e = campo_entry_moderno(interior, ancho=34)
-            e.pack(fill="x", ipady=6)
-            return e
-        self.entry_usuario = campo("Usuario")
-        self.entry_password = campo("Contrasena")
+
+        etiqueta_campo("Usuario")
+        # Los campos van rellenos (fondo #EDF3EE) y sin borde - el look
+        # pedido para el login especificamente (el resto de la app sigue
+        # con el borde sutil de siempre).
+        self.entry_usuario = campo_entry_moderno(interior, ancho=32, sin_borde=True)
+        self.entry_usuario.pack(fill="x", ipady=6)
+
+        etiqueta_campo("Contrasena")
+        fila_password = tk.Frame(interior, bg=COLORS["card"])
+        fila_password.pack(fill="x")
+        self.entry_password = campo_entry_moderno(fila_password, ancho=32, sin_borde=True)
         self.entry_password.configure(show="*")
+        self.entry_password.pack(fill="x", ipady=6)
+        self._password_login_visible = False
+        def _alternar_ver_password():
+            self._password_login_visible = not self._password_login_visible
+            self.entry_password.configure(show="" if self._password_login_visible else "*")
+            _img_ojo = ctk_icono("eye-off" if self._password_login_visible else "eye",
+                                 COLORS["text_muted"], 15)
+            btn_ver_password.configure(image=_img_ojo)
+            btn_ver_password.image = _img_ojo
+        # CTkLabel no deja pegar un bind propio de Tk directamente sobre si
+        # misma (su .bind() se resuelve distinto por dentro) - el patron
+        # que ya funciona en el resto de la app (ver _boton_barra) es
+        # envolverla en un tk.Frame con cursor="hand2" y atar el click ahi
+        # y en la propia CTkLabel.
+        contenedor_ojo = tk.Frame(fila_password, bg=COLORS["bg_alt"], cursor="hand2")
+        contenedor_ojo.place(relx=1.0, rely=0.5, x=-8, anchor="e")
+        _img_ojo_inicial = ctk_icono("eye", COLORS["text_muted"], 15)
+        btn_ver_password = ctk.CTkLabel(contenedor_ojo, text="", image=_img_ojo_inicial,
+                                        fg_color="transparent", bg_color=COLORS["bg_alt"], cursor="hand2")
+        btn_ver_password.image = _img_ojo_inicial
+        btn_ver_password.pack(padx=2, pady=2)
+        for _w in (contenedor_ojo, btn_ver_password):
+            _w.bind("<Button-1>", lambda _e: _alternar_ver_password())
+
         boton_moderno(interior, "Iniciar sesion", self.iniciar_sesion, primario=True,
                      ancho=30, icono="check").pack(pady=(18, 2), fill="x")
+
         self.lbl_estado_conexion = tk.Label(
-            self.root,
+            marco,
             text=("Conectando con Google Sheets..." if getattr(self, "_conectando_sheets", True) else "Conectado"),
             bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 8)
         )
-        self.lbl_estado_conexion.pack(pady=(10, 0))
-        self.enlace_reintentar_conexion = enlace_texto(self.root, "Reintentar conexion", self._reintentar_conexion_sheets)
+        self.lbl_estado_conexion.pack(pady=(12, 0))
+        self.enlace_reintentar_conexion = enlace_texto(marco, "Reintentar conexion", self._reintentar_conexion_sheets)
         if not getattr(self, "_conectando_sheets", True):
             self.enlace_reintentar_conexion.pack(pady=(2, 0))
-        enlace_texto(self.root, "Acceso administrador", self.abrir_login_admin).pack(pady=18)
+        enlace_texto(marco, "Acceso administrador", self.abrir_login_admin).pack(pady=(10, 4))
         # Version/build visible a proposito (chiquito, esquina) para poder
         # confirmar sin ambiguedad si un .exe instalado trae o no un fix
         # puntual, en vez de adivinar por fecha de compilacion.
-        tk.Label(self.root, text=APP_BUILD, bg=COLORS["bg"], fg=COLORS["text_muted"],
-                 font=("Segoe UI", 7)).pack(side="bottom", pady=(0, 4))
+        tk.Label(marco, text=APP_BUILD, bg=COLORS["bg"], fg=COLORS["text_muted"],
+                 font=("Segoe UI", 7)).pack(pady=(0, 12))
 
     def iniciar_sesion(self):
         usuario = self.entry_usuario.get().strip()
