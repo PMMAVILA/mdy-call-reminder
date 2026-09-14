@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.11 (panel de Configuracion calcado del mockup: tarjetas unificadas, iconos y colores)"
+APP_BUILD = "2026-09-14.12 (grilla de Configuracion: icono y titulo apilados en columna, tal cual el mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -5357,7 +5357,7 @@ class MDYCallReminderApp:
             (equivalente al "box-shadow ... ; style-hover" del mockup -
             una vuelta anterior le habia puesto sombra y bisel
             permanentes, sin chequear contra el mockup real)."""
-            alto_tile = 96
+            alto_tile = 132
             radio_tile = 14
             margen_sombra = 3
             exterior = tk.Frame(rejilla, bg=COLORS["bg_panel"], height=alto_tile)
@@ -5402,16 +5402,23 @@ class MDYCallReminderApp:
             def _al_salir_tile(_e=None):
                 sombra.place_forget()
 
+            # El mockup apila el icono, el titulo, el valor y el subtitulo
+            # en una sola COLUMNA (display:flex;flex-direction:column;
+            # gap:8px) - antes el icono y el titulo iban lado a lado en
+            # la misma fila, un layout mas compacto pero distinto al del
+            # mockup (esta fue la razon real de que la grilla completa se
+            # viera "sin parecido" pese a tener los colores/tamanos ya
+            # calcados).
             cab = tk.Frame(card, bg=COLORS["card"])
-            cab.pack(fill="x", padx=12, pady=(12, 2))
+            cab.pack(fill="x", padx=12, pady=(12, 0))
             # 34px/radio10/fondo card_alt: calca exacto el icono de las
             # tarjetas cfgCards del mockup (antes 24px con fondo accent_dark).
             insignia_icono(cab, icono, tam_caja=34, tam_icono=17, bg_caja=COLORS["card_alt"],
                           color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
-            tk.Label(cab, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
-                     font=("Segoe UI", 10, "bold")).pack(side="left", padx=6)
+            tk.Label(card, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
+                     font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(8, 0))
             contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=2)
-            contenido.pack(fill="both", expand=True, pady=(0, 10))
+            contenido.pack(fill="both", expand=True, pady=(4, 10))
 
             # El hover hay que atarlo a CADA widget de adentro (icono,
             # titulo, contenido y lo que el llamador le agregue despues) -
