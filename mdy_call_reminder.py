@@ -314,25 +314,8 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.16 (campos y listas desplegables modernas: blancas, con borde, sin gris de Windows)"
+APP_BUILD = "2026-09-14.17 (se saca el guardado local en .txt de la bitacora, solo queda Google Sheets)"
 
-
-# Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
-def _ruta_escritorio():
-    try:
-        escritorio = os.path.join(os.path.expanduser("~"), "Desktop")
-        if os.path.isdir(escritorio):
-            return escritorio  # FIX: retorno explícito cuando ya existe
-        alt = os.path.join(os.path.expanduser("~"), "Escritorio")
-        if os.path.isdir(alt):
-            return alt
-        os.makedirs(escritorio, exist_ok=True)
-        return escritorio
-    except Exception:
-        return DATA_DIR
-
-
-BITACORA_PATH = os.path.join(_ruta_escritorio(), "bitacora_de_llamadas.txt")
 
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
@@ -463,25 +446,12 @@ def guardar_config(cfg):
 
 def agregar_bloque_bitacora(sn_llamada, customer_id, cliente, motivo, notas, remedio,
                             worksheet_bitacora=None, usuario="", nombre_agente=""):
+    """Guarda el registro de bitacora UNICAMENTE en Google Sheets. Antes
+    tambien escribia una copia en texto plano sin cifrar en el Escritorio
+    del usuario (bitacora_de_llamadas.txt) - se saco por pedido explicito
+    (vulneraba el protocolo de seguridad: datos de clientes en un archivo
+    local sin cifrar, fuera del control de acceso de la hoja de calculo)."""
     fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    bloque = (
-        f"SN de llamada: {sn_llamada or '(sin dato)'}\n"
-        f"Customer ID: {customer_id or '(sin dato)'}\n"
-        f"Fecha y hora de guardado: {fecha_hora}\n"
-        f"Cliente: {cliente or '(sin dato)'}\n"
-        f"Asunto o motivo de llamada: {motivo or '(sin dato)'}\n"
-        f"Notas de llamada: {notas or '(sin dato)'}\n"
-        f"Remedio o solucion: {remedio or '(sin dato)'}\n"
-        f"{'-' * 48}\n"
-    )
-    ok_local = True
-    try:
-        with open(BITACORA_PATH, "a", encoding="utf-8") as f:
-            f.write(bloque)
-    except Exception as e:
-        log_evento(f"BITACORA: no se pudo escribir en el archivo local: {e}")
-        ok_local = False
-
     ok_sheets = True
     if worksheet_bitacora is not None:
         try:
@@ -495,7 +465,7 @@ def agregar_bloque_bitacora(sn_llamada, customer_id, cliente, motivo, notas, rem
     else:
         log_evento("BITACORA: worksheet_bitacora es None (sin conexion).")
         ok_sheets = False
-    return ok_local, ok_sheets
+    return ok_sheets
 
 
 def listar_bitacora_usuario(worksheet, usuario, fecha=None, sn_llamada=None):
@@ -4943,20 +4913,19 @@ class MDYCallReminderApp:
             return
         if self.worksheet_bitacora is None:
             self.worksheet_bitacora = conectar_hoja_bitacora()
-        ok_local, ok_sheets = agregar_bloque_bitacora(
+        # Guarda UNICAMENTE en Google Sheets - ya no escribe una copia en
+        # texto plano sin cifrar en el Escritorio del usuario (vulneraba
+        # el protocolo de seguridad: datos de clientes en un archivo
+        # local sin cifrar, fuera del control de acceso de la hoja).
+        ok_sheets = agregar_bloque_bitacora(
             sn_llamada, customer_id, cliente, motivo, notas, solucion,
             worksheet_bitacora=self.worksheet_bitacora,
             usuario=self.usuario, nombre_agente=self.nombre_agente)
-        if ok_local and ok_sheets:
-            messagebox.showinfo("Bitácora", f"Datos guardados en:\n{BITACORA_PATH}\ny en Google Sheets.")
+        if ok_sheets:
+            messagebox.showinfo("Bitácora", "Datos guardados en Google Sheets.")
             self._actualizar_vista_previa_bitacora()
-        elif ok_local and not ok_sheets:
-            messagebox.showwarning("Bitácora", f"Guardado localmente en:\n{BITACORA_PATH}\n\nNo se pudo guardar en Sheets.")
-            self._actualizar_vista_previa_bitacora()
-        elif ok_sheets and not ok_local:
-            messagebox.showwarning("Bitácora", "Guardado en Sheets, pero no localmente.")
         else:
-            messagebox.showerror("Bitácora", "No se pudo guardar la bitácora.")
+            messagebox.showerror("Bitácora", "No se pudo guardar la bitácora. Verifica la conexion e intenta de nuevo.")
 
     # -------------------------------------------------
     # POP-UP DE ALERTA
