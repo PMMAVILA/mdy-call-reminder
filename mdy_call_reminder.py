@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.7 (onda de voz punteada, sin linea base, calcada del mockup)"
+APP_BUILD = "2026-09-14.8 (anillos de cumplimiento calcados del mockup: colores y tamano exactos)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1517,7 +1517,9 @@ def _anillo_pil(pct, color, tam=76, grosor=7, color_fondo=None, color_texto=None
     pantallas con escalado de Windows distinto al 100%, haciendo que el
     porcentaje se superpusiera al trazo del anillo."""
     pct = max(0, min(100, pct))
-    color_fondo = color_fondo or COLORS["border"]
+    # El mockup dibuja siempre el "riel" del donut (la porcion sin
+    # completar) en #EDF3EE (= COLORS["card_alt"]), no en COLORS["border"].
+    color_fondo = color_fondo or COLORS["card_alt"]
     color_texto = color_texto or COLORS["text"]
     clave = (round(pct, 1), color, tam, grosor, color_fondo, color_texto)
     if clave in _CACHE_ANILLOS:
@@ -1539,7 +1541,7 @@ def _anillo_pil(pct, color, tam=76, grosor=7, color_fondo=None, color_texto=None
     return img
 
 
-def anillo_widget(parent, pct, color, tam=76, titulo="", bg=None):
+def anillo_widget(parent, pct, color, tam=76, titulo="", bg=None, grosor=None):
     """Anillo de progreso con el porcentaje centrado (dibujado dentro de la
     misma imagen del anillo) y una leyenda debajo, listo para usarse en
     filas de metricas (diario/semanal/mensual/rango)."""
@@ -1552,7 +1554,8 @@ def anillo_widget(parent, pct, color, tam=76, titulo="", bg=None):
     tam = int(tam)
     bg = bg or COLORS["card"]
     cont = tk.Frame(parent, bg=bg)
-    imagen_pil = _anillo_pil(pct, color, tam=tam, color_texto=COLORS["text"])
+    kwargs_grosor = {"grosor": grosor} if grosor is not None else {}
+    imagen_pil = _anillo_pil(pct, color, tam=tam, color_texto=COLORS["text"], **kwargs_grosor)
     imagen = ctk.CTkImage(light_image=imagen_pil, dark_image=imagen_pil, size=(tam, tam))
     base = tk.Frame(cont, bg=bg, width=tam, height=tam)
     base.pack()
@@ -7074,11 +7077,14 @@ class MDYCallReminderApp:
         mes1 = datetime(ahora.year + 1, 1, 1) if ahora.month == 12 else datetime(ahora.year, ahora.month + 1, 1)
         dia_sel = getattr(self, "_fecha_dia_sel", None) or date.today()
         sel0 = datetime(dia_sel.year, dia_sel.month, dia_sel.day)
+        # El mockup (complianceRingsAgent) alterna los 2 tonos jade en los 4
+        # anillos: Hoy/Mes en #188A5C (accent), Semana/Dia en #2FA876
+        # (jade_light) - no usa warning ni accent_dim para ninguno de los 4.
         rangos = [
             ("Hoy", hoy0, hoy0 + timedelta(days=1), COLORS["accent"]),
             ("Semana", sem0, sem0 + timedelta(days=7), COLORS["jade_light"]),
-            ("Mes", mes0, mes1, COLORS["warning"]),
-            (sel0.strftime("Dia %d/%m"), sel0, sel0 + timedelta(days=1), COLORS["accent_dim"]),
+            ("Mes", mes0, mes1, COLORS["accent"]),
+            (sel0.strftime("Dia %d/%m"), sel0, sel0 + timedelta(days=1), COLORS["jade_light"]),
         ]
         cont.columnconfigure(0, weight=1)
         cont.columnconfigure(1, weight=1)
@@ -7087,7 +7093,9 @@ class MDYCallReminderApp:
             pct, at, pe = self._pct_rango_cumplimiento(f_ini, f_fin)
             if i == 0:
                 at_hoy, pe_hoy = at, pe
-            anillo_widget(cont, pct, color, tam=62, titulo=titulo,
+            # tam=52 calca el diametro exacto del mockup (52px con un anillo
+            # interior de 38px, o sea 7px de grosor - que ya es el default).
+            anillo_widget(cont, pct, color, tam=52, titulo=titulo,
                           bg=COLORS["card"]).grid(row=i // 2, column=i % 2, padx=4, pady=4)
         tk.Label(cont, text=f"Hoy: {at_hoy} atendidos - {pe_hoy} pendientes",
                  bg=COLORS["card"], fg=COLORS["text_muted"],
@@ -7852,9 +7860,17 @@ class MDYCallReminderApp:
         for c in (cont_dia, cont_sem, cont_mes):
             for w in c.winfo_children():
                 w.destroy()
-        anillo_widget(cont_dia, pct_dia, COLORS["accent"], titulo=f"Diario ({len(de_hoy)} casos)", bg=COLORS["card"]).pack()
-        anillo_widget(cont_sem, pct_semana, COLORS["warning"], titulo=f"Semanal ({len(de_semana)} casos)", bg=COLORS["card"]).pack()
-        anillo_widget(cont_mes, pct_mes, COLORS["accent"], titulo=f"Mes en curso ({len(de_mes)} casos)", bg=COLORS["card"]).pack()
+        # El mockup (complianceRings, panel "Atendidos vs pendientes" de
+        # Supervisor) pinta los 3 anillos con el mismo #188A5C (accent) -
+        # aca el del medio usaba warning por criterio propio, sin base en
+        # el mockup. Tamano/grosor 78px/10px calca el 78px-outer/58px-inner
+        # del mockup (diferencia de 20px de diametro = 10px de grosor).
+        anillo_widget(cont_dia, pct_dia, COLORS["accent"], tam=78, grosor=10,
+                      titulo=f"Diario ({len(de_hoy)} casos)", bg=COLORS["card"]).pack()
+        anillo_widget(cont_sem, pct_semana, COLORS["accent"], tam=78, grosor=10,
+                      titulo=f"Semanal ({len(de_semana)} casos)", bg=COLORS["card"]).pack()
+        anillo_widget(cont_mes, pct_mes, COLORS["accent"], tam=78, grosor=10,
+                      titulo=f"Mes en curso ({len(de_mes)} casos)", bg=COLORS["card"]).pack()
         _redibujar_calendario(dias_estado)
         _pintar_periodo()
 
