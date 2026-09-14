@@ -33,6 +33,9 @@ pyinstaller --noconfirm --clean --onefile --windowed ^
   --add-data "assets\icon.ico;assets" ^
   --add-data "assets\tray-icon-256-transparent.png;assets" ^
   --add-data "assets\logotipo-horizontal.png;assets" ^
+  --add-data "assets\Archivo-Regular.ttf;assets" ^
+  --add-data "assets\Archivo-SemiBold.ttf;assets" ^
+  --add-data "assets\Archivo-ExtraBold.ttf;assets" ^
   --collect-data customtkinter ^
   mdy_call_reminder.py
 
