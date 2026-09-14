@@ -1,5 +1,126 @@
 # MDY Call Reminder — Guía de instalación y notas
 
+## 0. Funcionalidades de la herramienta
+
+MDY Call Reminder no es solo un cronómetro de silencios: es una suite chica
+de monitoreo, agenda y seguimiento para un call center, con vistas propias
+para Agente, Supervisor, Ejecutivo y Master. Resumen de cada parte:
+
+### Monitoreo de llamada en vivo y control de tiempos
+- Escucha el micrófono en segundo plano (`sounddevice` + cálculo de RMS) y
+  detecta silencios mientras dura la llamada.
+- Dos umbrales configurables: **primera alerta** (aviso temprano) y
+  **tiempo crítico** (alerta urgente, que se repite cada N segundos hasta
+  que se retoma la conversación).
+- Detecta silencio también del lado del **cliente** (vía audífono/salida de
+  audio), no solo del micrófono del agente, con sensibilidad independiente
+  para cada lado (selector tipo ecualizador, de "Menos sensible" a "Más
+  sensible", sin exponer el número crudo del umbral).
+- **Detección de mute**: si el agente se silencia a sí mismo (Windows Core
+  Audio / `pycaw`), corre un cronómetro de alerta de mute aparte (con su
+  propia primera alerta, tiempo crítico y repetición), para no confundir
+  "cliente en silencio" con "micrófono apagado". Si `pycaw`/`comtypes` no
+  están instalados, esta parte se desactiva sola sin romper el resto.
+- Tiempo de gracia configurable antes de empezar a contar, para no disparar
+  una alerta por una pausa normal al iniciar la llamada.
+- Cada tiempo de espera se registra automáticamente (con SN de llamada y
+  Customer ID) al volver a detectarse voz, centralizado en Google Sheets.
+
+### Bitácora de llamadas
+- El agente registra el detalle de cada llamada (SN de llamada, Customer
+  ID, cliente, motivo, notas, remedio aplicado), con vista previa en vivo
+  mientras completa los campos.
+- "Ver mi bitácora": historial propio filtrable, de solo lectura.
+- Vista de Supervisor/Ejecutivo/Master ("Bitácoras de personal"): la
+  bitácora de **todos** los agentes de su alcance (su campaña, o todas si
+  es Ejecutivo/Master), también de solo lectura.
+
+### Agenda y recordatorios de seguimiento
+- Cualquier agente puede agendar un recordatorio: título, tipo de
+  seguimiento (Llamada, Correo, Visita, Mensaje, Otro — con campos propios
+  según el tipo) y fecha/hora.
+- Vista de **calendario** y de **lista** ("Pendientes hoy" o el día que se
+  elija en el calendario).
+- **Alarmas emergentes**: la app avisa cuando se cumple la fecha/hora de un
+  recordatorio, aunque esté minimizada.
+- Cada recordatorio acumula **seguimientos** (comentarios con fecha, a modo
+  de mini bitácora del propio pendiente) hasta que se marca como atendido.
+- Un Supervisor/Ejecutivo/Master puede **agendar un pendiente para un
+  agente en particular** ("Agendar pendiente para agente"), que se le
+  muestra "Priorizado" en su propia vista, y puede **reasignar** un
+  pendiente existente a otro agente.
+- Vista de campaña ("Agenda de campaña"): todos los pendientes de todos los
+  agentes del alcance de quien la abre, con filtros y reasignación al
+  toque.
+
+### Semáforo de pendientes
+- Cada pendiente se pinta verde/amarillo/rojo según cuánto falta (o si ya
+  venció), con los umbrales en minutos configurables por el administrador.
+- Vista personal (misma tarjeta que "Pendientes hoy") y vista de campaña
+  ("Semáforo de campaña") para supervisión a nivel equipo.
+
+### Cumplimiento
+- Indicador de % de pendientes atendidos vs. total, en anillos: **Hoy**,
+  **Semana**, **Mes** y el día puntual elegido en el calendario.
+- Vista de campaña ("Cumplimiento de campaña") con el mismo indicador por
+  Día/Semana/Mes para todo el equipo del alcance de quien la abre.
+
+### Gestión de agentes y campañas
+- Alta, edición y (solo Master) eliminación de usuarios, con usuario,
+  contraseña, nombre, rol y campaña.
+- Un Supervisor tiene una versión acotada, "Alta de personal", para dar de
+  alta Agentes/Supervisores solo de su propia campaña.
+- Las campañas son un desplegable de solo selección (con alta de campaña
+  nueva al vuelo), no texto libre, para evitar variantes del mismo nombre
+  que rompan los filtros de la vista de supervisor.
+- 4 roles con alcance creciente (Agente → Supervisor → Ejecutivo → Master)
+  — detalle completo de permisos en la sección 3.1.
+
+### Agentes conectados y configuración remota
+- Un Supervisor/Ejecutivo/Master puede ver, en vivo, qué agentes tienen
+  sesión abierta ahora mismo ("Agentes conectados").
+- Desde ahí puede **aplicar configuración en masa** a varios agentes a la
+  vez, campo por campo (tiempos de alerta/mute, sensibilidad de voz,
+  semáforo, notificaciones, proceso/URL, inicio automático): cada agente la
+  recibe y aplica sola en segundo plano, sin reiniciar la app — más detalle
+  en la sección 4.
+
+### Panel de configuración
+- Ventana con navegación por barra lateral entre 6 secciones: Alertas,
+  Detección de voz, Semáforo, Avisos, Sistema y Agentes.
+- El agente tiene, aparte, un acceso directo y acotado (ícono de
+  micrófono) a solo su sensibilidad de voz, sin credenciales de
+  administrador ni acceso al resto del panel.
+
+### Notificaciones
+- Pop-up en pantalla, sonido (tono distinto para alerta normal vs.
+  crítica) y una vibración simulada (la ventana del aviso se sacude), cada
+  una activable/desactivable por separado.
+
+### Restricciones de sistema
+- El monitoreo puede limitarse a que corra solo mientras cierto
+  **proceso** esté activo (ej. el softphone/dialer), con detección
+  automática por micrófono (identifica qué proceso tiene la sesión de
+  audio abierta) además de la lista manual de procesos en ejecución.
+- Restricción análoga por **ventana/URL permitida** (por título de ventana
+  visible).
+- **Inicio automático con Windows**, activable desde el panel.
+
+### Bandeja del sistema y watchdog
+- Al minimizar, la app queda en la bandeja de Windows (ícono propio, menú
+  "Mostrar"/"Cerrar").
+- Un proceso vigilante aparte (`mdy_watchdog.py`) relanza la app si se
+  cierra de forma no autorizada — es el que debe agregarse al inicio de
+  Windows, no la app directamente.
+
+### Sincronización y seguridad de datos
+- Todo se centraliza en Google Sheets (agentes, campañas, bitácora,
+  agenda, seguimientos, estado en vivo, configuración remota) vía
+  `gspread`, compartido entre todas las PCs del call center.
+- Los datos sensibles (números de teléfono) se cifran con una clave
+  simétrica (Fernet) antes de guardarse; si falta la clave, el cifrado se
+  desactiva solo, sin romper el resto de la app.
+
 ## 1. Archivos del proyecto
 - `mdy_call_reminder.py` — aplicación principal (interfaz, monitoreo, configuración, registro en Sheets).
 - `mdy_watchdog.py` — proceso vigilante. **Este es el que debe ejecutarse / agregarse al inicio de Windows**, no la app directamente, para que el watchdog funcione.
