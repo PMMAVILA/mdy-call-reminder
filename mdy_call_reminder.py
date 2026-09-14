@@ -314,7 +314,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.19 (mas margen real en ventanas con scroll propio, seguian cortando el boton del pie)"
+APP_BUILD = "2026-09-14.20 (encontrada la causa real: el pie de 3 ventanas media menos que el boton con sombra)"
 
 
 SCOPES = [
@@ -2142,6 +2142,18 @@ ALTURA_BARRA_TITULO_PROPIA = 34
 # de fuente o escalado de DPI, sin forma de arreglarlo a mano porque la
 # ventana no es redimensionable.
 ALTURA_LOGIN = 580
+
+# Alto de un pie de ventana ("footer") de fondo solido que contiene UN
+# boton_moderno(...) primario (con sombra) empacado con pady=11: el canvas
+# real de un boton primario mide 64px (los 40px del boton + 12px de
+# sangrado de sombra arriba Y abajo - ver _superficie_boton_pil), asi que
+# el pie completo necesita 64 + 11 + 11 = 86px como minimo para no
+# cortarle las esquinas redondeadas de abajo al boton. Los pies de
+# "Configuracion", "Agentes conectados" y "Aplicar configuracion masiva"
+# usaban un height=58 fijo (mas chico que ese minimo real) desde antes de
+# que el boton tuviera sombra/sangrado - agrandar la ventana entera no lo
+# arreglaba porque el problema era el alto de ESTE frame puntual.
+ALTURA_FOOTER_BOTON = 90
 
 
 def _quitar_barra_titulo_nativa(win):
@@ -5831,7 +5843,14 @@ class MDYCallReminderApp:
         # importa: el footer va primero (queda al borde inferior) y la
         # linea de borde se empaca despues, tambien "bottom", para que
         # quede apilada arriba del footer (su "border-top").
-        footer = tk.Frame(panel, bg=COLORS["card"], height=58)
+        # ALTURA_FOOTER_BOTON (86 = 64 del canvas del boton -incluye el
+        # sangrado de 12px de la sombra arriba/abajo- + 11px de pady arriba
+        # y abajo): el footer venia con un height=58 fijo (pack_propagate
+        # False) mas chico que eso, asi que SIEMPRE le cortaba las esquinas
+        # redondeadas de abajo al boton "Guardar configuracion" - agrandar
+        # la ventana entera no lo arreglaba porque el problema era el alto
+        # de este frame puntual, no el de la ventana.
+        footer = tk.Frame(panel, bg=COLORS["card"], height=ALTURA_FOOTER_BOTON)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
         boton_moderno(footer, "Guardar configuración", guardar, primario=True, ancho=30, icono="check").pack(pady=11, padx=20, fill="x")
@@ -6219,7 +6238,10 @@ class MDYCallReminderApp:
         # estos con side="bottom" PRIMERO se les reserva su espacio fijo
         # (siempre visibles), y recien despues el resto de la ventana
         # (marco_lista, expand=True) se queda con lo que sobra.
-        footer = tk.Frame(win, bg=COLORS["status_bar"], height=58)
+        # ALTURA_FOOTER_BOTON: ver comentario igual en _abrir_panel_configuracion
+        # - un height=58 fijo le cortaba las esquinas de abajo al boton
+        # "Aplicar configuracion a seleccionados".
+        footer = tk.Frame(win, bg=COLORS["status_bar"], height=ALTURA_FOOTER_BOTON)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
         botonera = tk.Frame(win, bg=COLORS["bg"])
@@ -6421,7 +6443,10 @@ class MDYCallReminderApp:
         encabezado_ventana(dlg, "settings", "Aplicar configuración",
                            f"Solo se aplican los campos marcados, a {len(usuarios)} agente(s) conectado(s)")
 
-        footer = tk.Frame(dlg, bg=COLORS["status_bar"], height=58)
+        # ALTURA_FOOTER_BOTON: ver comentario igual en _abrir_panel_configuracion
+        # - un height=58 fijo le cortaba las esquinas de abajo al boton
+        # "Aplicar a seleccionados".
+        footer = tk.Frame(dlg, bg=COLORS["status_bar"], height=ALTURA_FOOTER_BOTON)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
 
