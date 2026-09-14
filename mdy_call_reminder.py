@@ -210,7 +210,7 @@ def activar_diagnostico_de_cierres():
     arbitrario como datetime.now() de forma segura - por eso el formato del
     volcado es fijo y no acepta timestamps propios. Para poder ubicar
     CUANDO paso un crash real, se escribe una marca de fecha/hora en ESE
-    mismo archivo al arrancar la sesion y despues cada 60s mientras la app
+    mismo archivo al arrancar la sesion y despues cada 15s mientras la app
     siga viva (ver MDYCallReminderApp._latido_log_crash) - un crash real
     queda "encajonado" entre la ultima marca antes de el (todavia vivo) y
     la ausencia de la siguiente (murio antes de llegar a escribirla),
@@ -333,7 +333,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.22 (mdy_crash.log ahora trae marcas de fecha/hora para ubicar cuando paso un crash)"
+APP_BUILD = "2026-09-14.23 (marcas de fecha/hora en mdy_crash.log cada 15s, antes cada 60s)"
 
 
 SCOPES = [
@@ -9332,12 +9332,15 @@ class MDYCallReminderApp:
 
     def _latido_log_crash(self):
         """Ver el comentario largo en activar_diagnostico_de_cierres(): le
-        agrega fecha/hora a mdy_crash.log escribiendo una marca cada 60s,
+        agrega fecha/hora a mdy_crash.log escribiendo una marca cada 15s,
         ya que faulthandler vuelca la pila de hilos sin ningun timestamp
         propio (no se le puede pedir que lo agregue - corre desde un
         manejador de señal de bajo nivel). Con esto, un crash real en el
         archivo queda ubicado entre la ultima marca antes de el y la
-        ausencia de la siguiente."""
+        ausencia de la siguiente - 15s (en vez de los 60s de la primera
+        version) para que esa ventana quede bien acotada; el costo en
+        disco sigue siendo insignificante (una linea corta 4 veces por
+        minuto)."""
         try:
             with open(CRASH_LOG_PATH, "a", encoding="utf-8") as f:
                 f.write(f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] "
@@ -9345,7 +9348,7 @@ class MDYCallReminderApp:
         except Exception:
             pass
         if hasattr(self, "root") and self.root.winfo_exists():
-            self.root.after(60000, self._latido_log_crash)
+            self.root.after(15000, self._latido_log_crash)
 
     def run(self):
         configurar_autoarranque(self.cfg.get("autoarranque", True))
