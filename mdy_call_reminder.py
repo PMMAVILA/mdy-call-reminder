@@ -314,7 +314,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.13 (tipografia Archivo del mockup, empaquetada, en toda la app)"
+APP_BUILD = "2026-09-14.14 (tildes y flecha real en todo el texto visible, calcado del mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -3488,7 +3488,7 @@ class MDYCallReminderApp:
                                              highlightthickness=0)
         self._canvas_barra_carga.pack(pady=(22, 10))
 
-        tk.Label(cont, text="Conectando con Google Sheets y microfono...", bg=COLORS["jade_dark"],
+        tk.Label(cont, text="Conectando con Google Sheets y micrófono...", bg=COLORS["jade_dark"],
                  fg="#8FBFA4", font=("Archivo", 8)).pack()
         tk.Frame(cont, bg=COLORS["jade_dark"]).pack(expand=True)
 
@@ -3620,7 +3620,7 @@ class MDYCallReminderApp:
                 if hasattr(self, "lbl_estado_conexion") and self.lbl_estado_conexion.winfo_exists():
                     if fallidas:
                         self.lbl_estado_conexion.config(
-                            text=f"Falló la conexion con: {', '.join(fallidas)}.",
+                            text=f"Falló la conexión con: {', '.join(fallidas)}.",
                             fg=COLORS["warning"])
                     else:
                         self.lbl_estado_conexion.config(text="Conectado", fg=COLORS["accent"])
@@ -3725,7 +3725,7 @@ class MDYCallReminderApp:
         for _w in (contenedor_ojo, btn_ver_password):
             _w.bind("<Button-1>", lambda _e: _alternar_ver_password())
 
-        boton_moderno(interior, "Iniciar sesion", self.iniciar_sesion, primario=True,
+        boton_moderno(interior, "Iniciar sesión", self.iniciar_sesion, primario=True,
                      ancho=30, icono="check").pack(pady=(18, 2), fill="x")
 
         self.lbl_estado_conexion = tk.Label(
@@ -3734,7 +3734,7 @@ class MDYCallReminderApp:
             bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Archivo", 8)
         )
         self.lbl_estado_conexion.pack(pady=(12, 0))
-        self.enlace_reintentar_conexion = enlace_texto(marco, "Reintentar conexion", self._reintentar_conexion_sheets)
+        self.enlace_reintentar_conexion = enlace_texto(marco, "Reintentar conexión", self._reintentar_conexion_sheets)
         if not getattr(self, "_conectando_sheets", True):
             self.enlace_reintentar_conexion.pack(pady=(2, 0))
         enlace_texto(marco, "Acceso administrador", self.abrir_login_admin).pack(pady=(10, 4))
@@ -3748,17 +3748,17 @@ class MDYCallReminderApp:
         usuario = self.entry_usuario.get().strip()
         password = self.entry_password.get()
         if not usuario or not password:
-            messagebox.showwarning("Validacion", "Ingrese usuario y contrasena.")
+            messagebox.showwarning("Validación", "Ingrese usuario y contraseña.")
             return
         if getattr(self, "_conectando_sheets", False):
-            messagebox.showinfo("Un momento", "Todavia se esta estableciendo la conexion con Google Sheets.")
+            messagebox.showinfo("Un momento", "Todavía se está estableciendo la conexión con Google Sheets.")
             return
         if self.worksheet_agentes is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agentes.")
             return
         fila, registro = buscar_agente(self.worksheet_agentes, usuario)
         if registro is None or hash_password(password) != str(registro.get("Contrasena", "")):
-            messagebox.showerror("Acceso denegado", "Usuario o contrasena incorrectos.")
+            messagebox.showerror("Acceso denegado", "Usuario o contraseña incorrectos.")
             return
         self.usuario = registro.get("Usuario", usuario)
         self.nombre_agente = registro.get("Nombre del Agente", "")
@@ -3771,7 +3771,7 @@ class MDYCallReminderApp:
             if not nueva_clave:
                 return
             actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
-            messagebox.showinfo("Contrasena actualizada", "Tu nueva contrasena fue guardada correctamente.")
+            messagebox.showinfo("Contraseña actualizada", "Tu nueva contraseña fue guardada correctamente.")
         if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             self._construir_pantalla_supervisor()
             return
@@ -3783,21 +3783,21 @@ class MDYCallReminderApp:
     def _solicitar_cambio_clave_obligatorio(self):
         resultado = {"clave": None}
         ventana = tk.Toplevel(self.root)
-        ventana.title("Cambio de contrasena obligatorio")
+        ventana.title("Cambio de contraseña obligatorio")
         ventana.configure(bg=COLORS["bg"])
         configurar_ventana(ventana, 380, 360, centrar_en=self.root)
         ventana.grab_set()
         ventana.transient(self.root)
-        encabezado_ventana(ventana, "lock", "Cambio de contrasena obligatorio",
+        encabezado_ventana(ventana, "lock", "Cambio de contraseña obligatorio",
                           "Es tu primer inicio de sesion. Define una nueva contrasena\npersonal para continuar.")
         card = tk.Frame(ventana, bg=COLORS["card"], padx=20, pady=18)
         card.pack(fill="x", padx=24)
-        tk.Label(card, text="Nueva contrasena", bg=COLORS["card"], fg=COLORS["text_dim"],
+        tk.Label(card, text="Nueva contraseña", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
         e_nueva = campo_entry_moderno(card, ancho=26)
         e_nueva.configure(show="*")
         e_nueva.pack(fill="x", ipady=5, pady=(3, 10))
-        tk.Label(card, text="Confirmar contrasena", bg=COLORS["card"], fg=COLORS["text_dim"],
+        tk.Label(card, text="Confirmar contraseña", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x")
         e_confirmar = campo_entry_moderno(card, ancho=26)
         e_confirmar.configure(show="*")
@@ -3806,20 +3806,20 @@ class MDYCallReminderApp:
             nueva = e_nueva.get().strip()
             confirmar_val = e_confirmar.get().strip()
             if len(nueva) < 4:
-                messagebox.showwarning("Validacion", "La contrasena debe tener al menos 4 caracteres.", parent=ventana)
+                messagebox.showwarning("Validación", "La contraseña debe tener al menos 4 caracteres.", parent=ventana)
                 return
             if nueva != confirmar_val:
-                messagebox.showwarning("Validacion", "Las contrasenas no coinciden.", parent=ventana)
+                messagebox.showwarning("Validación", "Las contraseñas no coinciden.", parent=ventana)
                 return
             resultado["clave"] = nueva
             ventana.destroy()
         def cancelar_login():
-            if messagebox.askyesno("Cancelar inicio de sesion",
-                                   "Debes cambiar tu contrasena para continuar. Cancelar?", parent=ventana):
+            if messagebox.askyesno("Cancelar inicio de sesión",
+                                   "Debes cambiar tu contraseña para continuar. Cancelar?", parent=ventana):
                 resultado["clave"] = None
                 ventana.destroy()
         boton_moderno(ventana, "GUARDAR Y CONTINUAR", confirmar, primario=True, ancho=28).pack(pady=(16, 6))
-        enlace_texto(ventana, "Cancelar inicio de sesion", cancelar_login).pack()
+        enlace_texto(ventana, "Cancelar inicio de sesión", cancelar_login).pack()
         ventana.protocol("WM_DELETE_WINDOW", cancelar_login)
         self.root.wait_window(ventana)
         return resultado["clave"]
@@ -3974,7 +3974,7 @@ class MDYCallReminderApp:
         cab_preview_col0.pack(fill="x", padx=10, pady=(8, 4))
         insignia_icono(cab_preview_col0, "chart", tam_caja=20, tam_icono=11, bg_caja=COLORS["card_alt"],
                       color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(side="left")
-        tk.Label(cab_preview_col0, text=" Vista previa bitacora",
+        tk.Label(cab_preview_col0, text=" Vista previa bitácora",
                  bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="left")
         # Sin sombra, mismo motivo que las otras 2 columnas.
         preview_canvas_col0, preview_inner_col0 = tarjeta_redondeada(
@@ -4039,9 +4039,9 @@ class MDYCallReminderApp:
                                       bg=COLORS["card"], fg=COLORS["accent"],
                                       font=FONT_MED_TIMER)
         self.lbl_tme_valor.pack(side="left")
-        tk.Label(colc, text="TME = promedio de espera del dia", bg=COLORS["card"],
+        tk.Label(colc, text="TME = promedio de espera del día", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=("Archivo", 7)).pack()
-        self.lbl_proceso_mic = tk.Label(colc, text="Microfono: detectando...", bg=COLORS["card"],
+        self.lbl_proceso_mic = tk.Label(colc, text="Micrófono: detectando...", bg=COLORS["card"],
                                         fg=COLORS["text_muted"], font=("Archivo", 7))
         self.lbl_proceso_mic.pack(pady=(0, 2))
 
@@ -4099,9 +4099,9 @@ class MDYCallReminderApp:
         self.text_solucion.grid(row=5, column=0, columnspan=2, sticky="ew", padx=4)
         botones = tk.Frame(colc, bg=COLORS["card"])
         botones.pack(fill="x", padx=12, pady=(10, 2))
-        boton_moderno(botones, "Guardar en bitacora", self.guardar_en_bitacora,
+        boton_moderno(botones, "Guardar en bitácora", self.guardar_en_bitacora,
                       primario=True, ancho=15, icono="check").pack(side="left", expand=True, fill="x", padx=(0, 5))
-        boton_moderno(botones, "Ver mi bitacora", self.abrir_mi_bitacora,
+        boton_moderno(botones, "Ver mi bitácora", self.abrir_mi_bitacora,
                       primario=False, ancho=13).pack(side="left", expand=True, fill="x", padx=(5, 0))
 
 
@@ -4145,7 +4145,7 @@ class MDYCallReminderApp:
 
         # Agenda (colapsable)
         cab_agenda, cuerpo_agenda, _lbl_agenda = _seccion_colapsable(col3, "calendar", "Agenda", abierta=True)
-        tk.Label(cab_agenda, text="Clic der. -> evento ", bg=COLORS["card"],
+        tk.Label(cab_agenda, text="Clic der. → evento ", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=("Archivo", 7)).pack(side="right")
         self.frame_lista_agenda = tk.Frame(cuerpo_agenda, bg=COLORS["card"])
         self.frame_lista_agenda.pack(fill="x")
@@ -4340,7 +4340,7 @@ class MDYCallReminderApp:
         if not hasattr(self, "root") or not self.root.winfo_exists():
             return
         aviso = tk.Toplevel(self.root)
-        aviso.title("Configuracion actualizada")
+        aviso.title("Configuración actualizada")
         aviso.configure(bg=COLORS["accent_dim"])
         aviso.attributes("-topmost", True)
         ancho_p, alto_p = 320, 110
@@ -4351,10 +4351,13 @@ class MDYCallReminderApp:
         tk.Frame(aviso, bg=COLORS["accent"], height=5).pack(fill="x")
         contenido = tk.Frame(aviso, bg=COLORS["accent_dim"])
         contenido.pack(fill="both", expand=True, padx=18, pady=14)
-        tk.Label(contenido, text="Configuracion actualizada", bg=COLORS["accent_dim"], fg="#FFFFFF",
+        tk.Label(contenido, text="Configuración actualizada", bg=COLORS["accent_dim"], fg="#FFFFFF",
                  font=("Archivo ExtraBold", 12)).pack(anchor="w")
-        plural = "es" if cantidad_campos != 1 else ""
-        tk.Label(contenido, text=f"Un administrador actualizo {cantidad_campos} opcion{plural} de tu configuracion.",
+        # "opción" pierde la tilde en plural ("opciones"), no es solo
+        # agregar una "s" - se elige la palabra completa en vez de armarla
+        # por concatenacion de sufijo.
+        palabra_opcion = "opciones" if cantidad_campos != 1 else "opción"
+        tk.Label(contenido, text=f"Un administrador actualizó {cantidad_campos} {palabra_opcion} de tu configuración.",
                  bg=COLORS["accent_dim"], fg="#EAF6EF", font=FONT_SMALL, wraplength=280,
                  justify="left").pack(anchor="w", pady=(6, 0))
         self._programar_desvanecimiento(aviso, 6000)
@@ -4390,7 +4393,7 @@ class MDYCallReminderApp:
             critica = self.cfg.get("tiempo_critico_seg", 60)
             segundos = getattr(self, "_ui_segundos_silencio", 0.0)
             if segundos >= critica:
-                return ("Tiempo critico", COLORS["danger_light"], COLORS["danger_dark"], COLORS["danger"])
+                return ("Tiempo crítico", COLORS["danger_light"], COLORS["danger_dark"], COLORS["danger"])
             if segundos >= primera:
                 return ("En espera", COLORS["warning_light"], COLORS["warning_dim"], COLORS["warning"])
             return ("En silencio", COLORS["card_alt"], COLORS["text_dim"], COLORS["border_light"])
@@ -4407,7 +4410,7 @@ class MDYCallReminderApp:
         critica = self.cfg.get("tiempo_critico_seg", 60)
         if hasattr(self, "lbl_estado"):
             if segundos >= critica:
-                self.lbl_estado.config(text="Tiempo critico", fg=COLORS["danger"])
+                self.lbl_estado.config(text="Tiempo crítico", fg=COLORS["danger"])
             elif segundos >= primera:
                 self.lbl_estado.config(text="En espera", fg=COLORS["warning"])
             else:
@@ -4479,12 +4482,12 @@ class MDYCallReminderApp:
         if not hasattr(self, "lbl_proceso_mic"):
             return
         if not procesos:
-            self.lbl_proceso_mic.config(text="Microfono: sin procesos detectados")
+            self.lbl_proceso_mic.config(text="Micrófono: sin procesos detectados")
             return
         activos = [p for p in procesos if p.get("activo")]
         elegido = (activos or procesos)[0]
         sufijo = "" if activos else " (en segundo plano)"
-        texto = f"Microfono en uso por: {elegido['nombre']}{sufijo}"
+        texto = f"Micrófono en uso por: {elegido['nombre']}{sufijo}"
         if len(procesos) > 1:
             texto += f"  (+{len(procesos) - 1} mas)"
         self.lbl_proceso_mic.config(text=texto)
@@ -4616,7 +4619,7 @@ class MDYCallReminderApp:
         for w in self.frame_lista_registros.winfo_children():
             w.destroy()
         if not self.registros_espera:
-            tk.Label(self.frame_lista_registros, text="Sin registros aun",
+            tk.Label(self.frame_lista_registros, text="Sin registros aún",
                      bg=COLORS["card"], fg=COLORS["text_muted"],
                      font=FONT_SMALL).pack(pady=6, padx=12, anchor="w")
             return
@@ -4647,7 +4650,7 @@ class MDYCallReminderApp:
         win.grab_set()
         win.transient(self.root)
         encabezado_ventana(win, "clock", "Registro de esperas",
-                          "Tiempos de espera registrados en esta sesion")
+                          "Tiempos de espera registrados en esta sesión")
         cab = tk.Frame(win, bg=COLORS["bg"])
         cab.pack(fill="x", padx=18, pady=(0, 6))
         self.lbl_tme_valor_popup = tk.Label(cab, text="", bg=COLORS["bg"], fg=COLORS["accent"],
@@ -4702,7 +4705,7 @@ class MDYCallReminderApp:
             except Exception:
                 pass
         if not pendientes:
-            texto_vacio = "Sin pendientes para hoy" if es_hoy else "Sin pendientes para este dia"
+            texto_vacio = "Sin pendientes para hoy" if es_hoy else "Sin pendientes para este día"
             tk.Label(self.frame_pendientes_hoy, text=texto_vacio,
                      bg=COLORS["card"], fg=COLORS["text_muted"],
                      font=FONT_SMALL).pack(pady=6, padx=8, anchor="w")
@@ -4800,7 +4803,7 @@ class MDYCallReminderApp:
         notas = self.text_notas.get("1.0", "end").strip() if hasattr(self, "text_notas") else ""
         solucion = self.text_solucion.get("1.0", "end").strip() if hasattr(self, "text_solucion") else ""
         if not any([sn_llamada, customer_id, cliente, motivo, notas, solucion]):
-            messagebox.showwarning("Bitacora", "No hay datos para guardar todavia.")
+            messagebox.showwarning("Bitácora", "No hay datos para guardar todavía.")
             return
         if self.worksheet_bitacora is None:
             self.worksheet_bitacora = conectar_hoja_bitacora()
@@ -4809,15 +4812,15 @@ class MDYCallReminderApp:
             worksheet_bitacora=self.worksheet_bitacora,
             usuario=self.usuario, nombre_agente=self.nombre_agente)
         if ok_local and ok_sheets:
-            messagebox.showinfo("Bitacora", f"Datos guardados en:\n{BITACORA_PATH}\ny en Google Sheets.")
+            messagebox.showinfo("Bitácora", f"Datos guardados en:\n{BITACORA_PATH}\ny en Google Sheets.")
             self._actualizar_vista_previa_bitacora()
         elif ok_local and not ok_sheets:
-            messagebox.showwarning("Bitacora", f"Guardado localmente en:\n{BITACORA_PATH}\n\nNo se pudo guardar en Sheets.")
+            messagebox.showwarning("Bitácora", f"Guardado localmente en:\n{BITACORA_PATH}\n\nNo se pudo guardar en Sheets.")
             self._actualizar_vista_previa_bitacora()
         elif ok_sheets and not ok_local:
-            messagebox.showwarning("Bitacora", "Guardado en Sheets, pero no localmente.")
+            messagebox.showwarning("Bitácora", "Guardado en Sheets, pero no localmente.")
         else:
-            messagebox.showerror("Bitacora", "No se pudo guardar la bitacora.")
+            messagebox.showerror("Bitácora", "No se pudo guardar la bitácora.")
 
     # -------------------------------------------------
     # POP-UP DE ALERTA
@@ -4877,9 +4880,9 @@ class MDYCallReminderApp:
         color_texto_principal = COLORS["text"]
         color_texto_secundario = COLORS["text_dim"]
         if es_mute:
-            mensaje = "Microfono en mute"
+            mensaje = "Micrófono en mute"
         elif es_critico:
-            mensaje = "TIEMPO CRITICO DE ESPERA!"
+            mensaje = "TIEMPO CRÍTICO DE ESPERA!"
         else:
             mensaje = "Recuerda retomar la llamada"
         fila_top = tk.Frame(contenido, bg=color_fondo)
@@ -5018,9 +5021,9 @@ class MDYCallReminderApp:
             self.worksheet_agentes = conectar_hoja_agentes()
         if self.worksheet_agentes is None:
             messagebox.showerror(
-                "Sin conexion",
+                "Sin conexión",
                 "No se pudo conectar con la hoja de agentes: el acceso de "
-                "administrador requiere validar una cuenta Ejecutivo o Master en linea.",
+                "administrador requiere validar una cuenta Ejecutivo o Master en línea.",
                 parent=parent)
             return False
         _fila, registro = buscar_agente(self.worksheet_agentes, usuario)
@@ -5028,7 +5031,7 @@ class MDYCallReminderApp:
                 or rol_de_registro(registro) not in (ROL_EJECUTIVO, ROL_MASTER)):
             messagebox.showerror(
                 "Acceso denegado",
-                "Usuario o contrasena incorrectos, o la cuenta no tiene rol Ejecutivo/Master.",
+                "Usuario o contraseña incorrectos, o la cuenta no tiene rol Ejecutivo/Master.",
                 parent=parent)
             return False
         return True
@@ -5037,7 +5040,7 @@ class MDYCallReminderApp:
         usuario = simpledialog.askstring("Acceso administrador", "Usuario (cuenta Ejecutivo):")
         if usuario is None:
             return
-        password = simpledialog.askstring("Acceso administrador", "Contrasena:", show="*")
+        password = simpledialog.askstring("Acceso administrador", "Contraseña:", show="*")
         if password is None:
             return
         if self._validar_credenciales_ejecutivo(usuario, password):
@@ -5053,10 +5056,10 @@ class MDYCallReminderApp:
         restringidos, etc). None (el uso de siempre, desde el panel de
         administracion) muestra las 6 categorias completas."""
         panel = tk.Toplevel(self.root)
-        _titulos_cat_ventana = {"alertas": "alertas", "voz": "voz", "semaforo": "semaforo",
+        _titulos_cat_ventana = {"alertas": "alertas", "voz": "voz", "semaforo": "semáforo",
                                 "agentes": "agentes", "avisos": "avisos", "sistema": "sistema"}
-        panel.title("Configuracion - MDY Call Reminder" if not solo_categoria
-                   else f"Configuracion de {_titulos_cat_ventana.get(solo_categoria, solo_categoria)} - MDY Call Reminder")
+        panel.title("Configuración - MDY Call Reminder" if not solo_categoria
+                   else f"Configuración de {_titulos_cat_ventana.get(solo_categoria, solo_categoria)} - MDY Call Reminder")
         panel.configure(bg=COLORS["bg"])
         ancho_p, alto_p = (560, 460) if solo_categoria else (560, 700)
         configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=380 if solo_categoria else 480,
@@ -5170,7 +5173,7 @@ class MDYCallReminderApp:
             etiquetas.pack(fill="x", pady=(2, 6))
             tk.Label(etiquetas, text="Menos sensible", bg=COLORS["card"],
                      fg=COLORS["text_muted"], font=("Archivo", 7)).pack(side="left")
-            tk.Label(etiquetas, text="Mas sensible", bg=COLORS["card"],
+            tk.Label(etiquetas, text="Más sensible", bg=COLORS["card"],
                      fg=COLORS["text_muted"], font=("Archivo", 7)).pack(side="right")
             _repintar()
             class _ControlBarras:
@@ -5189,27 +5192,27 @@ class MDYCallReminderApp:
         cat_alertas = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
         card_tiempos = tarjeta(cat_alertas)
         e_primera = fila_numero(card_tiempos, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
-        e_critico = fila_numero(card_tiempos, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
-        e_loop_critico = fila_numero(card_tiempos, "Repetir alerta critica cada (segundos)",
+        e_critico = fila_numero(card_tiempos, "Tiempo crítico (segundos)", self.cfg["tiempo_critico_seg"])
+        e_loop_critico = fila_numero(card_tiempos, "Repetir alerta crítica cada (segundos)",
                                      self.cfg.get("loop_alerta_critica_seg", 30))
         e_gracia = fila_numero(card_tiempos, "Espera antes de empezar a contar (segundos)",
                                self.cfg.get("tiempo_espera_inicio_conteo", 10))
         divisor(card_tiempos)
         e_mute_primera = fila_numero(card_tiempos, "Primera alerta de mute (segundos)",
                                      self.cfg.get("mute_primera_alerta_seg", 120))
-        e_mute_critico = fila_numero(card_tiempos, "Tiempo critico de mute (segundos)",
+        e_mute_critico = fila_numero(card_tiempos, "Tiempo crítico de mute (segundos)",
                                      self.cfg.get("mute_tiempo_critico_seg", 300))
-        e_mute_loop = fila_numero(card_tiempos, "Repetir alerta critica de mute cada (segundos)",
+        e_mute_loop = fila_numero(card_tiempos, "Repetir alerta crítica de mute cada (segundos)",
                                   self.cfg.get("mute_loop_alerta_critica_seg", 15))
         if not PYCAW_AVAILABLE:
-            tk.Label(card_tiempos, text="Falta instalar pycaw/comtypes: la deteccion de mute esta desactivada.",
+            tk.Label(card_tiempos, text="Falta instalar pycaw/comtypes: la detección de mute está desactivada.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Archivo", 8), wraplength=460).pack(anchor="w", pady=(6, 0))
 
         # ---- categoria: VOZ ----
         cat_voz = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
         card_sensibilidad = tarjeta(cat_voz)
         ctrl_sensibilidad_agente = fila_sensibilidad(
-            card_sensibilidad, "Sensibilidad de voz del agente (microfono)",
+            card_sensibilidad, "Sensibilidad de voz del agente (micrófono)",
             self.cfg.get("umbral_silencio", 0.012))
         ctrl_sensibilidad_cliente = fila_sensibilidad(
             card_sensibilidad, "Sensibilidad de voz del cliente (audifono)",
@@ -5233,7 +5236,7 @@ class MDYCallReminderApp:
         boton_moderno(card_agentes, "Gestionar agentes", self.abrir_gestion_agentes,
                      primario=True, ancho=28, icono="user").pack(anchor="w", pady=(0, 8))
         if self.worksheet_agentes is None:
-            tk.Label(card_agentes, text="Sin conexion a la hoja de agentes.",
+            tk.Label(card_agentes, text="Sin conexión a la hoja de agentes.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Archivo", 8), wraplength=460).pack(anchor="w")
 
         # ---- categoria: AVISOS ----
@@ -5249,7 +5252,7 @@ class MDYCallReminderApp:
         # entre ellos) - antes eran 3 tarjetas separadas.
         cat_sistema = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
         card_proceso = tarjeta(cat_sistema)
-        tk.Label(card_proceso, text="Selecciona de la lista de procesos en ejecucion",
+        tk.Label(card_proceso, text="Selecciona de la lista de procesos en ejecución",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         procesos_disponibles = listar_procesos_activos()
         combo_proceso = ttk.Combobox(card_proceso, style="MDY.TCombobox", values=procesos_disponibles, font=FONT_SUBTITLE)
@@ -5267,15 +5270,15 @@ class MDYCallReminderApp:
             if not (IS_WINDOWS and PYCAW_AVAILABLE and PSUTIL_AVAILABLE):
                 messagebox.showwarning(
                     "No disponible",
-                    "La deteccion automatica requiere Windows con pycaw/psutil instalados.",
+                    "La detección automática requiere Windows con pycaw/psutil instalados.",
                     parent=panel)
                 return
             procesos = procesos_usando_microfono()
             if not procesos:
                 messagebox.showinfo(
                     "Sin resultados",
-                    "No se detecto ningun proceso usando el microfono ahora mismo.\n"
-                    "Intentalo mientras una llamada esta en curso.",
+                    "No se detectó ningún proceso usando el micrófono ahora mismo.\n"
+                    "Inténtalo mientras una llamada está en curso.",
                     parent=panel)
                 return
             procesos.sort(key=lambda p: (not p["activo"], p["nombre"].lower()))
@@ -5288,7 +5291,7 @@ class MDYCallReminderApp:
                 f"Se cargo \"{procesos[0]['nombre']}\" en el campo.\n\n"
                 f"Procesos usando el microfono ahora:\n{detalle}",
                 parent=panel)
-        boton_moderno(card_proceso, "Detectar usando el microfono ahora",
+        boton_moderno(card_proceso, "Detectar usando el micrófono ahora",
                      detectar_proceso_por_microfono, primario=True, ancho=30,
                      icono="phone").pack(fill="x", pady=(4, 2))
         card_url = card_proceso
@@ -5326,7 +5329,7 @@ class MDYCallReminderApp:
             "agentes": cat_agentes, "avisos": cat_avisos, "sistema": cat_sistema,
         }
         titulos_categoria = {
-            "alertas": "Alertas", "voz": "Deteccion de voz", "semaforo": "Semaforo de pendientes",
+            "alertas": "Alertas", "voz": "Detección de voz", "semaforo": "Semáforo de pendientes",
             "agentes": "Agentes", "avisos": "Notificaciones", "sistema": "Sistema",
         }
         # Mismos iconos que ya usa cada tarjeta de la grilla "Estado
@@ -5485,7 +5488,7 @@ class MDYCallReminderApp:
         lbl_prev_alertas = tk.Label(cont_alertas, text="", bg=COLORS["card"], fg=COLORS["accent"],
                                     font=("Archivo ExtraBold", 12))
         lbl_prev_alertas.pack(anchor="w")
-        tk.Label(cont_alertas, text="1ra alerta -> critico", bg=COLORS["card"],
+        tk.Label(cont_alertas, text="1ra alerta → crítico", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w")
 
         # -- tile Voz --
@@ -5551,7 +5554,7 @@ class MDYCallReminderApp:
 
         def _actualizar_previsualizaciones():
             try:
-                lbl_prev_alertas.configure(text=f"{e_primera.get()}s -> {e_critico.get()}s")
+                lbl_prev_alertas.configure(text=f"{e_primera.get()}s → {e_critico.get()}s")
             except Exception:
                 lbl_prev_alertas.configure(text="--")
             nivel_voz = _nivel_voz_previsualizacion(ctrl_sensibilidad_agente.get())
@@ -5566,7 +5569,7 @@ class MDYCallReminderApp:
             proceso_v = combo_proceso.get().strip()
             url_v = combo_url.get().strip()
             if not proceso_v and not url_v:
-                lbl_prev_sistema.configure(text="Sin restriccion de proceso ni ventana")
+                lbl_prev_sistema.configure(text="Sin restricción de proceso ni ventana")
             else:
                 partes = []
                 if proceso_v:
@@ -5577,7 +5580,7 @@ class MDYCallReminderApp:
 
         def _cargar_conteo_agentes():
             if self.worksheet_agentes is None:
-                lbl_prev_agentes.configure(text="Sin conexion")
+                lbl_prev_agentes.configure(text="Sin conexión")
                 return
             try:
                 total = len(listar_agentes(self.worksheet_agentes, campana=self._campana_activa()))
@@ -5586,7 +5589,7 @@ class MDYCallReminderApp:
                 pass
         panel.after(150, _cargar_conteo_agentes)
 
-        # categorias_guardado: que campos toca "Guardar configuracion" al
+        # categorias_guardado: que campos toca "Guardar configuración" al
         # apretarlo. En modo restringido (solo_categoria) solo se tocan
         # los campos de esa categoria - el resto de self.cfg queda
         # intacto, aunque sus widgets existan de fondo (nunca se muestran
@@ -5619,7 +5622,7 @@ class MDYCallReminderApp:
                     self.cfg["semaforo_verde_min"] = int(e_verde.get())
                     self.cfg["semaforo_amarillo_min"] = int(e_amarillo.get())
             except ValueError:
-                messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.")
+                messagebox.showerror("Error", "Los tiempos deben ser números enteros.")
                 return
             if "voz" in categorias_guardado:
                 self.cfg["umbral_silencio"] = ctrl_sensibilidad_agente.get()
@@ -5640,7 +5643,7 @@ class MDYCallReminderApp:
                 self.monitor.cfg = self.cfg
             if hasattr(self, "barra_tiempo"):
                 self.barra_tiempo.configure(maximum=max(self.cfg["tiempo_critico_seg"], 1))
-            messagebox.showinfo("Configuracion", "Cambios guardados correctamente.")
+            messagebox.showinfo("Configuración", "Cambios guardados correctamente.")
             canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
         # El mockup pinta este pie blanco con un borde superior sutil
@@ -5652,7 +5655,7 @@ class MDYCallReminderApp:
         footer = tk.Frame(panel, bg=COLORS["card"], height=58)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
-        boton_moderno(footer, "Guardar configuracion", guardar, primario=True, ancho=30, icono="check").pack(pady=11, padx=20, fill="x")
+        boton_moderno(footer, "Guardar configuración", guardar, primario=True, ancho=30, icono="check").pack(pady=11, padx=20, fill="x")
         tk.Frame(panel, bg=COLORS["border"], height=1).pack(fill="x", side="bottom")
         def _al_cerrar():
             canvas_scroll.unbind_all("<MouseWheel>")
@@ -5693,7 +5696,7 @@ class MDYCallReminderApp:
         campana)."""
         if self.worksheet_campanas is None:
             self.worksheet_campanas = conectar_hoja_campanas()
-        tk.Label(card, text="Campana", bg=COLORS["card"], fg=COLORS["text_dim"],
+        tk.Label(card, text="Campaña", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(8, 3))
         fila = tk.Frame(card, bg=COLORS["card"])
         fila.pack(fill="x")
@@ -5712,21 +5715,21 @@ class MDYCallReminderApp:
 
         def _nueva_campana():
             if self.rol_actual != ROL_MASTER:
-                messagebox.showerror("Permiso denegado", "Solo una cuenta Master puede crear campanas.", parent=dlg)
+                messagebox.showerror("Permiso denegado", "Solo una cuenta Master puede crear campañas.", parent=dlg)
                 return
             if self.worksheet_campanas is None:
                 self.worksheet_campanas = conectar_hoja_campanas()
             if self.worksheet_campanas is None:
-                messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de campanas.", parent=dlg)
+                messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de campañas.", parent=dlg)
                 return
-            nombre = simpledialog.askstring("Nueva campana", "Nombre de la nueva campana:", parent=dlg)
+            nombre = simpledialog.askstring("Nueva campaña", "Nombre de la nueva campaña:", parent=dlg)
             if not nombre or not nombre.strip():
                 return
             if crear_campana(self.worksheet_campanas, nombre.strip()):
                 _refrescar(seleccionar=nombre.strip())
             else:
-                messagebox.showwarning("Campana existente",
-                                       "Esa campana ya existe (o no se pudo crear).", parent=dlg)
+                messagebox.showwarning("Campaña existente",
+                                       "Esa campaña ya existe (o no se pudo crear).", parent=dlg)
         btn_nueva_campana = ctk.CTkButton(fila, text="+", width=32, height=32, corner_radius=8,
                                           fg_color=COLORS["accent"], hover_color=COLORS.get("accent2", COLORS["accent_hover"]),
                                           command=_nueva_campana)
@@ -5734,17 +5737,17 @@ class MDYCallReminderApp:
         if self.rol_actual != ROL_MASTER or bloqueada:
             btn_nueva_campana.configure(state="disabled")
         if self.rol_actual != ROL_MASTER:
-            tk.Label(card, text="Solo una cuenta Master puede crear campanas nuevas.",
+            tk.Label(card, text="Solo una cuenta Master puede crear campañas nuevas.",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", pady=(2, 0))
         if self.worksheet_campanas is None:
-            tk.Label(card, text="Sin conexion a la hoja de campanas - el valor actual se conserva tal cual.",
+            tk.Label(card, text="Sin conexión a la hoja de campañas - el valor actual se conserva tal cual.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Archivo", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
         _refrescar()
         if valor_inicial:
             var_campana.set(valor_inicial)
         if bloqueada:
             cb_campana.configure(state="disabled")
-            tk.Label(card, text="Solo puedes crear/editar cuentas de esta campana.",
+            tk.Label(card, text="Solo puedes crear/editar cuentas de esta campaña.",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", pady=(2, 0))
         return var_campana
 
@@ -5759,7 +5762,7 @@ class MDYCallReminderApp:
             self.worksheet_campanas = conectar_hoja_campanas()
         nombres = listar_campanas(self.worksheet_campanas)
         iniciales = {c.strip().lower() for c in (valores_iniciales or [])}
-        tk.Label(card, text="Campanas de vista asignadas (solo Supervisor/Ejecutivo; vacio = sin restriccion)",
+        tk.Label(card, text="Campañas de vista asignadas (solo Supervisor/Ejecutivo; vacío = sin restricción)",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL,
                  wraplength=300, justify="left", anchor="w").pack(fill="x", pady=(10, 3))
         marco = tk.Frame(card, bg=COLORS["card_alt"], height=110)
@@ -5775,21 +5778,21 @@ class MDYCallReminderApp:
                           anchor="w", font=FONT_LABEL).pack(fill="x", anchor="w")
             variables[nombre] = var
         if not nombres:
-            tk.Label(lista, text="No hay campanas creadas todavia.", bg=COLORS["card_alt"],
+            tk.Label(lista, text="No hay campañas creadas todavía.", bg=COLORS["card_alt"],
                      fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
         return lambda: [nombre for nombre, var in variables.items() if var.get()]
 
     def abrir_gestion_agentes(self):
         if self.worksheet_agentes is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agentes.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Gestion de Agentes - MDY Call Reminder")
+        win.title("Gestión de Agentes - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
         configurar_ventana(win, 760, 520, centrar_en=self.root)
         win.grab_set()
         win.transient(self.root)
-        encabezado_ventana(win, "user", "Gestion de agentes", "Usuarios y contrasenas de los agentes")
+        encabezado_ventana(win, "user", "Gestion de agentes", "Usuarios y contraseñas de los agentes")
         style = ttk.Style(win)
         try:
             style.theme_use("clam")
@@ -5802,7 +5805,7 @@ class MDYCallReminderApp:
         style.map("Agentes.Treeview", background=[("selected", COLORS["card_selected"])])
         cols = ("usuario", "nombre", "campana", "fecha", "debe_cambiar", "rol")
         tabla = ttk.Treeview(win, columns=cols, show="headings", style="Agentes.Treeview", height=14)
-        encabezados = {"usuario": "Usuario", "nombre": "Nombre del Agente", "campana": "Campana",
+        encabezados = {"usuario": "Usuario", "nombre": "Nombre del Agente", "campana": "Campaña",
                        "fecha": "Fecha de Alta", "debe_cambiar": "Debe Cambiar Clave", "rol": "Rol"}
         anchos = {"usuario": 110, "nombre": 160, "campana": 110, "fecha": 130, "debe_cambiar": 100, "rol": 90}
         for c in cols:
@@ -5825,7 +5828,7 @@ class MDYCallReminderApp:
         def usuario_seleccionado():
             sel = tabla.selection()
             if not sel:
-                messagebox.showinfo("Seleccion requerida", "Selecciona un agente.", parent=win)
+                messagebox.showinfo("Selección requerida", "Selecciona un agente.", parent=win)
                 return None
             return tabla.item(sel[0], "values")[0]
         def dialogo_agente(modo, registro=None, fila=None):
@@ -5861,10 +5864,10 @@ class MDYCallReminderApp:
             var_campana = self._construir_selector_campana(
                 card, dlg, valor_inicial_campana,
                 campanas_permitidas=campanas_permitidas, bloqueada=campana_bloqueada)
-            etiqueta_clave = "Contrasena generica inicial" if modo == "nuevo" else "Nueva contrasena (opcional)"
+            etiqueta_clave = "Contraseña genérica inicial" if modo == "nuevo" else "Nueva contraseña (opcional)"
             e_clave = campo(etiqueta_clave, "")
             e_clave.configure(show="*")
-            tk.Label(card, text="El agente debera cambiarla en su proximo inicio de sesion.",
+            tk.Label(card, text="El agente deberá cambiarla en su próximo inicio de sesión.",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
             tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
@@ -5885,7 +5888,7 @@ class MDYCallReminderApp:
                 clave = e_clave.get().strip()
                 rol_v = var_rol.get()
                 if not usuario or not nombre or (rol_v not in (ROL_EJECUTIVO, ROL_MASTER) and not campana_v):
-                    messagebox.showwarning("Validacion", "Usuario, nombre y campana son obligatorios.", parent=dlg)
+                    messagebox.showwarning("Validación", "Usuario, nombre y campaña son obligatorios.", parent=dlg)
                     return
                 if rol_v in (ROL_EJECUTIVO, ROL_MASTER) and self.rol_actual != ROL_MASTER:
                     messagebox.showerror("Permiso denegado",
@@ -5897,13 +5900,13 @@ class MDYCallReminderApp:
                 # por si acaso.
                 if campana_bloqueada and campana_v != valor_por_defecto:
                     messagebox.showerror("Permiso denegado",
-                                         "Solo puedes crear/editar cuentas de tu(s) campana(s) asignada(s).",
+                                         "Solo puedes crear/editar cuentas de tu(s) campaña(s) asignada(s).",
                                          parent=dlg)
                     return
                 if (campanas_permitidas is not None
                         and campana_v.lower() not in {c.strip().lower() for c in campanas_permitidas}):
                     messagebox.showerror("Permiso denegado",
-                                         "Solo puedes crear/editar cuentas de tus campanas asignadas.", parent=dlg)
+                                         "Solo puedes crear/editar cuentas de tus campañas asignadas.", parent=dlg)
                     return
                 if registro is not None and rol_de_registro(registro) == ROL_MASTER and self.rol_actual != ROL_MASTER:
                     messagebox.showerror("Permiso denegado",
@@ -5912,7 +5915,7 @@ class MDYCallReminderApp:
                 campanas_asignadas_v = obtener_campanas_asignadas() if obtener_campanas_asignadas else None
                 if modo == "nuevo":
                     if not clave:
-                        messagebox.showwarning("Validacion", "Define una contrasena generica inicial.", parent=dlg)
+                        messagebox.showwarning("Validación", "Define una contraseña genérica inicial.", parent=dlg)
                         return
                     fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
                     if fila_existente is not None:
@@ -5932,8 +5935,8 @@ class MDYCallReminderApp:
                                            debe_cambiar=("Si" if clave else None), rol=rol_v,
                                            campanas_asignadas=campanas_asignadas_v)
                     if ok and clave:
-                        messagebox.showinfo("Contrasena restablecida",
-                                            f"Nueva contrasena para {usuario}: {clave}", parent=win)
+                        messagebox.showinfo("Contraseña restablecida",
+                                            f"Nueva contraseña para {usuario}: {clave}", parent=win)
                 if ok:
                     refrescar_tabla()
                     dlg.destroy()
@@ -5948,7 +5951,7 @@ class MDYCallReminderApp:
                 return
             fila, registro = buscar_agente(self.worksheet_agentes, usuario)
             if registro is None:
-                messagebox.showerror("Error", "No se encontro el agente.", parent=win)
+                messagebox.showerror("Error", "No se encontró el agente.", parent=win)
                 return
             if rol_de_registro(registro) == ROL_MASTER and self.rol_actual != ROL_MASTER:
                 messagebox.showerror("Permiso denegado",
@@ -5962,7 +5965,7 @@ class MDYCallReminderApp:
             usuario = usuario_seleccionado()
             if not usuario:
                 return
-            if not messagebox.askyesno("Confirmar eliminacion", f"Eliminar al agente '{usuario}'?", parent=win):
+            if not messagebox.askyesno("Confirmar eliminación", f"Eliminar al agente '{usuario}'?", parent=win):
                 return
             fila, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila and eliminar_agente(self.worksheet_agentes, fila):
@@ -5991,7 +5994,7 @@ class MDYCallReminderApp:
         if self.worksheet_estado_en_vivo is None:
             self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
         if self.worksheet_estado_en_vivo is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de estado en vivo.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de estado en vivo.")
             return
         win = tk.Toplevel(self.root)
         win.title("Agentes conectados - MDY Call Reminder")
@@ -6000,7 +6003,7 @@ class MDYCallReminderApp:
         win.grab_set()
         win.transient(self.root)
         encabezado_ventana(win, "phone", "Agentes conectados",
-                           "Selecciona a quien aplicarle una configuracion")
+                           "Selecciona a quien aplicarle una configuración")
 
         marco_lista = tk.Frame(win, bg=COLORS["bg"])
         marco_lista.pack(fill="both", expand=True, padx=18, pady=(0, 8))
@@ -6072,7 +6075,7 @@ class MDYCallReminderApp:
         def _aplicar():
             seleccionados = [u for u, (v, _) in variables_agentes.items() if v.get()]
             if not seleccionados:
-                messagebox.showwarning("Seleccion requerida", "Selecciona al menos un agente conectado.", parent=win)
+                messagebox.showwarning("Selección requerida", "Selecciona al menos un agente conectado.", parent=win)
                 return
             self._abrir_aplicar_configuracion_masiva(seleccionados, win)
 
@@ -6083,7 +6086,7 @@ class MDYCallReminderApp:
         footer = tk.Frame(win, bg=COLORS["status_bar"], height=58)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
-        boton_moderno(footer, "Aplicar configuracion a seleccionados", _aplicar,
+        boton_moderno(footer, "Aplicar configuración a seleccionados", _aplicar,
                      primario=True, ancho=30, icono="settings").pack(pady=11, padx=20, fill="x")
 
     def _abrir_aplicar_configuracion_masiva(self, usuarios, ventana_padre):
@@ -6176,12 +6179,12 @@ class MDYCallReminderApp:
             return var_incluir, _ControlBarras()
 
         dlg = tk.Toplevel(ventana_padre)
-        dlg.title(f"Aplicar configuracion a {len(usuarios)} agente(s)")
+        dlg.title(f"Aplicar configuración a {len(usuarios)} agente(s)")
         dlg.configure(bg=COLORS["bg"])
         configurar_ventana(dlg, 460, 640, ancho_min=400, alto_min=440, centrar_en=ventana_padre)
         dlg.grab_set()
         dlg.transient(ventana_padre)
-        encabezado_ventana(dlg, "settings", "Aplicar configuracion",
+        encabezado_ventana(dlg, "settings", "Aplicar configuración",
                            f"Solo se aplican los campos marcados, a {len(usuarios)} agente(s) conectado(s)")
 
         footer = tk.Frame(dlg, bg=COLORS["status_bar"], height=58)
@@ -6212,16 +6215,16 @@ class MDYCallReminderApp:
                  justify="left").pack(anchor="w", pady=(0, 10))
 
         inc_primera, e_primera = _campo_incluible_numero(interior, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
-        inc_critico, e_critico = _campo_incluible_numero(interior, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
-        inc_loop, e_loop = _campo_incluible_numero(interior, "Repetir alerta critica cada (segundos)",
+        inc_critico, e_critico = _campo_incluible_numero(interior, "Tiempo crítico (segundos)", self.cfg["tiempo_critico_seg"])
+        inc_loop, e_loop = _campo_incluible_numero(interior, "Repetir alerta crítica cada (segundos)",
                                                    self.cfg.get("loop_alerta_critica_seg", 30))
         inc_gracia, e_gracia = _campo_incluible_numero(interior, "Espera antes de contar (segundos)",
                                                        self.cfg.get("tiempo_espera_inicio_conteo", 10))
         inc_mute_primera, e_mute_primera = _campo_incluible_numero(interior, "Mute - primera alerta (segundos)",
                                                                    self.cfg.get("mute_primera_alerta_seg", 120))
-        inc_mute_critico, e_mute_critico = _campo_incluible_numero(interior, "Mute - tiempo critico (segundos)",
+        inc_mute_critico, e_mute_critico = _campo_incluible_numero(interior, "Mute - tiempo crítico (segundos)",
                                                                    self.cfg.get("mute_tiempo_critico_seg", 300))
-        inc_mute_loop, e_mute_loop = _campo_incluible_numero(interior, "Mute - repetir critica cada (segundos)",
+        inc_mute_loop, e_mute_loop = _campo_incluible_numero(interior, "Mute - repetir crítica cada (segundos)",
                                                              self.cfg.get("mute_loop_alerta_critica_seg", 15))
         inc_verde, e_verde = _campo_incluible_numero(interior, "Semaforo verde (minutos)",
                                                      self.cfg.get("semaforo_verde_min", 30))
@@ -6238,7 +6241,7 @@ class MDYCallReminderApp:
         inc_vibra, var_vibra = _campo_incluible_bool(interior, "Vibracion activada", self.cfg["vibracion_activada"])
         inc_proceso, e_proceso = _campo_incluible_texto(interior, "Proceso a monitorear", self.cfg["proceso_monitoreado"])
         inc_url, e_url = _campo_incluible_texto(interior, "Ventana/URL permitida", self.cfg["url_permitida"])
-        inc_auto, var_auto = _campo_incluible_bool(interior, "Inicio automatico con Windows",
+        inc_auto, var_auto = _campo_incluible_bool(interior, "Inicio automático con Windows",
                                                    self.cfg.get("autoarranque", True))
         tk.Frame(contenedor, bg=COLORS["bg"], height=14).pack(fill="x")
 
@@ -6269,7 +6272,7 @@ class MDYCallReminderApp:
                 if inc_amarillo.get():
                     cambios["semaforo_amarillo_min"] = int(e_amarillo.get())
             except ValueError:
-                messagebox.showerror("Error", "Los tiempos deben ser numeros enteros.", parent=dlg)
+                messagebox.showerror("Error", "Los tiempos deben ser números enteros.", parent=dlg)
                 return
             if inc_sens_agente.get():
                 cambios["umbral_silencio"] = ctrl_sens_agente.get()
@@ -6296,8 +6299,8 @@ class MDYCallReminderApp:
                     "Confirmar",
                     f"Se enviara a {len(usuarios)} agente(s) conectado(s):\n\n"
                     + ", ".join(usuarios)
-                    + f"\n\n{len(cambios)} campo(s) seleccionado(s). Cada agente lo aplicara solo en los "
-                      "proximos segundos. ¿Continuar?",
+                    + f"\n\n{len(cambios)} campo(s) seleccionado(s). Cada agente lo aplicará solo en los "
+                      "próximos segundos. ¿Continuar?",
                     parent=dlg):
                 return
             def _trabajo():
@@ -6312,9 +6315,9 @@ class MDYCallReminderApp:
             def _terminado(enviados):
                 _al_cerrar()
                 messagebox.showinfo(
-                    "Configuracion enviada",
-                    f"Se envio a {enviados} de {len(usuarios)} agente(s). Cada uno la aplicara sola "
-                    "en los proximos segundos.",
+                    "Configuración enviada",
+                    f"Se envió a {enviados} de {len(usuarios)} agente(s). Cada uno la aplicará sola "
+                    "en los próximos segundos.",
                     parent=ventana_padre)
             threading.Thread(target=_trabajo, daemon=True).start()
 
@@ -6328,15 +6331,15 @@ class MDYCallReminderApp:
         if self.worksheet_bitacora is None:
             self.worksheet_bitacora = conectar_hoja_bitacora()
         if self.worksheet_bitacora is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de bitacora.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de bitácora.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Mi Bitacora - MDY Call Reminder")
+        win.title("Mi Bitácora - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
         configurar_ventana(win, 900, 560, ancho_min=700, alto_min=420, centrar_en=self.root)
         win.grab_set()
         win.transient(self.root)
-        encabezado_ventana(win, "calendar", "Mi bitacora",
+        encabezado_ventana(win, "calendar", "Mi bitácora",
                           f"Registros guardados por: {self.nombre_agente or self.usuario}")
         filtros = tk.Frame(win, bg=COLORS["bg"])
         filtros.pack(fill="x", padx=18, pady=(0, 10))
@@ -6384,9 +6387,9 @@ class MDYCallReminderApp:
                         font=FONT_LABEL_BOLD, relief="flat")
         style.map("Bitacora.Treeview", background=[("selected", COLORS["card_selected"])])
         cols = ("guardado", "modificado", "llamante", "customer_id", "motivo", "notas", "solucion")
-        encabezados = {"guardado": "Fecha y hora de guardado", "modificado": "Ultima modificacion",
+        encabezados = {"guardado": "Fecha y hora de guardado", "modificado": "Última modificación",
                        "llamante": "SN de llamada", "customer_id": "Customer ID", "motivo": "Motivo de llamada",
-                       "notas": "Notas de la llamada", "solucion": "solucion"}
+                       "notas": "Notas de la llamada", "solucion": "solución"}
         anchos = {"guardado": 140, "modificado": 140, "llamante": 100, "customer_id": 100,
                   "motivo": 140, "notas": 180, "solucion": 140}
         tabla_frame = tk.Frame(win, bg=COLORS["bg"])
@@ -6411,7 +6414,7 @@ class MDYCallReminderApp:
                 try:
                     fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
                 except Exception:
-                    messagebox.showwarning("Fecha invalida", "La fecha seleccionada no es valida.", parent=win)
+                    messagebox.showwarning("Fecha inválida", "La fecha seleccionada no es válida.", parent=win)
                     return
             sn_filtro = e_filtro_llamante.get().strip()
             registros = listar_bitacora_usuario(self.worksheet_bitacora, self.usuario,
@@ -6441,13 +6444,13 @@ class MDYCallReminderApp:
         def editar_seleccionado():
             sel = tabla.selection()
             if not sel:
-                messagebox.showinfo("Seleccion requerida", "Selecciona un registro.", parent=win)
+                messagebox.showinfo("Selección requerida", "Selecciona un registro.", parent=win)
                 return
             registro = registros_actuales.get(sel[0])
             if registro is None:
                 return
             dlg = tk.Toplevel(win)
-            dlg.title("Editar registro de bitacora")
+            dlg.title("Editar registro de bitácora")
             dlg.configure(bg=COLORS["bg"])
             configurar_ventana(dlg, 420, 620, ancho_min=360, alto_min=500, centrar_en=win)
             dlg.grab_set()
@@ -6456,7 +6459,7 @@ class MDYCallReminderApp:
             card.pack(fill="both", expand=True, padx=16, pady=16)
             tk.Label(card, text=f"Guardado: {registro.get('Fecha y hora de guardado', '')}",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=FONT_LABEL).pack(anchor="w")
-            tk.Label(card, text=f"Ultima modificacion: {registro.get('Fecha de ultima modificacion', '')}",
+            tk.Label(card, text=f"Última modificación: {registro.get('Fecha de ultima modificacion', '')}",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=FONT_LABEL).pack(anchor="w", pady=(0, 10))
             def campo_simple(etiqueta, valor=""):
                 tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
@@ -6484,7 +6487,7 @@ class MDYCallReminderApp:
                                                   notas=t_notas.get("1.0", "end").strip(),
                                                   remedio=t_solucion.get("1.0", "end").strip())
                 if ok:
-                    messagebox.showinfo("Bitacora", "Registro actualizado.", parent=win)
+                    messagebox.showinfo("Bitácora", "Registro actualizado.", parent=win)
                     dlg.destroy()
                     refrescar_tabla()
                 else:
@@ -6780,13 +6783,13 @@ class MDYCallReminderApp:
             popup.grab_release()
             popup.destroy()
             self._dialogo_confirmar_atencion(registro)
-        boton_moderno(popup, "Confirmar atencion", _confirmar_atencion, primario=True,
+        boton_moderno(popup, "Confirmar atención", _confirmar_atencion, primario=True,
                      ancho=24, icono="check").pack(padx=18, pady=(0, 16))
 
     def _dialogo_confirmar_atencion(self, registro):
         BG = COLORS["bg"]
         dlg = tk.Toplevel(self.root)
-        dlg.title("Confirmar atencion")
+        dlg.title("Confirmar atención")
         dlg.configure(bg=BG)
         configurar_ventana(dlg, 420, 320, ancho_min=360, alto_min=280, centrar_en=self.root)
         dlg.grab_set()
@@ -6795,32 +6798,32 @@ class MDYCallReminderApp:
         badge = insignia_icono(dlg, "check", tam_caja=44, tam_icono=20, bg_caja=COLORS["card"],
                               color_icono=COLORS["accent"], bg_exterior=BG)
         badge.pack(pady=(16, 6))
-        tk.Label(dlg, text="Confirmar atencion", bg=BG, fg=COLORS["accent"],
+        tk.Label(dlg, text="Confirmar atención", bg=BG, fg=COLORS["accent"],
                  font=("Archivo ExtraBold", 13)).pack(padx=18)
         fecha_evento = registro.get("_fecha_dt")
         fecha_txt = fecha_evento.strftime("%d/%m/%Y %H:%M") if fecha_evento else "?"
         tk.Label(dlg, text=f"{titulo_evento(registro)}  -  {fecha_txt}",
                  bg=BG, fg=COLORS["text"], font=FONT_LABEL_BOLD, justify="center").pack(padx=18, pady=(2, 10))
-        tk.Label(dlg, text="Codigo de tipificacion de seguimiento *:",
+        tk.Label(dlg, text="Código de tipificación de seguimiento *:",
                  bg=BG, fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(anchor="w", padx=18)
         e_tipificacion = campo_entry_moderno(dlg, ancho=38)
         e_tipificacion.pack(fill="x", padx=18, ipady=5, pady=(4, 4))
-        tk.Label(dlg, text="Ingresa el codigo de tipificacion asignado a esta atencion.",
+        tk.Label(dlg, text="Ingresa el código de tipificación asignado a esta atención.",
                  bg=BG, fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", padx=18, pady=(0, 12))
         lbl_estado = tk.Label(dlg, text="", bg=BG, fg=COLORS["text_dim"], font=FONT_LABEL)
         lbl_estado.pack(anchor="w", padx=18)
         def _guardar():
             cod_tipificacion = e_tipificacion.get().strip()
             if not cod_tipificacion:
-                messagebox.showwarning("Tipificacion requerida",
-                    "Debes ingresar el codigo de tipificacion.", parent=dlg)
+                messagebox.showwarning("Tipificación requerida",
+                    "Debes ingresar el código de tipificación.", parent=dlg)
                 return
-            lbl_estado.config(text="Confirmando atencion...", fg=COLORS["accent"])
+            lbl_estado.config(text="Confirmando atención...", fg=COLORS["accent"])
             dlg.update_idletasks()
             fila = registro.get("_fila")
             ws = self.worksheet_agenda
             status = "Atencion confirmada"
-            enlace_tipificacion = f"Tipificacion: {cod_tipificacion}"
+            enlace_tipificacion = f"Tipificación: {cod_tipificacion}"
             def _sheets():
                 try:
                     if ws and fila:
@@ -6832,12 +6835,12 @@ class MDYCallReminderApp:
             registro["Status"] = status
             registro["Enlace evidencia"] = enlace_tipificacion
             registro["Notificado"] = "Si"
-            lbl_estado.config(text="Atencion confirmada.", fg=COLORS["accent"])
+            lbl_estado.config(text="Atención confirmada.", fg=COLORS["accent"])
             dlg.update_idletasks()
             self.root.after(300, lambda: (self._renderizar_pendientes_hoy(),
                                           self._actualizar_donut_asesor_periodo(getattr(self, "_donut_periodo_actual", "dia"))))
             dlg.after(1200, dlg.destroy)
-        boton_moderno(dlg, "Confirmar atencion", _guardar, primario=True,
+        boton_moderno(dlg, "Confirmar atención", _guardar, primario=True,
                      ancho=24, icono="check").pack(padx=18, pady=(0, 16))
 
     def abrir_agendar_recordatorio(self, fecha_inicial=None, modo_supervisor=False, callback_refrescar=None):
@@ -6871,10 +6874,10 @@ class MDYCallReminderApp:
             cb_agente = ttk.Combobox(card, textvariable=var_agente_destino, state="readonly",
                                      values=list(mapa_agentes.keys()), font=FONT_LABEL)
             cb_agente.pack(fill="x", ipady=4, pady=(0, 12))
-            tk.Label(card, text="Este pendiente se vera como \"Priorizado\" en la vista del agente.",
+            tk.Label(card, text="Este pendiente se verá como \"Priorizado\" en la vista del agente.",
                      bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8),
                      wraplength=340, justify="left").pack(fill="x", pady=(0, 8))
-        tk.Label(card, text="Titulo del recordatorio *", bg=COLORS["card"], fg=COLORS["text_dim"],
+        tk.Label(card, text="Título del recordatorio *", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
         e_titulo = campo_entry_moderno(card, ancho=30)
         e_titulo.pack(fill="x", ipady=4, pady=(0, 12))
@@ -6961,7 +6964,7 @@ class MDYCallReminderApp:
         cb_tipo.bind("<<ComboboxSelected>>", _reconstruir_campos_tipo)
         _reconstruir_campos_tipo()
 
-        tk.Label(card, text="Anticipacion (minutos antes para avisar)", bg=COLORS["card"], fg=COLORS["text_dim"],
+        tk.Label(card, text="Anticipación (minutos antes para avisar)", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
         e_anticipacion = campo_entry_moderno(card, ancho=10)
         e_anticipacion.insert(0, "15")
@@ -6982,25 +6985,25 @@ class MDYCallReminderApp:
             if modo_supervisor:
                 agente_sel = mapa_agentes.get(var_agente_destino.get())
                 if not agente_sel:
-                    messagebox.showwarning("Validacion", "Selecciona el agente para el que agendas este pendiente.", parent=dlg)
+                    messagebox.showwarning("Validación", "Selecciona el agente para el que agendas este pendiente.", parent=dlg)
                     return
             if not titulo:
-                messagebox.showwarning("Validacion", "Escribe un titulo para identificar el recordatorio.", parent=dlg)
+                messagebox.showwarning("Validación", "Escribe un título para identificar el recordatorio.", parent=dlg)
                 return
             if not tipo:
-                messagebox.showwarning("Validacion", "Selecciona un tipo de seguimiento.", parent=dlg)
+                messagebox.showwarning("Validación", "Selecciona un tipo de seguimiento.", parent=dlg)
                 return
             try:
                 fecha_evento = datetime(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()),
                                         int(var_hora.get()), int(var_min.get()))
             except Exception:
-                messagebox.showwarning("Validacion", "La fecha/hora no es valida.", parent=dlg)
+                messagebox.showwarning("Validación", "La fecha/hora no es válida.", parent=dlg)
                 return
             try:
                 anticipacion = int(e_anticipacion.get().strip())
                 if anticipacion < 0: raise ValueError
             except ValueError:
-                messagebox.showwarning("Validacion", "La anticipacion debe ser un entero.", parent=dlg)
+                messagebox.showwarning("Validación", "La anticipación debe ser un entero.", parent=dlg)
                 return
             customer_id = _valor_campo("customer_id")
             contacto = _valor_campo("contacto")
@@ -7010,39 +7013,39 @@ class MDYCallReminderApp:
             detalle = _valor_campo("detalle")
             if tipo in ("Llamada", "Mensaje"):
                 if not (customer_id.isdigit() and len(customer_id) <= 10):
-                    messagebox.showwarning("Validacion", "Customer ID debe ser solo digitos (maximo 10).", parent=dlg)
+                    messagebox.showwarning("Validación", "Customer ID debe ser solo dígitos (máximo 10).", parent=dlg)
                     return
                 if not (contacto.isdigit() and len(contacto) <= 30):
-                    messagebox.showwarning("Validacion", "Contacto debe ser solo digitos (maximo 30).", parent=dlg)
+                    messagebox.showwarning("Validación", "Contacto debe ser solo dígitos (máximo 30).", parent=dlg)
                     return
                 if not motivo:
-                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    messagebox.showwarning("Validación", "Escribe el motivo.", parent=dlg)
                     return
             elif tipo == "Correo":
                 if not asunto:
-                    messagebox.showwarning("Validacion", "Escribe el asunto.", parent=dlg)
+                    messagebox.showwarning("Validación", "Escribe el asunto.", parent=dlg)
                     return
                 if not motivo:
-                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    messagebox.showwarning("Validación", "Escribe el motivo.", parent=dlg)
                     return
             elif tipo == "Visita":
                 if not sot or len(sot) > 10:
-                    messagebox.showwarning("Validacion", "El numero de SOT debe tener maximo 10 caracteres.", parent=dlg)
+                    messagebox.showwarning("Validación", "El número de SOT debe tener máximo 10 caracteres.", parent=dlg)
                     return
                 if not motivo:
-                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    messagebox.showwarning("Validación", "Escribe el motivo.", parent=dlg)
                     return
             else:  # Otro
                 if not motivo:
-                    messagebox.showwarning("Validacion", "Escribe el motivo.", parent=dlg)
+                    messagebox.showwarning("Validación", "Escribe el motivo.", parent=dlg)
                     return
                 if len(detalle) > 500:
-                    messagebox.showwarning("Validacion", "El detalle no puede superar 500 caracteres.", parent=dlg)
+                    messagebox.showwarning("Validación", "El detalle no puede superar 500 caracteres.", parent=dlg)
                     return
             if self.worksheet_agenda is None:
                 self.worksheet_agenda = conectar_hoja_agenda()
             if self.worksheet_agenda is None:
-                messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.", parent=dlg)
+                messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agenda.", parent=dlg)
                 return
             if modo_supervisor:
                 usuario_destino = agente_sel.get("Usuario", "")
@@ -7108,12 +7111,12 @@ class MDYCallReminderApp:
                 ws_seguimiento_holder["ws"] = conectar_hoja_seguimiento()
                 self.worksheet_seguimiento = ws_seguimiento_holder["ws"]
             if ws_seguimiento_holder["ws"] is None:
-                tk.Label(frame_lista, text="Sin conexion con el seguimiento.", bg=COLORS["card"],
+                tk.Label(frame_lista, text="Sin conexión con el seguimiento.", bg=COLORS["card"],
                          fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
                 return
             seguimientos = listar_seguimientos(ws_seguimiento_holder["ws"], fila)
             if not seguimientos:
-                tk.Label(frame_lista, text="Sin seguimientos aun.", bg=COLORS["card"],
+                tk.Label(frame_lista, text="Sin seguimientos aún.", bg=COLORS["card"],
                          fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
                 return
             for s in seguimientos:
@@ -7134,13 +7137,13 @@ class MDYCallReminderApp:
         def _agregar():
             comentario = t_nuevo.get("1.0", "end").strip()
             if not comentario:
-                messagebox.showwarning("Validacion", "Escribe un comentario de seguimiento.", parent=win)
+                messagebox.showwarning("Validación", "Escribe un comentario de seguimiento.", parent=win)
                 return
             if ws_seguimiento_holder["ws"] is None:
                 ws_seguimiento_holder["ws"] = conectar_hoja_seguimiento()
                 self.worksheet_seguimiento = ws_seguimiento_holder["ws"]
             if ws_seguimiento_holder["ws"] is None:
-                messagebox.showerror("Sin conexion", "No se pudo conectar con el seguimiento.", parent=win)
+                messagebox.showerror("Sin conexión", "No se pudo conectar con el seguimiento.", parent=win)
                 return
             ok = agregar_seguimiento(ws_seguimiento_holder["ws"], fila, self.usuario, self.nombre_agente, comentario)
             if ok:
@@ -7194,7 +7197,7 @@ class MDYCallReminderApp:
             ("Hoy", hoy0, hoy0 + timedelta(days=1), COLORS["accent"]),
             ("Semana", sem0, sem0 + timedelta(days=7), COLORS["jade_light"]),
             ("Mes", mes0, mes1, COLORS["accent"]),
-            (sel0.strftime("Dia %d/%m"), sel0, sel0 + timedelta(days=1), COLORS["jade_light"]),
+            (sel0.strftime("Día %d/%m"), sel0, sel0 + timedelta(days=1), COLORS["jade_light"]),
         ]
         cont.columnconfigure(0, weight=1)
         cont.columnconfigure(1, weight=1)
@@ -7279,7 +7282,7 @@ class MDYCallReminderApp:
             barra_campana = tk.Frame(contenido_wrap, bg=COLORS["bg_header"], height=44)
             barra_campana.pack(fill="x", side="top")
             barra_campana.pack_propagate(False)
-            tk.Label(barra_campana, text="Campana:", bg=COLORS["bg_header"], fg=COLORS["text_dim"],
+            tk.Label(barra_campana, text="Campaña:", bg=COLORS["bg_header"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD).pack(side="left", padx=(16, 8))
             sin_restriccion = self.rol_actual == ROL_MASTER or not self.campanas_asignadas
             if sin_restriccion:
@@ -7439,7 +7442,7 @@ class MDYCallReminderApp:
             except Exception:
                 pass
         if not muteados:
-            tk.Label(frame, text="Ningun agente en mute en este momento.",
+            tk.Label(frame, text="Ningún agente en mute en este momento.",
                      bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=4)
             return
         for e in muteados:
@@ -7603,9 +7606,9 @@ class MDYCallReminderApp:
 
         fila_filtro = tk.Frame(scroll, bg=COLORS["bg"])
         fila_filtro.pack(fill="x", pady=(0, 8))
-        var_periodo_flags = tk.StringVar(value="Dia en curso")
+        var_periodo_flags = tk.StringVar(value="Día en curso")
         seg_periodo = ctk.CTkSegmentedButton(
-            fila_filtro, values=["Dia en curso", "Semana en curso", "Mes en curso"], variable=var_periodo_flags,
+            fila_filtro, values=["Día en curso", "Semana en curso", "Mes en curso"], variable=var_periodo_flags,
             fg_color=COLORS["card_alt"], selected_color=COLORS["accent"],
             selected_hover_color=COLORS["accent_hover"], unselected_color=COLORS["card_alt"],
             text_color=COLORS["text"], text_color_disabled=COLORS["text_dim"],
@@ -7713,7 +7716,7 @@ class MDYCallReminderApp:
 
         cab = tk.Frame(lista_int, bg=COLORS["card"])
         cab.pack(fill="x", padx=16, pady=(14, 6))
-        tk.Label(cab, text="Semaforo - casos no atendidos", bg=COLORS["card"], fg=COLORS["text"],
+        tk.Label(cab, text="Semáforo - casos no atendidos", bg=COLORS["card"], fg=COLORS["text"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(side="left")
 
         frame_filas = ctk.CTkScrollableFrame(
@@ -7741,7 +7744,7 @@ class MDYCallReminderApp:
                 d1 = datetime.strptime(e_desde.get().strip(), "%d/%m/%Y").date()
                 d2 = datetime.strptime(e_hasta.get().strip(), "%d/%m/%Y").date()
             except Exception:
-                tk.Label(cont_anillo_rango, text="Formato de fecha invalido (usa DD/MM/AAAA).",
+                tk.Label(cont_anillo_rango, text="Formato de fecha inválido (usa DD/MM/AAAA).",
                          bg=COLORS["card"], fg=COLORS["danger"], font=FONT_LABEL).pack()
                 return
             en_rango = [r for r in estado_datos["todos"]
@@ -7782,7 +7785,7 @@ class MDYCallReminderApp:
                          font=("Archivo", 8, "bold" if d == hoy else "normal"),
                          width=2).grid(row=fila_n, column=col_n, padx=1, pady=1, sticky="nsew")
 
-        CLAVE_PERIODO = {"Dia en curso": "dia", "Semana en curso": "semana", "Mes en curso": "mes"}
+        CLAVE_PERIODO = {"Día en curso": "dia", "Semana en curso": "semana", "Mes en curso": "mes"}
 
         def _pintar_periodo(_valor=None):
             clave = CLAVE_PERIODO.get(var_periodo_flags.get(), "dia")
@@ -8015,10 +8018,10 @@ class MDYCallReminderApp:
         if self.worksheet_bitacora is None:
             self.worksheet_bitacora = conectar_hoja_bitacora()
         if self.worksheet_bitacora is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de bitacora.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de bitácora.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Bitacoras de personal - MDY Call Reminder")
+        win.title("Bitácoras de personal - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
         configurar_ventana(win, 980, 580, ancho_min=760, alto_min=440, centrar_en=self.root)
         win.grab_set()
@@ -8075,9 +8078,9 @@ class MDYCallReminderApp:
                         font=FONT_LABEL_BOLD, relief="flat")
         style.map("BitacoraSup.Treeview", background=[("selected", COLORS["card_selected"])])
         cols = ("usuario", "guardado", "modificado", "llamante", "customer_id", "motivo", "notas", "solucion")
-        encabezados = {"usuario": "Usuario", "guardado": "Fecha de guardado", "modificado": "Ult. modificacion",
+        encabezados = {"usuario": "Usuario", "guardado": "Fecha de guardado", "modificado": "Ult. modificación",
                        "llamante": "SN de llamada", "customer_id": "Customer ID",
-                       "motivo": "Motivo", "notas": "Notas", "solucion": "solucion"}
+                       "motivo": "Motivo", "notas": "Notas", "solucion": "solución"}
         anchos = {"usuario": 90, "guardado": 130, "modificado": 130, "llamante": 100, "customer_id": 90,
                   "motivo": 130, "notas": 170, "solucion": 130}
         tabla_frame = tk.Frame(win, bg=COLORS["bg"])
@@ -8100,7 +8103,7 @@ class MDYCallReminderApp:
                 try:
                     fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
                 except Exception:
-                    messagebox.showwarning("Fecha invalida", "La fecha no es valida.", parent=win)
+                    messagebox.showwarning("Fecha inválida", "La fecha no es válida.", parent=win)
                     return
             registros = listar_bitacora_todos(self.worksheet_bitacora, fecha=fecha_filtro,
                                               usuario=e_filtro_usuario.get().strip() or None,
@@ -8134,7 +8137,7 @@ class MDYCallReminderApp:
         if self.worksheet is None:
             self.worksheet = conectar_sheets()
         if self.worksheet is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de eventos (TME).")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de eventos (TME).")
             return
         win = tk.Toplevel(self.root)
         win.title("Registros de TME - MDY Call Reminder")
@@ -8204,7 +8207,7 @@ class MDYCallReminderApp:
                         font=FONT_LABEL_BOLD, relief="flat")
         style.map("TmeSup.Treeview", background=[("selected", COLORS["card_selected"])])
         cols = ("usuario", "nombre", "campana", "fecha", "status", "tiempo")
-        encabezados = {"usuario": "Usuario", "nombre": "Nombre del agente", "campana": "Nombre de la campana",
+        encabezados = {"usuario": "Usuario", "nombre": "Nombre del agente", "campana": "Nombre de la campaña",
                        "fecha": "Fecha_Hora", "status": "Status", "tiempo": "Tiempo en espera (s)"}
         anchos = {"usuario": 95, "nombre": 150, "campana": 130, "fecha": 140, "status": 110, "tiempo": 130}
         tabla_frame = tk.Frame(win, bg=COLORS["bg"])
@@ -8228,7 +8231,7 @@ class MDYCallReminderApp:
                 try:
                     fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
                 except Exception:
-                    messagebox.showwarning("Fecha invalida", "La fecha no es valida.", parent=win)
+                    messagebox.showwarning("Fecha inválida", "La fecha no es válida.", parent=win)
                     return
             fecha_txt = fecha_filtro.strftime("%Y-%m-%d") if fecha_filtro else None
             status_filtro = var_status.get()
@@ -8282,7 +8285,7 @@ class MDYCallReminderApp:
         if self.worksheet_agentes is None:
             self.worksheet_agentes = conectar_hoja_agentes()
         if self.worksheet_agentes is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agentes.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agentes.")
             return
         dlg = tk.Toplevel(self.root)
         dlg.title("Alta de personal - MDY Call Reminder")
@@ -8305,9 +8308,9 @@ class MDYCallReminderApp:
         var_campana = self._construir_selector_campana(
             card, dlg, valor_inicial_campana,
             campanas_permitidas=campanas_permitidas, bloqueada=campana_bloqueada)
-        e_clave = campo("Contrasena generica inicial")
+        e_clave = campo("Contraseña genérica inicial")
         e_clave.configure(show="*")
-        tk.Label(card, text="Debera cambiarla en su primer inicio de sesion.",
+        tk.Label(card, text="Deberá cambiarla en su primer inicio de sesión.",
                  bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", pady=(2, 0))
         tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
@@ -8327,7 +8330,7 @@ class MDYCallReminderApp:
             clave = e_clave.get().strip()
             rol_v = var_rol.get()
             if not usuario or not nombre or not clave or (rol_v not in (ROL_EJECUTIVO, ROL_MASTER) and not campana_v):
-                messagebox.showwarning("Validacion", "Completa todos los campos.", parent=dlg)
+                messagebox.showwarning("Validación", "Completa todos los campos.", parent=dlg)
                 return
             if rol_v in (ROL_EJECUTIVO, ROL_MASTER) and self.rol_actual != ROL_MASTER:
                 messagebox.showerror("Permiso denegado",
@@ -8336,12 +8339,12 @@ class MDYCallReminderApp:
                 return
             if campana_bloqueada and campana_v != valor_inicial_campana:
                 messagebox.showerror("Permiso denegado",
-                                     "Solo puedes crear cuentas de tu(s) campana(s) asignada(s).", parent=dlg)
+                                     "Solo puedes crear cuentas de tu(s) campaña(s) asignada(s).", parent=dlg)
                 return
             if (campanas_permitidas is not None
                     and campana_v.lower() not in {c.strip().lower() for c in campanas_permitidas}):
                 messagebox.showerror("Permiso denegado",
-                                     "Solo puedes crear cuentas de tus campanas asignadas.", parent=dlg)
+                                     "Solo puedes crear cuentas de tus campañas asignadas.", parent=dlg)
                 return
             fila_existente, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila_existente is not None:
@@ -8366,17 +8369,17 @@ class MDYCallReminderApp:
         if self.worksheet_agenda is None:
             self.worksheet_agenda = conectar_hoja_agenda()
         if self.worksheet_agenda is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agenda.")
             return
         if self.worksheet_agentes is None:
             self.worksheet_agentes = conectar_hoja_agentes()
         win = tk.Toplevel(self.root)
-        win.title("Agenda de campana - MDY Call Reminder")
+        win.title("Agenda de campaña - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
         configurar_ventana(win, 1100, 640, ancho_min=900, alto_min=500, centrar_en=self.root)
         win.grab_set()
         win.transient(self.root)
-        encabezado_ventana(win, "calendar", "Agenda de campana",
+        encabezado_ventana(win, "calendar", "Agenda de campaña",
                           "Pendientes de todos los agentes. Clic en un pendiente para reasignar.")
         filtros = tk.Frame(win, bg=COLORS["bg"])
         filtros.pack(fill="x", padx=18, pady=(0, 10))
@@ -8412,7 +8415,7 @@ class MDYCallReminderApp:
                                  values=["Todos", "Pendiente", "Atencion confirmada"],
                                  width=18, state="readonly")
         cb_status.grid(row=0, column=10, padx=(0, 10))
-        tk.Label(filtros, text="Titulo:", bg=COLORS["bg"], fg=COLORS["text_dim"],
+        tk.Label(filtros, text="Título:", bg=COLORS["bg"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD).grid(row=0, column=11, sticky="w", padx=(10, 8))
         e_filtro_titulo = campo_entry_moderno(filtros, ancho=14)
         e_filtro_titulo.grid(row=0, column=12, padx=(0, 10))
@@ -8428,7 +8431,7 @@ class MDYCallReminderApp:
         style.map("AgendaSup.Treeview", background=[("selected", COLORS["card_selected"])])
         cols = ("semaforo", "fecha", "agente", "tipo", "notas", "status")
         encabezados = {"semaforo": "*", "fecha": "Fecha y hora", "agente": "Agente",
-                       "tipo": "Titulo (Tipo)", "notas": "Notas", "status": "Estado"}
+                       "tipo": "Título (Tipo)", "notas": "Notas", "status": "Estado"}
         anchos = {"semaforo": 40, "fecha": 140, "agente": 130, "tipo": 160, "notas": 230, "status": 120}
         tabla_frame = tk.Frame(win, bg=COLORS["bg"])
         tabla_frame.pack(fill="both", expand=True, padx=18)
@@ -8461,7 +8464,7 @@ class MDYCallReminderApp:
                 try:
                     fecha_filtro = date(int(var_anio.get()), int(var_mes.get()), int(var_dia.get()))
                 except Exception:
-                    messagebox.showwarning("Fecha invalida", "La fecha no es valida.", parent=win)
+                    messagebox.showwarning("Fecha inválida", "La fecha no es válida.", parent=win)
                     return
             status_filtro = var_status.get()
             status_param = None if status_filtro == "Todos" else status_filtro
@@ -8519,7 +8522,7 @@ class MDYCallReminderApp:
         def reasignar_seleccionado():
             sel = tabla.selection()
             if not sel:
-                messagebox.showinfo("Seleccion requerida", "Selecciona un pendiente de la lista.", parent=win)
+                messagebox.showinfo("Selección requerida", "Selecciona un pendiente de la lista.", parent=win)
                 return
             data = registros_actuales.get(sel[0])
             if data is None:
@@ -8529,7 +8532,7 @@ class MDYCallReminderApp:
         def ver_detalle():
             sel = tabla.selection()
             if not sel:
-                messagebox.showinfo("Seleccion requerida", "Selecciona un pendiente.", parent=win)
+                messagebox.showinfo("Selección requerida", "Selecciona un pendiente.", parent=win)
                 return
             data = registros_actuales.get(sel[0])
             if data is None:
@@ -8581,7 +8584,7 @@ class MDYCallReminderApp:
         cb = ttk.Combobox(card, textvariable=var_agente, values=opciones,
                           state="readonly", font=FONT_LABEL)
         cb.pack(fill="x", ipady=4, pady=(4, 10))
-        tk.Label(card, text="Se notificara al nuevo agente en su proxima sincronizacion (15 min).",
+        tk.Label(card, text="Se notificará al nuevo agente en su próxima sincronización (15 min).",
                  bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8), wraplength=400).pack(anchor="w")
         def guardar():
             sel_txt = var_agente.get()
@@ -8594,7 +8597,7 @@ class MDYCallReminderApp:
             if not nuevo_usuario:
                 messagebox.showerror("Error", "No se pudo identificar al agente.", parent=dlg)
                 return
-            if not messagebox.askyesno("Confirmar reasignacion",
+            if not messagebox.askyesno("Confirmar reasignación",
                                        f"Reasignar este pendiente a {nuevo_usuario} ({nuevo_nombre})?",
                                        parent=dlg):
                 return
@@ -8602,12 +8605,12 @@ class MDYCallReminderApp:
                                         nuevo_usuario, nuevo_nombre)
             if ok:
                 log_evento(f"AGENDA: reasignado de {registro.get('Usuario')} a {nuevo_usuario} (fila {registro.get('_fila')})")
-                messagebox.showinfo("Reasignacion exitosa",
+                messagebox.showinfo("Reasignación exitosa",
                                     f"Pendiente reasignado a {nuevo_usuario}.", parent=dlg)
                 dlg.destroy()
                 self._cache_agenda_todos.clear()
                 callback_refrescar()
-        boton_moderno(card, "Confirmar reasignacion", guardar, primario=True, ancho=26, icono="check").pack(pady=(12, 0), fill="x")
+        boton_moderno(card, "Confirmar reasignación", guardar, primario=True, ancho=26, icono="check").pack(pady=(12, 0), fill="x")
 
     def _dialogo_detalle_pendiente_sup(self, registro, parent_win, callback_refrescar):
         """Muestra detalle completo del pendiente, el seguimiento dado por el
@@ -8632,11 +8635,11 @@ class MDYCallReminderApp:
             tk.Label(f, text=valor, bg=COLORS["card"], fg=COLORS["text"],
                      font=FONT_LABEL_BOLD, anchor="w", wraplength=280, justify="left").pack(side="left", fill="x", expand=True)
         fila_info("Agente", f"{registro.get('Usuario', '')} - {registro.get('Nombre del agente', '')}")
-        fila_info("Titulo / Tipo", titulo_evento(registro))
+        fila_info("Título / Tipo", titulo_evento(registro))
         fila_info("Fecha y hora", fecha_txt)
         fila_info("Estado", registro.get("Status", "Pendiente"))
         fila_info("Notificado", registro.get("Notificado", ""))
-        fila_info("Anticipacion", f"{registro.get('Anticipacion (minutos)', 0)} min")
+        fila_info("Anticipación", f"{registro.get('Anticipacion (minutos)', 0)} min")
         fila_info("Detalle", _formatear_detalle_recordatorio(registro))
         fila_info("Evidencia", registro.get("Enlace evidencia", "") or "-")
         f_sem = tk.Frame(card, bg=COLORS["card"])
@@ -8659,7 +8662,7 @@ class MDYCallReminderApp:
             self.worksheet_seguimiento = ws_seguimiento
         seguimientos = listar_seguimientos(ws_seguimiento, fila_agenda) if ws_seguimiento and fila_agenda else []
         if not seguimientos:
-            tk.Label(frame_seg, text="Sin seguimientos aun.", bg=COLORS["card"],
+            tk.Label(frame_seg, text="Sin seguimientos aún.", bg=COLORS["card"],
                      fg=COLORS["text_muted"], font=FONT_SMALL).pack(anchor="w", padx=4, pady=4)
         else:
             for s in seguimientos:
@@ -8693,19 +8696,19 @@ class MDYCallReminderApp:
         if self.worksheet_agenda is None:
             self.worksheet_agenda = conectar_hoja_agenda()
         if self.worksheet_agenda is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agenda.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Cumplimiento de campana - MDY Call Reminder")
+        win.title("Cumplimiento de campaña - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
         configurar_ventana(win, 1000, 640, ancho_min=860, alto_min=520, centrar_en=self.root)
         win.grab_set()
-        encabezado_ventana(win, "chart", "Cumplimiento de campana",
+        encabezado_ventana(win, "chart", "Cumplimiento de campaña",
                           "Pendientes vs atendidos de todos los agentes")
         selector = tk.Frame(win, bg=COLORS["bg"])
         selector.pack(fill="x", padx=18, pady=(0, 10))
         var_periodo = tk.StringVar(value="dia")
-        for valor, texto in [("dia", "Dia"), ("semana", "Semana"), ("mes", "Mes")]:
+        for valor, texto in [("dia", "Día"), ("semana", "Semana"), ("mes", "Mes")]:
             rb = tk.Radiobutton(selector, text=texto, variable=var_periodo, value=valor,
                                 bg=COLORS["bg"], fg=COLORS["text"], selectcolor=COLORS["card"],
                                 activebackground=COLORS["bg"], activeforeground=COLORS["accent"],
@@ -8786,14 +8789,14 @@ class MDYCallReminderApp:
         if self.worksheet_agenda is None:
             self.worksheet_agenda = conectar_hoja_agenda()
         if self.worksheet_agenda is None:
-            messagebox.showerror("Sin conexion", "No se pudo conectar con la hoja de agenda.")
+            messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agenda.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Semaforo de campana - MDY Call Reminder")
+        win.title("Semáforo de campaña - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
         configurar_ventana(win, 900, 600, ancho_min=760, alto_min=480, centrar_en=self.root)
         win.grab_set()
-        encabezado_ventana(win, "alert", "Semaforo de campana",
+        encabezado_ventana(win, "alert", "Semáforo de campaña",
                           "Vista consolidada de todos los pendientes de hoy con semaforo")
         contenedor = tk.Frame(win, bg=COLORS["bg"])
         contenedor.pack(fill="both", expand=True, padx=18, pady=(0, 10))
@@ -8869,7 +8872,7 @@ class MDYCallReminderApp:
         usuario = simpledialog.askstring("Cerrar aplicacion", "Usuario (cuenta Ejecutivo):")
         if usuario is None:
             return
-        password = simpledialog.askstring("Cerrar aplicacion", "Contrasena:", show="*")
+        password = simpledialog.askstring("Cerrar aplicacion", "Contraseña:", show="*")
         if password is None:
             return
         if self._validar_credenciales_ejecutivo(usuario, password):
