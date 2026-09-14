@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.5 (barra de progreso en pildora + rail de agente calcado del mockup)"
+APP_BUILD = "2026-09-14.6 (calendario de la agenda calcado del mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -6434,10 +6434,7 @@ class MDYCallReminderApp:
         FG = COLORS["text"]
         FG_DIM = COLORS["text_muted"]
         ACCENT = COLORS["accent"]
-        DANGER = COLORS["danger"]
         BORDER = COLORS["border"]
-        HOY_BG = COLORS["accent_dark"]
-        SEL_BG = COLORS.get("card_selected", "#2A3A2A")
         hoy = date.today()
         estado = {"anio": hoy.year, "mes": hoy.month, "dia_sel": None}
         nav = tk.Frame(parent, bg=BG)
@@ -6471,11 +6468,12 @@ class MDYCallReminderApp:
             CAL_H = cal_canvas.winfo_height()
             if CAL_H < 14: CAL_H = 160
             CELL_H = CAL_H // 7
+            # Encabezado de dias y numeros: el mockup usa un solo color
+            # apagado para todos (sin resaltar el fin de semana en rojo).
             for col, nombre in enumerate(NOMBRES_DIA):
                 x = col * CELL_W + CELL_W // 2
                 y = CELL_H // 2
-                color = DANGER if col == 6 else FG_DIM
-                cal_canvas.create_text(x, y, text=nombre, font=("Segoe UI", 7, "bold"), fill=color)
+                cal_canvas.create_text(x, y, text=nombre, font=("Segoe UI", 7, "bold"), fill=FG_DIM)
             primer_dia = date(estado["anio"], estado["mes"], 1)
             offset = primer_dia.weekday()
             _, total_dias = calendar_mod.monthrange(estado["anio"], estado["mes"])
@@ -6491,19 +6489,30 @@ class MDYCallReminderApp:
                 es_hoy = (d == hoy)
                 es_sel = (estado["dia_sel"] == d)
                 tiene_ev = d in dias_evento
+                margen_celda, radio_celda = 2, 6
+                x1c, y1c, x2c, y2c = x0 + margen_celda, y0 + margen_celda, x0 + CELL_W - margen_celda, y0 + CELL_H - margen_celda
+                # Como en el mockup: hoy = fondo verde solido + texto
+                # blanco; con evento = fondo tenue + texto verde oscuro;
+                # normal = sin fondo, solo texto apagado. El dia
+                # seleccionado (estado propio de la app, sin equivalente
+                # en el mockup estatico) se marca aparte con un anillo,
+                # para no perder esa funcion real sin inventar un color
+                # nuevo fuera de paleta.
+                if es_hoy:
+                    _dibujar_rect_redondeado(cal_canvas, x1c, y1c, x2c, y2c, radio_celda,
+                                             fill=ACCENT, outline="", tags=f"dia_{num}")
+                    color_txt, peso = "#FFFFFF", "bold"
+                elif tiene_ev:
+                    _dibujar_rect_redondeado(cal_canvas, x1c, y1c, x2c, y2c, radio_celda,
+                                             fill=COLORS["card_alt"], outline="", tags=f"dia_{num}")
+                    color_txt, peso = COLORS["accent_dim"], "bold"
+                else:
+                    color_txt, peso = FG_DIM, "normal"
                 if es_sel:
-                    cal_canvas.create_rectangle(x0+1, y0+1, x0+CELL_W-1, y0+CELL_H-1,
-                                                fill=SEL_BG, outline="", tags=f"dia_{num}")
-                elif es_hoy:
-                    cal_canvas.create_rectangle(x0+1, y0+1, x0+CELL_W-1, y0+CELL_H-1,
-                                                fill=HOY_BG, outline="", tags=f"dia_{num}")
-                color_txt = ACCENT if es_hoy else (FG if col < 6 else DANGER)
-                peso = "bold" if es_hoy else "normal"
-                cal_canvas.create_text(xc, yc - 2, text=str(num),
+                    _dibujar_rect_redondeado(cal_canvas, x1c, y1c, x2c, y2c, radio_celda,
+                                             fill="", outline=ACCENT, width=2, tags=f"dia_{num}")
+                cal_canvas.create_text(xc, yc, text=str(num),
                                        font=("Segoe UI", 8, peso), fill=color_txt, tags=f"dia_{num}")
-                if tiene_ev:
-                    cal_canvas.create_oval(xc - 2, yc + 5, xc + 2, yc + 9,
-                                           fill=ACCENT, outline="", tags=f"dia_{num}")
         def _dia_desde_xy(x, y):
             w = cal_canvas.winfo_width()
             h = cal_canvas.winfo_height()
