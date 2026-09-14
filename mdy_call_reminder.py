@@ -314,7 +314,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.14 (tildes y flecha real en todo el texto visible, calcado del mockup)"
+APP_BUILD = "2026-09-14.15 (barras de desplazamiento delgadas y redondeadas, calcadas del mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1748,6 +1748,97 @@ class BarraProgresoPildora(tk.Canvas):
         else:
             _dibujar_rect_redondeado(self, 0, 0, ancho_relleno, self._alto, radio,
                                      fill=self._color_relleno, outline="")
+
+
+class BarraDesplazamiento(tk.Canvas):
+    """Barra de desplazamiento delgada calcada del mockup de referencia
+    (::-webkit-scrollbar{width:8px}::-webkit-scrollbar-thumb{background:
+    #C7D6CB;border-radius:8px}::-webkit-scrollbar-track{background:
+    transparent}) - reemplaza el ttk.Scrollbar nativo (grueso, con
+    flechas arriba/abajo, look de escritorio antiguo) en toda la app.
+
+    Expone el mismo contrato que un Scrollbar real de Tk para no tener
+    que tocar los lugares que ya la usan: .set(lo, hi) (lo llama el
+    widget scrolleado via yscrollcommand=...) y, al arrastrarla o hacer
+    clic en el riel, llama a command("moveto", frac) / command("scroll",
+    n, "pages") - el mismo protocolo que .yview() de un tk.Canvas o un
+    ttk.Treeview entienden ambos, asi que sirve para cualquiera de los
+    dos sin distinguir casos."""
+    GROSOR = 8
+    MIN_PULGAR = 24
+
+    def __init__(self, parent, orient="vertical", command=None, bg_exterior=None):
+        self._vertical = orient == "vertical"
+        bg_exterior = bg_exterior or _bg_efectivo(parent)
+        kwargs_tam = {"width": self.GROSOR} if self._vertical else {"height": self.GROSOR}
+        super().__init__(parent, highlightthickness=0, bd=0, bg=bg_exterior, **kwargs_tam)
+        self._comando = command
+        self._lo, self._hi = 0.0, 1.0
+        self._arrastrando = False
+        self._offset_arrastre = 0
+        self.bind("<Configure>", lambda _e: self._redibujar())
+        self.bind("<Button-1>", self._al_clic)
+        self.bind("<B1-Motion>", self._al_arrastrar)
+        self.bind("<ButtonRelease-1>", self._al_soltar)
+
+    def set(self, lo, hi):
+        self._lo, self._hi = float(lo), float(hi)
+        self._redibujar()
+
+    def get(self):
+        return self._lo, self._hi
+
+    def _largo_total(self):
+        return self.winfo_height() if self._vertical else self.winfo_width()
+
+    def _geometria_pulgar(self):
+        largo_total = self._largo_total()
+        largo_pulgar = max(self.MIN_PULGAR, int(largo_total * (self._hi - self._lo)))
+        largo_pulgar = min(largo_pulgar, largo_total)
+        pos = int(largo_total * self._lo)
+        pos = max(0, min(largo_total - largo_pulgar, pos))
+        return pos, largo_pulgar
+
+    def _redibujar(self):
+        self.delete("pulgar")
+        largo_total = self._largo_total()
+        if largo_total <= 1:
+            return
+        pos, largo_pulgar = self._geometria_pulgar()
+        radio = self.GROSOR / 2
+        if self._vertical:
+            _dibujar_rect_redondeado(self, 0, pos, self.GROSOR, pos + largo_pulgar, radio,
+                                     fill=COLORS["scrollbar"], outline="", tags="pulgar")
+        else:
+            _dibujar_rect_redondeado(self, pos, 0, pos + largo_pulgar, self.GROSOR, radio,
+                                     fill=COLORS["scrollbar"], outline="", tags="pulgar")
+
+    def _al_clic(self, evento):
+        coord = evento.y if self._vertical else evento.x
+        pos, largo_pulgar = self._geometria_pulgar()
+        if pos <= coord <= pos + largo_pulgar:
+            self._arrastrando = True
+            self._offset_arrastre = coord - pos
+        elif self._comando:
+            # Clic en el riel, fuera del pulgar: avanza una "pagina"
+            # hacia ese lado (el mismo comportamiento de siempre).
+            self._comando("scroll", -1 if coord < pos else 1, "pages")
+
+    def _al_arrastrar(self, evento):
+        if not self._arrastrando or not self._comando:
+            return
+        largo_total = self._largo_total()
+        _pos_actual, largo_pulgar = self._geometria_pulgar()
+        recorrido = largo_total - largo_pulgar
+        if recorrido <= 0:
+            return
+        coord = evento.y if self._vertical else evento.x
+        nueva_pos = max(0, min(recorrido, coord - self._offset_arrastre))
+        frac = (nueva_pos / recorrido) * (1 - (self._hi - self._lo))
+        self._comando("moveto", frac)
+
+    def _al_soltar(self, _evento):
+        self._arrastrando = False
 
 
 def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
@@ -5072,7 +5163,8 @@ class MDYCallReminderApp:
         body_wrap = tk.Frame(panel, bg=COLORS["bg_panel"])
         body_wrap.pack(fill="both", expand=True)
         canvas_scroll = tk.Canvas(body_wrap, bg=COLORS["bg_panel"], highlightthickness=0)
-        scrollbar = ttk.Scrollbar(body_wrap, orient="vertical", command=canvas_scroll.yview)
+        scrollbar = BarraDesplazamiento(body_wrap, orient="vertical", command=canvas_scroll.yview,
+                                        bg_exterior=COLORS["bg_panel"])
         contenedor = tk.Frame(canvas_scroll, bg=COLORS["bg_panel"])
         contenedor.bind("<Configure>", lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")))
         _id_ventana_canvas = canvas_scroll.create_window((0, 0), window=contenedor, anchor="nw", width=ancho_p - 18)
@@ -6194,7 +6286,8 @@ class MDYCallReminderApp:
         body_wrap = tk.Frame(dlg, bg=COLORS["bg"])
         body_wrap.pack(fill="both", expand=True)
         canvas_scroll = tk.Canvas(body_wrap, bg=COLORS["bg"], highlightthickness=0)
-        scrollbar = ttk.Scrollbar(body_wrap, orient="vertical", command=canvas_scroll.yview)
+        scrollbar = BarraDesplazamiento(body_wrap, orient="vertical", command=canvas_scroll.yview,
+                                        bg_exterior=COLORS["bg"])
         contenedor = tk.Frame(canvas_scroll, bg=COLORS["bg"])
         contenedor.bind("<Configure>", lambda e: canvas_scroll.configure(scrollregion=canvas_scroll.bbox("all")))
         _id_canvas = canvas_scroll.create_window((0, 0), window=contenedor, anchor="nw")
@@ -6398,7 +6491,8 @@ class MDYCallReminderApp:
         for c in cols:
             tabla.heading(c, text=encabezados[c])
             tabla.column(c, width=anchos[c], anchor="w")
-        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        scroll_y = BarraDesplazamiento(tabla_frame, orient="vertical", command=tabla.yview,
+                                       bg_exterior=COLORS["bg"])
         tabla.configure(yscrollcommand=scroll_y.set)
         tabla.pack(side="left", fill="both", expand=True)
         scroll_y.pack(side="right", fill="y")
@@ -8089,7 +8183,8 @@ class MDYCallReminderApp:
         for c in cols:
             tabla.heading(c, text=encabezados[c])
             tabla.column(c, width=anchos[c], anchor="w")
-        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        scroll_y = BarraDesplazamiento(tabla_frame, orient="vertical", command=tabla.yview,
+                                       bg_exterior=COLORS["bg"])
         tabla.configure(yscrollcommand=scroll_y.set)
         tabla.pack(side="left", fill="both", expand=True)
         scroll_y.pack(side="right", fill="y")
@@ -8216,7 +8311,8 @@ class MDYCallReminderApp:
         for c in cols:
             tabla.heading(c, text=encabezados[c])
             tabla.column(c, width=anchos[c], anchor="w")
-        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        scroll_y = BarraDesplazamiento(tabla_frame, orient="vertical", command=tabla.yview,
+                                       bg_exterior=COLORS["bg"])
         tabla.configure(yscrollcommand=scroll_y.set)
         tabla.pack(side="left", fill="both", expand=True)
         scroll_y.pack(side="right", fill="y")
@@ -8439,7 +8535,8 @@ class MDYCallReminderApp:
         for c in cols:
             tabla.heading(c, text=encabezados[c])
             tabla.column(c, width=anchos[c], anchor="w")
-        scroll_y = ttk.Scrollbar(tabla_frame, orient="vertical", command=tabla.yview)
+        scroll_y = BarraDesplazamiento(tabla_frame, orient="vertical", command=tabla.yview,
+                                       bg_exterior=COLORS["bg"])
         tabla.configure(yscrollcommand=scroll_y.set)
         tabla.pack(side="left", fill="both", expand=True)
         scroll_y.pack(side="right", fill="y")
@@ -8801,7 +8898,8 @@ class MDYCallReminderApp:
         contenedor = tk.Frame(win, bg=COLORS["bg"])
         contenedor.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         canvas = tk.Canvas(contenedor, bg=COLORS["bg"], highlightthickness=0)
-        scrollbar = ttk.Scrollbar(contenedor, orient="vertical", command=canvas.yview)
+        scrollbar = BarraDesplazamiento(contenedor, orient="vertical", command=canvas.yview,
+                                        bg_exterior=COLORS["bg"])
         frame_lista = tk.Frame(canvas, bg=COLORS["bg"])
         frame_lista.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.create_window((0, 0), window=frame_lista, anchor="nw")
