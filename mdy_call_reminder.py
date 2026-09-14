@@ -333,7 +333,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.23 (marcas de fecha/hora en mdy_crash.log cada 15s, antes cada 60s)"
+APP_BUILD = "2026-09-14.24 (Enter en el login ya inicia sesion, no hace falta clickear el boton)"
 
 
 SCOPES = [
@@ -3979,6 +3979,10 @@ class MDYCallReminderApp:
 
         boton_moderno(interior, "Iniciar sesión", self.iniciar_sesion, primario=True,
                      ancho=30, icono="check").pack(pady=(18, 2), fill="x")
+        # Enter en cualquiera de los 2 campos dispara el login, sin
+        # necesidad de ir a clickear el boton a mano.
+        self.entry_usuario.bind("<Return>", lambda _e: self.iniciar_sesion())
+        self.entry_password.bind("<Return>", lambda _e: self.iniciar_sesion())
 
         self.lbl_estado_conexion = tk.Label(
             marco,
