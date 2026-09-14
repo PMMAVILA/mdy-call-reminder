@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.2 (botones: sombra de color + brillo, igual al mockup)"
+APP_BUILD = "2026-09-14.3 (rediseno premium: vista de agente)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1869,6 +1869,43 @@ def tarjeta_redondeada(parent, bg_exterior, bg_tarjeta, radio=20, borde=None, gr
     interior = ctk.CTkFrame(contenedor, corner_radius=0, fg_color="transparent")
     interior.pack(fill="both", expand=True)
     return contenedor, interior
+
+
+def tarjeta_con_sombra(parent, bg_exterior, bg_tarjeta, radio=14, borde=None, grosor_borde=1):
+    """Como tarjeta_redondeada(), pero con una sombra suave propia detras
+    (corrida hacia abajo-derecha) para las tarjetas "flotantes" mas
+    prominentes de una pantalla - pensada para un contenedor cuyo tamano
+    lo define SU PROPIO padre (ej. una celda de grid con sticky="nsew", o
+    un .pack(fill="both", expand=True)), no el contenido de adentro: el
+    tamano final se sincroniza via <Configure> del 'exterior' devuelto
+    (mismo patron ya probado en _tile(), del panel de configuracion,
+    necesario porque CTkFrame no acepta un tamano relativo por .place()
+    como los Frame nativos de Tk). Devuelve (exterior, card_ext,
+    interior): geometry-manageá 'exterior' (pack/grid) y empacá el
+    contenido en 'interior', igual que con tarjeta_redondeada()."""
+    margen_sombra = 4
+    exterior = tk.Frame(parent, bg=bg_exterior)
+    color_sombra = _mezclar_color(bg_exterior, "#000000", 0.14)
+    sombra = ctk.CTkFrame(exterior, corner_radius=radio, fg_color=color_sombra,
+                          border_width=0, bg_color=bg_exterior)
+    sombra.place(x=margen_sombra, y=margen_sombra + 1)
+    card_ext, interior = tarjeta_redondeada(exterior, bg_exterior, bg_tarjeta, radio=radio,
+                                            borde=borde, grosor_borde=grosor_borde)
+    card_ext.pack_propagate(False)
+    card_ext.place(x=0, y=0)
+
+    def _reajustar(_evento=None):
+        ancho_total = exterior.winfo_width()
+        alto_total = exterior.winfo_height()
+        if ancho_total <= margen_sombra or alto_total <= margen_sombra + 1:
+            return
+        try:
+            sombra.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
+            card_ext.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
+        except Exception:
+            pass
+    exterior.bind("<Configure>", _reajustar)
+    return exterior, card_ext, interior
 
 
 def fila_borde_solido(parent, fg_color, border_color, border_width=2, bg_exterior=None):
@@ -3807,7 +3844,7 @@ class MDYCallReminderApp:
         # ----- COLUMNA IZQUIERDA: llamadas activas + vista previa -----
         col0 = tk.Frame(body, bg=COLORS["bg"])
         col0.grid(row=0, column=0, sticky="nsew", padx=(10, 0), pady=12)
-        card_llam_ext, card_llam = tarjeta_redondeada(col0, COLORS["bg"], COLORS["card"], radio=16)
+        card_llam_ext, card_llam = tarjeta_redondeada(col0, COLORS["bg"], COLORS["card"], radio=14)
         card_llam_ext.pack(fill="x", padx=6, pady=(0, 8))
         cab_col0 = tk.Frame(card_llam, bg=COLORS["card"])
         cab_col0.pack(fill="x", padx=12, pady=(12, 6))
@@ -3859,10 +3896,10 @@ class MDYCallReminderApp:
                       color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(side="left")
         tk.Label(cab_preview_col0, text=" Vista previa bitacora",
                  bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="left")
-        preview_canvas_col0, preview_inner_col0 = tarjeta_redondeada(
-            col0, COLORS["bg"], COLORS["card"], radio=12,
+        preview_ext_col0, preview_canvas_col0, preview_inner_col0 = tarjeta_con_sombra(
+            col0, COLORS["bg"], COLORS["card"], radio=14,
             borde=COLORS["border"], grosor_borde=1)
-        preview_canvas_col0.pack(fill="both", expand=True, padx=6, pady=(0, 4))
+        preview_ext_col0.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         self.texto_preview_bitacora = tk.Text(
             preview_inner_col0, bg=COLORS["card"], fg=COLORS["text_dim"],
             insertbackground=COLORS["text_dim"], relief="flat", wrap="word",
@@ -3873,9 +3910,9 @@ class MDYCallReminderApp:
         # ----- COLUMNA CENTRAL: llamada actual + datos del cliente -----
         col_c_ext = tk.Frame(body, bg=COLORS["bg"])
         col_c_ext.grid(row=0, column=1, sticky="nsew", padx=8, pady=12)
-        col_c_canvas, colc = tarjeta_redondeada(col_c_ext, COLORS["bg"], COLORS["card"],
-                                                radio=22, borde=COLORS["border_light"], grosor_borde=1)
-        col_c_canvas.pack(fill="both", expand=True)
+        col_c_shadow_ext, col_c_canvas, colc = tarjeta_con_sombra(
+            col_c_ext, COLORS["bg"], COLORS["card"], radio=14, borde=COLORS["border_light"], grosor_borde=1)
+        col_c_shadow_ext.pack(fill="both", expand=True)
 
         tk.Label(colc, text="LLAMADA ACTUAL", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=FONT_BADGE).pack(pady=(14, 0))
@@ -3982,9 +4019,9 @@ class MDYCallReminderApp:
         # ----- COLUMNA DERECHA: secciones colapsables -----
         col3_outer = tk.Frame(body, bg=COLORS["bg"], padx=10, pady=12)
         col3_outer.grid(row=0, column=2, sticky="nsew")
-        col3_canvas, col3 = tarjeta_redondeada(col3_outer, COLORS["bg"], COLORS["card"],
-                                               radio=18, borde=COLORS["border"], grosor_borde=1)
-        col3_canvas.pack(fill="both", expand=True)
+        col3_shadow_ext, col3_canvas, col3 = tarjeta_con_sombra(
+            col3_outer, COLORS["bg"], COLORS["card"], radio=14, borde=COLORS["border"], grosor_borde=1)
+        col3_shadow_ext.pack(fill="both", expand=True)
         col3 = ctk.CTkScrollableFrame(col3, fg_color=COLORS["card"], corner_radius=16,
                                       scrollbar_button_color=COLORS["border_light"])
         col3.pack(fill="both", expand=True, padx=2, pady=2)
