@@ -314,7 +314,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.18 (ventanas emergentes se autoajustan al contenido real, ya no quedan botones cortados)"
+APP_BUILD = "2026-09-14.19 (mas margen real en ventanas con scroll propio, seguian cortando el boton del pie)"
 
 
 SCOPES = [
@@ -5233,8 +5233,14 @@ class MDYCallReminderApp:
         panel.title("Configuración - MDY Call Reminder" if not solo_categoria
                    else f"Configuración de {_titulos_cat_ventana.get(solo_categoria, solo_categoria)} - MDY Call Reminder")
         panel.configure(bg=COLORS["bg"])
-        ancho_p, alto_p = (560, 460) if solo_categoria else (560, 700)
-        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=380 if solo_categoria else 480,
+        # +80px de margen real sobre lo que el contenido pide "justo": en
+        # Linux esta ventana calzaba con el pie ("Guardar configuracion")
+        # a 0px de sobra (ver _finalizar_tamano_ventana, que a proposito NO
+        # se usa aca por el canvas scrolleable) - capturas reales de Windows
+        # mostraron el boton cortado, seguramente por una diferencia minima
+        # de metricas de fuente/DPI que alcanza para comerse ese margen cero.
+        ancho_p, alto_p = (560, 540) if solo_categoria else (560, 780)
+        configurar_ventana(panel, ancho_p, alto_p, ancho_min=480, alto_min=440 if solo_categoria else 540,
                           centrar_en=self.root)
         panel.grab_set()
         # La barra de titulo propia (isotipo + "Configuracion - MDY Call
@@ -6194,7 +6200,10 @@ class MDYCallReminderApp:
         win = tk.Toplevel(self.root)
         win.title("Agentes conectados - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
-        configurar_ventana(win, 480, 560, ancho_min=420, alto_min=420, centrar_en=self.root)
+        # +80px de margen real - ver comentario analogo en
+        # _abrir_panel_configuracion (capturas reales de Windows mostraban
+        # el boton "Aplicar configuracion a seleccionados" cortado).
+        configurar_ventana(win, 480, 640, ancho_min=420, alto_min=480, centrar_en=self.root)
         win.grab_set()
         win.transient(self.root)
         encabezado_ventana(win, "phone", "Agentes conectados",
@@ -6405,7 +6414,8 @@ class MDYCallReminderApp:
         dlg = tk.Toplevel(ventana_padre)
         dlg.title(f"Aplicar configuración a {len(usuarios)} agente(s)")
         dlg.configure(bg=COLORS["bg"])
-        configurar_ventana(dlg, 460, 640, ancho_min=400, alto_min=440, centrar_en=ventana_padre)
+        # +60px de margen real - ver comentario en _abrir_panel_configuracion.
+        configurar_ventana(dlg, 460, 700, ancho_min=400, alto_min=500, centrar_en=ventana_padre)
         dlg.grab_set()
         dlg.transient(ventana_padre)
         encabezado_ventana(dlg, "settings", "Aplicar configuración",
@@ -7311,7 +7321,8 @@ class MDYCallReminderApp:
         win = tk.Toplevel(self.root)
         win.title("Seguimiento del recordatorio")
         win.configure(bg=COLORS["bg"])
-        configurar_ventana(win, 460, 620, ancho_min=380, alto_min=480, centrar_en=self.root)
+        # +60px de margen real - ver comentario en _abrir_panel_configuracion.
+        configurar_ventana(win, 460, 680, ancho_min=380, alto_min=540, centrar_en=self.root)
         win.grab_set()
         win.transient(self.root)
         encabezado_ventana(win, "calendar", titulo_evento(registro), "Datos originales (solo lectura)")
@@ -8875,7 +8886,8 @@ class MDYCallReminderApp:
         dlg = tk.Toplevel(parent_win)
         dlg.title("Detalle del pendiente")
         dlg.configure(bg=COLORS["bg"])
-        configurar_ventana(dlg, 480, 640, ancho_min=420, alto_min=500, centrar_en=parent_win)
+        # +60px de margen real - ver comentario en _abrir_panel_configuracion.
+        configurar_ventana(dlg, 480, 700, ancho_min=420, alto_min=560, centrar_en=parent_win)
         dlg.grab_set()
         # pie_dlg se empaca ANTES que card/marco_seg_ext (los 2 con
         # expand=True) - mismo motivo que en abrir_agentes_conectados: si el
@@ -9063,10 +9075,17 @@ class MDYCallReminderApp:
         win = tk.Toplevel(self.root)
         win.title("Semáforo de campaña - MDY Call Reminder")
         win.configure(bg=COLORS["bg"])
-        configurar_ventana(win, 900, 600, ancho_min=760, alto_min=480, centrar_en=self.root)
+        # +60px de margen real - ver comentario en _abrir_panel_configuracion.
+        configurar_ventana(win, 900, 660, ancho_min=760, alto_min=540, centrar_en=self.root)
         win.grab_set()
         encabezado_ventana(win, "alert", "Semáforo de campaña",
                           "Vista consolidada de todos los pendientes de hoy con semaforo")
+        # pie_semaforo (resumen + "Refrescar") se empaca ANTES que
+        # contenedor (expand=True) - mismo motivo que en
+        # abrir_agentes_conectados: si no, en una ventana chica el area
+        # scrolleable le gana el espacio y el boton queda cortado.
+        pie_semaforo = tk.Frame(win, bg=COLORS["bg"])
+        pie_semaforo.pack(fill="x", side="bottom")
         contenedor = tk.Frame(win, bg=COLORS["bg"])
         contenedor.pack(fill="both", expand=True, padx=18, pady=(0, 10))
         canvas = tk.Canvas(contenedor, bg=COLORS["bg"], highlightthickness=0)
@@ -9081,7 +9100,7 @@ class MDYCallReminderApp:
         def _rueda(event):
             canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
         canvas.bind_all("<MouseWheel>", _rueda)
-        lbl_resumen = tk.Label(win, text="", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD)
+        lbl_resumen = tk.Label(pie_semaforo, text="", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD)
         lbl_resumen.pack(anchor="w", padx=18, pady=(0, 10))
         def cargar():
             for w in frame_lista.winfo_children():
@@ -9131,7 +9150,7 @@ class MDYCallReminderApp:
             canvas.unbind_all("<MouseWheel>")
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", _al_cerrar)
-        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera = tk.Frame(pie_semaforo, bg=COLORS["bg"])
         botonera.pack(fill="x", padx=18, pady=(0, 12))
         boton_moderno(botonera, "Refrescar", cargar, primario=False, ancho=14, icono="refresh").pack(side="left")
 
