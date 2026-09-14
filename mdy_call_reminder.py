@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.4 (correccion: sombras que no estaban en el mockup)"
+APP_BUILD = "2026-09-14.5 (barra de progreso en pildora + rail de agente calcado del mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1636,6 +1636,72 @@ def _logo_horizontal_pil(ancho):
         img = None
     _CACHE_LOGO_HORIZONTAL[ancho] = img
     return img
+
+
+class BarraProgresoPildora(tk.Canvas):
+    """Barra de progreso en forma de pildora (fondo #EDF3EE + relleno del
+    color de acento, con las puntas totalmente redondeadas) - calcada del
+    mockup de referencia, que la dibuja con border-radius:999px (el
+    ttk.Progressbar de antes salia con extremos cuadrados, angulosos,
+    distinto de lo pedido). Expone la misma interfaz minima que ya usaba
+    el ttk.Progressbar (.configure(maximum=...) y ["value"]=...) para no
+    tener que tocar los demas lugares del codigo que la actualizan."""
+    def __init__(self, parent, alto=6, color_fondo=None, color_relleno=None, bg_exterior=None):
+        bg_exterior = bg_exterior or _bg_efectivo(parent)
+        super().__init__(parent, height=alto, highlightthickness=0, bd=0, bg=bg_exterior)
+        self._alto = alto
+        self._color_fondo = color_fondo or COLORS["bg_alt"]
+        self._color_relleno = color_relleno or COLORS["accent"]
+        self._maximo = 1
+        self._valor = 0
+        self.bind("<Configure>", lambda _e: self._redibujar())
+
+    def configure(self, **kwargs):
+        if "maximum" in kwargs:
+            self._maximo = max(1, kwargs.pop("maximum"))
+            self._redibujar()
+        if kwargs:
+            tk.Canvas.configure(self, **kwargs)
+
+    config = configure
+
+    def __setitem__(self, clave, valor):
+        if clave == "value":
+            self._valor = valor
+            self._redibujar()
+        elif clave == "maximum":
+            self._maximo = max(1, valor)
+            self._redibujar()
+        else:
+            tk.Canvas.__setitem__(self, clave, valor)
+
+    def __getitem__(self, clave):
+        if clave == "value":
+            return self._valor
+        if clave == "maximum":
+            return self._maximo
+        return tk.Canvas.__getitem__(self, clave)
+
+    def _redibujar(self):
+        self.delete("all")
+        ancho = self.winfo_width()
+        if ancho <= 1:
+            return
+        radio = self._alto / 2
+        _dibujar_rect_redondeado(self, 0, 0, ancho, self._alto, radio,
+                                 fill=self._color_fondo, outline="")
+        frac = max(0.0, min(1.0, self._valor / self._maximo))
+        ancho_relleno = ancho * frac
+        if ancho_relleno <= 0:
+            return
+        if ancho_relleno < self._alto:
+            # Un rectangulo redondeado mas angosto que su propio radio se
+            # ve mal (las dos puntas se superponen) - con tan poco avance
+            # alcanza con una pastilla chica en su lugar.
+            self.create_oval(0, 0, ancho_relleno, self._alto, fill=self._color_relleno, outline="")
+        else:
+            _dibujar_rect_redondeado(self, 0, 0, ancho_relleno, self._alto, radio,
+                                     fill=self._color_relleno, outline="")
 
 
 def switch_moderno(parent, variable, bg_exterior=None, on_change=None):
@@ -3728,21 +3794,26 @@ class MDYCallReminderApp:
         contenedor.pack(fill="both", expand=True)
 
         # ---------- RAIL LATERAL DE NAVEGACION ----------
-        rail = tk.Frame(contenedor, bg=COLORS["jade_dark"], width=60)
+        # Sidebar tal cual el mockup: 56px, fondo #16301F (=COLORS["text"],
+        # ya en la paleta), sin ninguna insignia/logo propia arriba (el
+        # mockup arranca directo con los iconos de navegacion) y los
+        # iconos en su color "apagado" (se aproxima con text_muted, el
+        # tono mas cercano ya en la paleta a el #7FA88F del mockup) salvo
+        # al pasar el mouse, donde se aclaran a blanco.
+        rail = tk.Frame(contenedor, bg=COLORS["text"], width=56)
         rail.pack(side="left", fill="y")
         rail.pack_propagate(False)
-        insignia_icono(rail, "phone", tam_caja=36, tam_icono=17, bg_caja=COLORS["accent"],
-                      color_icono="#FFFFFF", bg_exterior=COLORS["jade_dark"]).pack(pady=(14, 16))
+        tk.Frame(rail, bg=COLORS["text"], height=14).pack()
 
-        def _btn_rail(icono, cmd, activo=False):
-            b = ctk.CTkButton(rail, text="", command=cmd, width=40, height=40, corner_radius=10,
-                              fg_color=(COLORS["accent"] if activo else "transparent"),
-                              hover_color=COLORS["accent_dim"],
-                              image=ctk_icono(icono, "#FFFFFF" if activo else "#DCEEE3", 17),
-                              bg_color=COLORS["jade_dark"])
+        def _btn_rail(icono, cmd):
+            b = ctk.CTkButton(rail, text="", command=cmd, width=34, height=34, corner_radius=9,
+                              fg_color="transparent",
+                              hover_color=_mezclar_color(COLORS["text"], "#FFFFFF", 0.08),
+                              image=ctk_icono(icono, COLORS["text_muted"], 17),
+                              bg_color=COLORS["text"])
             b.pack(pady=3)
             return b
-        _btn_rail("phone", lambda: None, activo=True)
+        _btn_rail("phone", lambda: None)
         _btn_rail("chart", self.abrir_mi_bitacora)
         _btn_rail("calendar", self._refrescar_agenda_desde_sheet)
         _btn_rail("clock", self.abrir_registro_esperas)
@@ -3751,7 +3822,7 @@ class MDYCallReminderApp:
         # a diferencia del icono "settings" de mas abajo, que sigue
         # siendo el acceso administrativo completo vía login Ejecutivo.
         _btn_rail("mic", lambda: self._abrir_panel_configuracion(solo_categoria="voz"))
-        tk.Frame(rail, bg=COLORS["jade_dark"]).pack(fill="both", expand=True)
+        tk.Frame(rail, bg=COLORS["text"]).pack(fill="both", expand=True)
         _btn_rail("expandir", self._alternar_pantalla_completa)
         _btn_rail("settings", self.abrir_login_admin)
         _btn_rail("minimize", self.minimizar_app)
@@ -3897,9 +3968,13 @@ class MDYCallReminderApp:
 
         barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=24)
         barra_frame.pack(fill="x", pady=(6, 2))
-        self.barra_tiempo = ttk.Progressbar(
-            barra_frame, style="MDY.Horizontal.TProgressbar", orient="horizontal",
-            mode="determinate", maximum=max(self.cfg.get("tiempo_critico_seg", 60), 1))
+        # Barra en forma de pildora (puntas totalmente redondeadas, como
+        # pide el mockup con border-radius:999px) en vez del
+        # ttk.Progressbar de antes, que salia con extremos cuadrados.
+        self.barra_tiempo = BarraProgresoPildora(
+            barra_frame, alto=6, color_fondo=COLORS["bg_alt"], color_relleno=COLORS["accent"],
+            bg_exterior=COLORS["card"])
+        self.barra_tiempo.configure(maximum=max(self.cfg.get("tiempo_critico_seg", 60), 1))
         self.barra_tiempo.pack(fill="x")
         self.lbl_recordatorio_barra = tk.Label(
             colc,
