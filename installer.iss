@@ -41,6 +41,9 @@ Source: "assets\tabler-icons.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\tray-icon-256-transparent.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\logotipo-horizontal.png"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\Archivo-Regular.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\Archivo-SemiBold.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\Archivo-ExtraBold.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\MDY Call Reminder"; Filename: "{app}\MDYWatchdog.exe"; IconFilename: "{app}\assets\icon.ico"

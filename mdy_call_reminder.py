@@ -150,6 +150,12 @@ CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 LOG_PATH = os.path.join(DATA_DIR, "mdy_sheets_log.txt")
 CRASH_LOG_PATH = os.path.join(DATA_DIR, "mdy_crash.log")
 RUTA_FUENTE_ICONOS = os.path.join(BASE_DIR, "assets", "tabler-icons.ttf")
+# Archivo (Google Fonts, licencia OFL, ver assets/Archivo-OFL.txt): la
+# tipografia real del mockup de referencia - se empaqueta como archivo
+# en vez de depender de que este instalada en el sistema.
+RUTA_FUENTE_ARCHIVO_REGULAR = os.path.join(BASE_DIR, "assets", "Archivo-Regular.ttf")
+RUTA_FUENTE_ARCHIVO_SEMIBOLD = os.path.join(BASE_DIR, "assets", "Archivo-SemiBold.ttf")
+RUTA_FUENTE_ARCHIVO_EXTRABOLD = os.path.join(BASE_DIR, "assets", "Archivo-ExtraBold.ttf")
 
 
 def log_evento(mensaje):
@@ -277,13 +283,38 @@ def activar_dpi_awareness():
         pass
 
 
+def activar_fuente_archivo():
+    """Registra los 3 archivos de la tipografia Archivo (Regular/SemiBold/
+    ExtraBold, empaquetados en assets/) como fuentes PRIVADAS del proceso
+    via AddFontResourceExW con FR_PRIVATE - no requiere ser administrador,
+    no las instala para el resto de Windows, y se desregistran solas al
+    cerrar el proceso (Windows lo hace automaticamente). Debe llamarse UNA
+    vez, antes de crear cualquier ventana o widget que use estas fuentes
+    (los FONT_* de mas abajo). Si algo falla (archivo faltante, otro
+    sistema operativo, version de Windows sin esta API) no rompe nada: los
+    widgets simplemente caen de vuelta a la fuente por defecto de Tk, como
+    pasaba antes de este cambio."""
+    if not IS_WINDOWS:
+        return
+    try:
+        import ctypes
+    except Exception:
+        return
+    FR_PRIVATE = 0x10
+    for ruta in (RUTA_FUENTE_ARCHIVO_REGULAR, RUTA_FUENTE_ARCHIVO_SEMIBOLD, RUTA_FUENTE_ARCHIVO_EXTRABOLD):
+        try:
+            ctypes.windll.gdi32.AddFontResourceExW(ruta, FR_PRIVATE, 0)
+        except Exception:
+            pass
+
+
 SPREADSHEET_ID = "16JoylekXICMwufUOCd-bXFOX9XwNr3XbdlhTh9-w380"
 APP_NAME = "MDYCallReminder"
 # Se muestra en chiquito en el login (ver _construir_pantalla_login_impl) y
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.12 (grilla de Configuracion: icono y titulo apilados en columna, tal cual el mockup)"
+APP_BUILD = "2026-09-14.13 (tipografia Archivo del mockup, empaquetada, en toda la app)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1239,16 +1270,24 @@ COLORS = {
     "on_accent":      "#FFFFFF",
 }
 
-FONT_TITLE      = ("Segoe UI", 15, "bold")
-FONT_HEADER     = ("Segoe UI", 12, "bold")
-FONT_SUBTITLE   = ("Segoe UI", 10)
-FONT_LABEL      = ("Segoe UI", 9)
-FONT_LABEL_BOLD = ("Segoe UI", 9, "bold")
-FONT_BIG_TIMER  = ("Segoe UI", 48, "bold")
-FONT_MED_TIMER  = ("Segoe UI", 14, "bold")
-FONT_BUTTON     = ("Segoe UI", 9, "bold")
-FONT_BADGE      = ("Segoe UI", 7, "bold")
-FONT_SMALL      = ("Segoe UI", 8)
+# Archivo (mockup de referencia) en vez de Segoe UI: "ExtraBold"/
+# "SemiBold" son familias DISTINTAS de verdad (3 archivos .ttf separados,
+# registrados por activar_fuente_archivo()), no un "bold" sintetico sobre
+# la regular - por eso estos tuples NO llevan un tercer elemento "bold".
+# Si el usuario corre esto en Linux/Mac (sin activar_fuente_archivo, que
+# es Windows-only) o el registro de fuente fallara, Tk cae de vuelta a su
+# fuente por defecto para una familia desconocida - se sigue viendo bien,
+# solo sin Archivo.
+FONT_TITLE      = ("Archivo ExtraBold", 15)
+FONT_HEADER     = ("Archivo ExtraBold", 12)
+FONT_SUBTITLE   = ("Archivo", 10)
+FONT_LABEL      = ("Archivo", 9)
+FONT_LABEL_BOLD = ("Archivo SemiBold", 9)
+FONT_BIG_TIMER  = ("Archivo ExtraBold", 48)
+FONT_MED_TIMER  = ("Archivo ExtraBold", 14)
+FONT_BUTTON     = ("Archivo SemiBold", 9)
+FONT_BADGE      = ("Archivo SemiBold", 7)
+FONT_SMALL      = ("Archivo", 8)
 
 
 def aplicar_estilo_ttk(root):
@@ -1488,12 +1527,16 @@ _CACHE_FUENTE_ANILLO = {}
 
 def _fuente_anillo(tam_px):
     """Fuente en negrita para el porcentaje dentro del anillo, con cache por
-    tamano. Si no se encuentra Segoe UI Bold en el sistema, cae de vuelta a
-    la fuente por defecto de PIL (se sigue viendo, solo mas simple)."""
+    tamano. Se prueba primero Archivo ExtraBold empaquetada (assets/, la
+    tipografia real del mockup, dibujada directo con PIL - esto NO pasa
+    por Tk asi que no depende de activar_fuente_archivo()/AddFontResourceEx,
+    solo necesita el archivo en disco). Si falta el asset cae de vuelta a
+    Segoe UI Bold del sistema y, si tampoco esta, a la fuente por defecto
+    de PIL (se sigue viendo, solo mas simple)."""
     if tam_px in _CACHE_FUENTE_ANILLO:
         return _CACHE_FUENTE_ANILLO[tam_px]
     fuente = None
-    for nombre in ("segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"):
+    for nombre in (RUTA_FUENTE_ARCHIVO_EXTRABOLD, "segoeuib.ttf", "seguisb.ttf", "arialbd.ttf"):
         try:
             fuente = ImageFont.truetype(nombre, tam_px)
             break
@@ -1982,7 +2025,7 @@ def insignia_pill(parent, text, bg_exterior, bg_pill, fg, borde=None, font=None,
 
 def enlace_texto(parent, text, command):
     lbl = tk.Label(parent, text=text, bg=parent["bg"], fg=COLORS["text_dim"],
-                   font=("Segoe UI", 9, "underline"), cursor="hand2")
+                   font=("Archivo", 9, "underline"), cursor="hand2")
     lbl.bind("<Button-1>", lambda _e: command())
     lbl.bind("<Enter>", lambda _e: lbl.config(fg=COLORS["accent"]))
     lbl.bind("<Leave>", lambda _e: lbl.config(fg=COLORS["text_dim"]))
@@ -2248,7 +2291,7 @@ def _construir_barra_titulo_propia(win, titulo, bg=None, permitir_minimizar=True
     lbl_isotipo_barra = ctk.CTkLabel(izq, image=_isotipo_barra_ctk, text="", fg_color="transparent", bg_color=bg)
     lbl_isotipo_barra.image = _isotipo_barra_ctk
     lbl_isotipo_barra.pack(side="left", pady=8)
-    lbl_titulo_barra = tk.Label(izq, text=titulo, bg=bg, fg=COLORS["text"], font=("Segoe UI", 9, "bold"))
+    lbl_titulo_barra = tk.Label(izq, text=titulo, bg=bg, fg=COLORS["text"], font=("Archivo SemiBold", 9))
     lbl_titulo_barra.pack(side="left", padx=(6, 0))
 
     _agregar_controles_ventana(barra, win, bg, permitir_minimizar=permitir_minimizar,
@@ -3139,7 +3182,7 @@ def dibujar_donut(canvas, datos, centro_x, centro_y, radio_ext, radio_int,
         )
         if texto_central:
             canvas.create_text(centro_x, centro_y, text=texto_central,
-                               fill=color_texto, font=("Segoe UI", 10, "bold"), tags="donut")
+                               fill=color_texto, font=("Archivo SemiBold", 10), tags="donut")
         return
     angulo_inicio = 90
     for valor, color, _ in datos:
@@ -3167,7 +3210,7 @@ def dibujar_donut(canvas, datos, centro_x, centro_y, radio_ext, radio_int,
     )
     if texto_central:
         canvas.create_text(centro_x, centro_y - 6, text=texto_central,
-                           fill=color_texto, font=("Segoe UI", 11, "bold"), tags="donut")
+                           fill=color_texto, font=("Archivo ExtraBold", 11), tags="donut")
 
 
 def crear_widget_donut(parent, titulo, ancho=260, alto=220):
@@ -3205,7 +3248,7 @@ def crear_widget_donut(parent, titulo, ancho=260, alto=220):
             pct = (valor / total) * 100 if total else 0
             tk.Label(fila, text=f"{int(valor)} ({pct:.0f}%)",
                      bg=COLORS["card_dark"], fg=COLORS["text"],
-                     font=("Segoe UI", 8, "bold")).pack(side="right")
+                     font=("Archivo SemiBold", 8)).pack(side="right")
 
     return cont, canvas, leyenda, actualizar
 
@@ -3428,16 +3471,16 @@ class MDYCallReminderApp:
         self.lbl_isotipo_carga.pack(pady=(0, 26))
 
         tk.Label(cont, text="MDY Call Reminder", bg=COLORS["jade_dark"], fg="#FFFFFF",
-                 font=("Segoe UI", 16, "bold")).pack()
+                 font=("Archivo ExtraBold", 16)).pack()
 
         fila_subtitulo = tk.Frame(cont, bg=COLORS["jade_dark"])
         fila_subtitulo.pack(pady=(6, 0))
         tk.Label(fila_subtitulo, text="Iniciando conexiones", bg=COLORS["jade_dark"],
-                 fg="#C7E4D3", font=("Segoe UI", 10)).pack(side="left")
+                 fg="#C7E4D3", font=("Archivo", 10)).pack(side="left")
         self._lbls_puntos_carga = []
         for _ in range(3):
             lbl = tk.Label(fila_subtitulo, text=".", bg=COLORS["jade_dark"], fg="#C7E4D3",
-                           font=("Segoe UI", 10, "bold"))
+                           font=("Archivo SemiBold", 10))
             lbl.pack(side="left")
             self._lbls_puntos_carga.append(lbl)
 
@@ -3446,7 +3489,7 @@ class MDYCallReminderApp:
         self._canvas_barra_carga.pack(pady=(22, 10))
 
         tk.Label(cont, text="Conectando con Google Sheets y microfono...", bg=COLORS["jade_dark"],
-                 fg="#8FBFA4", font=("Segoe UI", 8)).pack()
+                 fg="#8FBFA4", font=("Archivo", 8)).pack()
         tk.Frame(cont, bg=COLORS["jade_dark"]).pack(expand=True)
 
         self._tick_animacion_carga()
@@ -3628,13 +3671,13 @@ class MDYCallReminderApp:
         columna_wordmark = tk.Frame(fila_logo, bg=COLORS["bg"])
         columna_wordmark.pack(side="left")
         tk.Label(columna_wordmark, text="MDY", bg=COLORS["bg"], fg=COLORS["text"],
-                 font=("Segoe UI", 22, "bold")).pack(anchor="w")
+                 font=("Archivo ExtraBold", 22)).pack(anchor="w")
         tk.Label(columna_wordmark, text="CALL REMINDER", bg=COLORS["bg"], fg=COLORS["accent"],
-                 font=("Segoe UI", 10, "bold")).pack(anchor="w")
+                 font=("Archivo SemiBold", 10)).pack(anchor="w")
         self._tick_animacion_login_logo()
 
         tk.Label(marco, text="Controla tus tiempos de espera en cada llamada",
-                 bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 9),
+                 bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Archivo", 9),
                  justify="center").pack(pady=(6, 20))
 
         card_ext, card = tarjeta_redondeada(marco, COLORS["bg"], COLORS["card"], radio=14)
@@ -3688,7 +3731,7 @@ class MDYCallReminderApp:
         self.lbl_estado_conexion = tk.Label(
             marco,
             text=("Conectando con Google Sheets..." if getattr(self, "_conectando_sheets", True) else "Conectado"),
-            bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 8)
+            bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Archivo", 8)
         )
         self.lbl_estado_conexion.pack(pady=(12, 0))
         self.enlace_reintentar_conexion = enlace_texto(marco, "Reintentar conexion", self._reintentar_conexion_sheets)
@@ -3699,7 +3742,7 @@ class MDYCallReminderApp:
         # confirmar sin ambiguedad si un .exe instalado trae o no un fix
         # puntual, en vez de adivinar por fecha de compilacion.
         tk.Label(marco, text=APP_BUILD, bg=COLORS["bg"], fg=COLORS["text_muted"],
-                 font=("Segoe UI", 7)).pack(pady=(0, 12))
+                 font=("Archivo", 7)).pack(pady=(0, 12))
 
     def iniciar_sesion(self):
         usuario = self.entry_usuario.get().strip()
@@ -3850,10 +3893,10 @@ class MDYCallReminderApp:
         lbl_logo_header.image = _logo_header_ctk
         lbl_logo_header.pack(side="left", padx=(16, 8), pady=10)
         tk.Label(header, text="MDY Call Reminder", bg=COLORS["bg_header"], fg=COLORS["text"],
-                 font=("Segoe UI", 13, "bold")).pack(side="left", padx=(0, 12), pady=10)
+                 font=("Archivo ExtraBold", 13)).pack(side="left", padx=(0, 12), pady=10)
         self.pill_estado_header = insignia_pill(
             header, "Escuchando", COLORS["bg_header"], COLORS["accent_dark"],
-            COLORS["accent_dim"], borde=COLORS["accent"], font=("Segoe UI", 9, "bold"), ancho=150)
+            COLORS["accent_dim"], borde=COLORS["accent"], font=("Archivo SemiBold", 9), ancho=150)
         self.pill_estado_header.pack(side="left", pady=11)
         lado_der = tk.Frame(header, bg=COLORS["bg_header"])
         lado_der.pack(side="right", padx=14)
@@ -3863,7 +3906,7 @@ class MDYCallReminderApp:
         avatar.pack(side="right", padx=(10, 0))
         avatar.pack_propagate(False)
         ctk.CTkLabel(avatar, text=iniciales, text_color=COLORS["accent_dim"],
-                     font=("Segoe UI", 12, "bold"), fg_color="transparent").place(relx=0.5, rely=0.5, anchor="center")
+                     font=("Archivo ExtraBold", 12), fg_color="transparent").place(relx=0.5, rely=0.5, anchor="center")
         tk.Label(lado_der, text=(self.nombre_agente or self.usuario), bg=COLORS["bg_header"],
                  fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="right")
 
@@ -3911,12 +3954,12 @@ class MDYCallReminderApp:
             insignia_icono(row1, "phone", tam_caja=22, tam_icono=12, bg_caja=icon_bg,
                           color_icono=icon_fg, bg_exterior=bg).pack(side="left")
             tk.Label(row1, text=" SN de llamada", bg=bg, fg=COLORS["text"],
-                     font=("Segoe UI", 8, "bold")).pack(side="left", padx=2)
+                     font=("Archivo SemiBold", 8)).pack(side="left", padx=2)
             entry_sn = campo_entry_transparente(fila, bg, ancho=16)
             entry_sn.pack(fill="x", pady=(4, 0))
             entry_sn.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
             tk.Label(fila, text=" Customer ID", bg=bg, fg=COLORS["text"],
-                     font=("Segoe UI", 8, "bold")).pack(anchor="w", pady=(6, 0))
+                     font=("Archivo SemiBold", 8)).pack(anchor="w", pady=(6, 0))
             entry_cid = campo_entry_transparente(fila, bg, ancho=16)
             entry_cid.pack(fill="x", pady=(4, 0))
             entry_cid.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
@@ -3959,14 +4002,14 @@ class MDYCallReminderApp:
         tk.Label(colc, text="LLAMADA ACTUAL", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=FONT_BADGE).pack(pady=(14, 0))
         self.lbl_estado = tk.Label(colc, text="En espera", bg=COLORS["card"],
-                                   fg=COLORS["text"], font=("Segoe UI", 19, "bold"))
+                                   fg=COLORS["text"], font=("Archivo ExtraBold", 19))
         self.lbl_estado.pack()
         self.lbl_status_badge = insignia_pill(
             colc, "Escuchando", COLORS["card"], COLORS["accent_dark"],
-            COLORS["accent_dim"], borde=COLORS["accent"], font=("Segoe UI", 10, "bold"), ancho=170)
+            COLORS["accent_dim"], borde=COLORS["accent"], font=("Archivo SemiBold", 10), ancho=170)
         self.lbl_status_badge.pack(pady=(6, 0))
         self.lbl_tiempo = tk.Label(colc, text="0:00", bg=COLORS["card"],
-                                   fg=COLORS["text"], font=("Segoe UI", 40, "bold"))
+                                   fg=COLORS["text"], font=("Archivo ExtraBold", 40))
         self.lbl_tiempo.pack(pady=(4, 0))
 
         barra_frame = tk.Frame(colc, bg=COLORS["card"], padx=24)
@@ -3997,16 +4040,16 @@ class MDYCallReminderApp:
                                       font=FONT_MED_TIMER)
         self.lbl_tme_valor.pack(side="left")
         tk.Label(colc, text="TME = promedio de espera del dia", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack()
+                 fg=COLORS["text_muted"], font=("Archivo", 7)).pack()
         self.lbl_proceso_mic = tk.Label(colc, text="Microfono: detectando...", bg=COLORS["card"],
-                                        fg=COLORS["text_muted"], font=("Segoe UI", 7))
+                                        fg=COLORS["text_muted"], font=("Archivo", 7))
         self.lbl_proceso_mic.pack(pady=(0, 2))
 
         # Visualizadores de onda (tipo electrocardiograma) de voz cliente/agente
         def _crear_visualizador_onda(parent, titulo):
             cont = tk.Frame(parent, bg=COLORS["card"])
             tk.Label(cont, text=titulo, bg=COLORS["card"], fg=COLORS["text_muted"],
-                     font=("Segoe UI", 7, "bold"), anchor="w").pack(fill="x")
+                     font=("Archivo SemiBold", 7), anchor="w").pack(fill="x")
             canvas = tk.Canvas(cont, height=34, bg=COLORS["bg_alt"], highlightthickness=0, bd=0)
             canvas.pack(fill="x")
             return cont, canvas
@@ -4082,7 +4125,7 @@ class MDYCallReminderApp:
                                   font=FONT_LABEL_BOLD)
             lbl_titulo.pack(side="left")
             flecha = tk.Label(cab, text=("v" if abierta else ">"), bg=COLORS["card"],
-                              fg=COLORS["accent"], font=("Segoe UI", 10, "bold"), cursor="hand2")
+                              fg=COLORS["accent"], font=("Archivo SemiBold", 10), cursor="hand2")
             flecha.pack(side="right", padx=(6, 0))
             cuerpo = tk.Frame(parent, bg=COLORS["card"])
             estado_sec = {"abierta": abierta}
@@ -4103,7 +4146,7 @@ class MDYCallReminderApp:
         # Agenda (colapsable)
         cab_agenda, cuerpo_agenda, _lbl_agenda = _seccion_colapsable(col3, "calendar", "Agenda", abierta=True)
         tk.Label(cab_agenda, text="Clic der. -> evento ", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="right")
+                 fg=COLORS["text_muted"], font=("Archivo", 7)).pack(side="right")
         self.frame_lista_agenda = tk.Frame(cuerpo_agenda, bg=COLORS["card"])
         self.frame_lista_agenda.pack(fill="x")
         self._construir_calendario_agenda(self.frame_lista_agenda)
@@ -4124,11 +4167,11 @@ class MDYCallReminderApp:
             punto.pack(side="left", pady=1)
             punto.pack_propagate(False)
             lbl = tk.Label(item, text="0", bg=COLORS["card"], fg=COLORS["text_dim"],
-                          font=("Segoe UI", 8))
+                          font=("Archivo", 8))
             lbl.pack(side="left", padx=(3, 0))
             self._lbls_resumen_hoy[clave] = lbl
         self._enlace_volver_hoy = tk.Label(cuerpo_pend, text="< Volver a hoy", bg=COLORS["card"],
-                                           fg=COLORS["accent"], font=("Segoe UI", 7, "underline"),
+                                           fg=COLORS["accent"], font=("Archivo", 7, "underline"),
                                            cursor="hand2")
         self._enlace_volver_hoy.bind("<Button-1>", lambda _e: self._renderizar_pendientes_hoy())
         marco_pend = tk.Frame(cuerpo_pend, bg=COLORS["card"], height=124)
@@ -4309,7 +4352,7 @@ class MDYCallReminderApp:
         contenido = tk.Frame(aviso, bg=COLORS["accent_dim"])
         contenido.pack(fill="both", expand=True, padx=18, pady=14)
         tk.Label(contenido, text="Configuracion actualizada", bg=COLORS["accent_dim"], fg="#FFFFFF",
-                 font=("Segoe UI", 12, "bold")).pack(anchor="w")
+                 font=("Archivo ExtraBold", 12)).pack(anchor="w")
         plural = "es" if cantidad_campos != 1 else ""
         tk.Label(contenido, text=f"Un administrador actualizo {cantidad_campos} opcion{plural} de tu configuracion.",
                  bg=COLORS["accent_dim"], fg="#EAF6EF", font=FONT_SMALL, wraplength=280,
@@ -4611,7 +4654,7 @@ class MDYCallReminderApp:
                                             font=FONT_MED_TIMER)
         self.lbl_tme_valor_popup.pack(side="left")
         enlace_borrar_todo = tk.Label(cab, text="Borrar todo ", bg=COLORS["bg"],
-                                      fg=COLORS["danger"], font=("Segoe UI", 9, "underline"),
+                                      fg=COLORS["danger"], font=("Archivo", 9, "underline"),
                                       cursor="hand2")
         enlace_borrar_todo.pack(side="right")
         enlace_borrar_todo.bind("<Button-1>", lambda _e: self._borrar_todos_los_registros())
@@ -4683,25 +4726,25 @@ class MDYCallReminderApp:
             info.pack(side="left", fill="x", expand=True)
             if es_prioritario(r):
                 tk.Label(info, text="★ Priorizado por supervisor", bg=COLORS["card_alt"],
-                         fg=COLORS["warning_dim"], font=("Segoe UI", 7, "bold"), anchor="w").pack(fill="x")
+                         fg=COLORS["warning_dim"], font=("Archivo SemiBold", 7), anchor="w").pack(fill="x")
             tk.Label(info, text=f"{hora_txt}  -  {tipo}", bg=COLORS["card_alt"],
-                     fg=COLORS["text"], font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x")
+                     fg=COLORS["text"], font=("Archivo SemiBold", 8), anchor="w").pack(fill="x")
             tk.Label(info, text=etiqueta, bg=COLORS["card_alt"], fg=color,
-                     font=("Segoe UI", 7, "bold"), anchor="w").pack(fill="x")
+                     font=("Archivo SemiBold", 7), anchor="w").pack(fill="x")
             acciones = tk.Frame(info, bg=COLORS["card_alt"])
             acciones.pack(anchor="w")
             lbl_seg = tk.Label(acciones, text="ver / seguimiento", bg=COLORS["card_alt"], fg=COLORS["accent"],
-                               font=("Segoe UI", 7, "underline"), cursor="hand2")
+                               font=("Archivo", 7, "underline"), cursor="hand2")
             lbl_seg.pack(side="left")
             lbl_seg.bind("<Button-1>", lambda _ev, reg=r: self.abrir_detalle_seguimiento(reg))
             if str(r.get("Status", "")).strip().lower().startswith("atenci"):
                 tk.Label(interior, text="OK", bg=COLORS["card_alt"], fg=COLORS["semaforo_gris"],
-                         font=("Segoe UI", 10, "bold")).pack(side="right", padx=4)
+                         font=("Archivo SemiBold", 10)).pack(side="right", padx=4)
             else:
                 btn = tk.Button(interior, text="OK", command=lambda reg=r: self._dialogo_confirmar_atencion(reg),
                                 bg=COLORS["card_alt"], fg=COLORS["accent"], bd=0, relief="flat",
                                 activebackground=COLORS["card_alt"], cursor="hand2",
-                                font=("Segoe UI", 10, "bold"))
+                                font=("Archivo SemiBold", 10))
                 btn.pack(side="right", padx=4)
 
     # -------------------------------------------------
@@ -4845,11 +4888,11 @@ class MDYCallReminderApp:
                       bg_caja=color_icono_bg, color_icono=color_acento,
                       bg_exterior=color_fondo).pack(side="left", padx=(0, 10))
         tk.Label(fila_top, text=mensaje, bg=color_fondo, fg=color_texto_principal,
-                 font=("Segoe UI", 14 if es_critico else 13, "bold"),
+                 font=("Archivo ExtraBold", 14 if es_critico else 13),
                  wraplength=220, justify="left").pack(side="left")
         etiqueta_tiempo = "en mute" if es_mute else "en espera"
         tk.Label(contenido, text=f"{int(segundos)} segundos {etiqueta_tiempo}", bg=color_fondo,
-                 fg=color_texto_secundario, font=("Segoe UI", 9)).pack(anchor="w", pady=(10, 14))
+                 fg=color_texto_secundario, font=("Archivo", 9)).pack(anchor="w", pady=(10, 14))
         boton_moderno(contenido, "Entendido", popup.destroy,
                       primario=not es_critico, peligro=es_critico, ancho=14).pack(anchor="e")
         if es_mute:
@@ -5126,9 +5169,9 @@ class MDYCallReminderApp:
             etiquetas = tk.Frame(card, bg=COLORS["card"])
             etiquetas.pack(fill="x", pady=(2, 6))
             tk.Label(etiquetas, text="Menos sensible", bg=COLORS["card"],
-                     fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="left")
+                     fg=COLORS["text_muted"], font=("Archivo", 7)).pack(side="left")
             tk.Label(etiquetas, text="Mas sensible", bg=COLORS["card"],
-                     fg=COLORS["text_muted"], font=("Segoe UI", 7)).pack(side="right")
+                     fg=COLORS["text_muted"], font=("Archivo", 7)).pack(side="right")
             _repintar()
             class _ControlBarras:
                 def get(self):
@@ -5160,7 +5203,7 @@ class MDYCallReminderApp:
                                   self.cfg.get("mute_loop_alerta_critica_seg", 15))
         if not PYCAW_AVAILABLE:
             tk.Label(card_tiempos, text="Falta instalar pycaw/comtypes: la deteccion de mute esta desactivada.",
-                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w", pady=(6, 0))
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Archivo", 8), wraplength=460).pack(anchor="w", pady=(6, 0))
 
         # ---- categoria: VOZ ----
         cat_voz = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
@@ -5191,7 +5234,7 @@ class MDYCallReminderApp:
                      primario=True, ancho=28, icono="user").pack(anchor="w", pady=(0, 8))
         if self.worksheet_agentes is None:
             tk.Label(card_agentes, text="Sin conexion a la hoja de agentes.",
-                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w")
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Archivo", 8), wraplength=460).pack(anchor="w")
 
         # ---- categoria: AVISOS ----
         cat_avisos = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
@@ -5416,7 +5459,7 @@ class MDYCallReminderApp:
             insignia_icono(cab, icono, tam_caja=34, tam_icono=17, bg_caja=COLORS["card_alt"],
                           color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
             tk.Label(card, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
-                     font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=12, pady=(8, 0))
+                     font=("Archivo SemiBold", 10)).pack(anchor="w", padx=12, pady=(8, 0))
             contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=2)
             contenido.pack(fill="both", expand=True, pady=(4, 10))
 
@@ -5440,10 +5483,10 @@ class MDYCallReminderApp:
         # -- tile Alertas --
         cont_alertas, ext_alertas = _tile("alertas", "Alertas", "clock", 0, 0)
         lbl_prev_alertas = tk.Label(cont_alertas, text="", bg=COLORS["card"], fg=COLORS["accent"],
-                                    font=("Segoe UI", 12, "bold"))
+                                    font=("Archivo ExtraBold", 12))
         lbl_prev_alertas.pack(anchor="w")
         tk.Label(cont_alertas, text="1ra alerta -> critico", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
+                 fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w")
 
         # -- tile Voz --
         cont_voz, ext_voz = _tile("voz", "Voz", "phone", 0, 1)
@@ -5456,7 +5499,7 @@ class MDYCallReminderApp:
             b.pack_propagate(False)
             barras_mini_voz.append(b)
         tk.Label(cont_voz, text="Sensibilidad del agente", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
+                 fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w")
 
         # -- tile Semaforo --
         cont_semaforo, ext_semaforo = _tile("semaforo", "Semaforo", "alert", 1, 0)
@@ -5470,16 +5513,16 @@ class MDYCallReminderApp:
         # text_muted (#8AA898) - la unica tarjeta cuyo valueColor no es el
         # verde de acento.
         lbl_prev_semaforo = tk.Label(cont_semaforo, text="", bg=COLORS["card"],
-                                     fg=COLORS["text_dim"], font=("Segoe UI", 8))
+                                     fg=COLORS["text_dim"], font=("Archivo", 8))
         lbl_prev_semaforo.pack(anchor="w")
 
         # -- tile Agentes --
         cont_agentes, ext_agentes = _tile("agentes", "Agentes", "user", 1, 1)
         lbl_prev_agentes = tk.Label(cont_agentes, text="Gestionar", bg=COLORS["card"], fg=COLORS["accent"],
-                                    font=("Segoe UI", 12, "bold"))
+                                    font=("Archivo ExtraBold", 12))
         lbl_prev_agentes.pack(anchor="w")
         tk.Label(cont_agentes, text="usuarios de agentes", bg=COLORS["card"],
-                 fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w")
+                 fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w")
 
         # -- tile Avisos --
         cont_avisos, ext_avisos = _tile("avisos", "Avisos", "bell", 2, 0)
@@ -5493,13 +5536,13 @@ class MDYCallReminderApp:
             _punto.pack()
             _punto.pack_propagate(False)
             tk.Label(_columna_punto, text=_etiqueta, bg=COLORS["card"], fg=COLORS["text_muted"],
-                     font=("Segoe UI", 7)).pack()
+                     font=("Archivo", 7)).pack()
             puntos_avisos.append(_punto)
 
         # -- tile Sistema --
         cont_sistema, ext_sistema = _tile("sistema", "Sistema", "lock", 2, 1)
         lbl_prev_sistema = tk.Label(cont_sistema, text="", bg=COLORS["card"], fg=COLORS["text_dim"],
-                                    font=("Segoe UI", 8), wraplength=180, justify="left")
+                                    font=("Archivo", 8), wraplength=180, justify="left")
         lbl_prev_sistema.pack(anchor="w")
 
         for _ext, _nombre in ((ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
@@ -5692,17 +5735,17 @@ class MDYCallReminderApp:
             btn_nueva_campana.configure(state="disabled")
         if self.rol_actual != ROL_MASTER:
             tk.Label(card, text="Solo una cuenta Master puede crear campanas nuevas.",
-                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", pady=(2, 0))
         if self.worksheet_campanas is None:
             tk.Label(card, text="Sin conexion a la hoja de campanas - el valor actual se conserva tal cual.",
-                     bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
+                     bg=COLORS["card"], fg=COLORS["warning"], font=("Archivo", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
         _refrescar()
         if valor_inicial:
             var_campana.set(valor_inicial)
         if bloqueada:
             cb_campana.configure(state="disabled")
             tk.Label(card, text="Solo puedes crear/editar cuentas de esta campana.",
-                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", pady=(2, 0))
         return var_campana
 
     def _construir_selector_multi_campanas(self, card, valores_iniciales=None):
@@ -5822,7 +5865,7 @@ class MDYCallReminderApp:
             e_clave = campo(etiqueta_clave, "")
             e_clave.configure(show="*")
             tk.Label(card, text="El agente debera cambiarla en su proximo inicio de sesion.",
-                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8), wraplength=300).pack(anchor="w", pady=(2, 0))
             tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
             valores_rol = ([ROL_AGENTE, ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER]
@@ -6453,7 +6496,7 @@ class MDYCallReminderApp:
         boton_moderno(botonera, "Editar seleccionado", editar_seleccionado, primario=True, ancho=22).pack(side="left", padx=(0, 6))
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
         tk.Label(botonera, text="Doble clic en una fila para editarla",
-                 bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(side="left", padx=12)
+                 bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(side="left", padx=12)
 
     # -------------------------------------------------
     # AGENDA
@@ -6512,11 +6555,11 @@ class MDYCallReminderApp:
         estado = {"anio": hoy.year, "mes": hoy.month, "dia_sel": None}
         nav = tk.Frame(parent, bg=BG)
         nav.pack(fill="x", padx=6, pady=(4, 2))
-        lbl_mes_anio = tk.Label(nav, text="", bg=BG, fg=FG, font=("Segoe UI", 9, "bold"))
+        lbl_mes_anio = tk.Label(nav, text="", bg=BG, fg=FG, font=("Archivo SemiBold", 9))
         lbl_mes_anio.pack(side="left", padx=(4, 0))
-        btn_next = tk.Label(nav, text=">", bg=BG, fg=ACCENT, font=("Segoe UI", 13, "bold"), cursor="hand2")
+        btn_next = tk.Label(nav, text=">", bg=BG, fg=ACCENT, font=("Archivo ExtraBold", 13), cursor="hand2")
         btn_next.pack(side="right", padx=4)
-        btn_prev = tk.Label(nav, text="<", bg=BG, fg=ACCENT, font=("Segoe UI", 13, "bold"), cursor="hand2")
+        btn_prev = tk.Label(nav, text="<", bg=BG, fg=ACCENT, font=("Archivo ExtraBold", 13), cursor="hand2")
         btn_prev.pack(side="right")
         cal_canvas = tk.Canvas(parent, height=160, bg=BG, highlightthickness=0, bd=0)
         cal_canvas.pack(fill="x", padx=6, pady=(0, 4))
@@ -6546,7 +6589,7 @@ class MDYCallReminderApp:
             for col, nombre in enumerate(NOMBRES_DIA):
                 x = col * CELL_W + CELL_W // 2
                 y = CELL_H // 2
-                cal_canvas.create_text(x, y, text=nombre, font=("Segoe UI", 7, "bold"), fill=FG_DIM)
+                cal_canvas.create_text(x, y, text=nombre, font=("Archivo SemiBold", 7), fill=FG_DIM)
             primer_dia = date(estado["anio"], estado["mes"], 1)
             offset = primer_dia.weekday()
             _, total_dias = calendar_mod.monthrange(estado["anio"], estado["mes"])
@@ -6585,7 +6628,7 @@ class MDYCallReminderApp:
                     _dibujar_rect_redondeado(cal_canvas, x1c, y1c, x2c, y2c, radio_celda,
                                              fill="", outline=ACCENT, width=2, tags=f"dia_{num}")
                 cal_canvas.create_text(xc, yc, text=str(num),
-                                       font=("Segoe UI", 8, peso), fill=color_txt, tags=f"dia_{num}")
+                                       font=("Archivo", 8, peso), fill=color_txt, tags=f"dia_{num}")
         def _dia_desde_xy(x, y):
             w = cal_canvas.winfo_width()
             h = cal_canvas.winfo_height()
@@ -6683,7 +6726,7 @@ class MDYCallReminderApp:
         insignia_icono(popup, "bell", tam_caja=44, tam_icono=20, bg_caja=COLORS["card"],
                       color_icono=COLORS["accent"], bg_exterior=BG).pack(pady=(16, 6))
         tk.Label(popup, text="Recordatorio de agenda", bg=BG, fg=COLORS["accent"],
-                 font=("Segoe UI", 13, "bold"), justify="center").pack(padx=18)
+                 font=("Archivo ExtraBold", 13), justify="center").pack(padx=18)
         fecha_evento = registro.get("_fecha_dt")
         fecha_txt = fecha_evento.strftime("%d/%m/%Y %H:%M") if fecha_evento else "?"
         tk.Label(popup, text=f"{titulo_evento(registro)}  -  {fecha_txt}",
@@ -6753,7 +6796,7 @@ class MDYCallReminderApp:
                               color_icono=COLORS["accent"], bg_exterior=BG)
         badge.pack(pady=(16, 6))
         tk.Label(dlg, text="Confirmar atencion", bg=BG, fg=COLORS["accent"],
-                 font=("Segoe UI", 13, "bold")).pack(padx=18)
+                 font=("Archivo ExtraBold", 13)).pack(padx=18)
         fecha_evento = registro.get("_fecha_dt")
         fecha_txt = fecha_evento.strftime("%d/%m/%Y %H:%M") if fecha_evento else "?"
         tk.Label(dlg, text=f"{titulo_evento(registro)}  -  {fecha_txt}",
@@ -6763,7 +6806,7 @@ class MDYCallReminderApp:
         e_tipificacion = campo_entry_moderno(dlg, ancho=38)
         e_tipificacion.pack(fill="x", padx=18, ipady=5, pady=(4, 4))
         tk.Label(dlg, text="Ingresa el codigo de tipificacion asignado a esta atencion.",
-                 bg=BG, fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", padx=18, pady=(0, 12))
+                 bg=BG, fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", padx=18, pady=(0, 12))
         lbl_estado = tk.Label(dlg, text="", bg=BG, fg=COLORS["text_dim"], font=FONT_LABEL)
         lbl_estado.pack(anchor="w", padx=18)
         def _guardar():
@@ -6829,7 +6872,7 @@ class MDYCallReminderApp:
                                      values=list(mapa_agentes.keys()), font=FONT_LABEL)
             cb_agente.pack(fill="x", ipady=4, pady=(0, 12))
             tk.Label(card, text="Este pendiente se vera como \"Priorizado\" en la vista del agente.",
-                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8),
+                     bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8),
                      wraplength=340, justify="left").pack(fill="x", pady=(0, 8))
         tk.Label(card, text="Titulo del recordatorio *", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(0, 3))
@@ -7077,7 +7120,7 @@ class MDYCallReminderApp:
                 fila_s = tk.Frame(frame_lista, bg=COLORS["card"])
                 fila_s.pack(fill="x", padx=4, pady=3)
                 tk.Label(fila_s, text=f"{s.get('Fecha y hora', '')} - {s.get('Nombre del agente', '') or s.get('Usuario', '')}",
-                         bg=COLORS["card"], fg=COLORS["text_dim"], font=("Segoe UI", 7, "bold"),
+                         bg=COLORS["card"], fg=COLORS["text_dim"], font=("Archivo SemiBold", 7),
                          anchor="w").pack(fill="x")
                 tk.Label(fila_s, text=s.get("Comentario", ""), bg=COLORS["card"], fg=COLORS["text"],
                          font=FONT_LABEL, anchor="w", justify="left", wraplength=380).pack(fill="x")
@@ -7213,7 +7256,7 @@ class MDYCallReminderApp:
         lbl_logo_header_sup.image = _logo_header_sup_ctk
         lbl_logo_header_sup.pack(side="left", padx=(16, 8), pady=8)
         tk.Label(header_marca, text="MDY Call Reminder", bg=COLORS["bg_header"], fg=COLORS["text"],
-                 font=("Segoe UI", 12, "bold")).pack(side="left", pady=8)
+                 font=("Archivo ExtraBold", 12)).pack(side="left", pady=8)
         lado_der_marca = tk.Frame(header_marca, bg=COLORS["bg_header"])
         lado_der_marca.pack(side="right", padx=14)
         iniciales_marca = (self.nombre_agente or self.usuario or "A").strip()[:1].upper()
@@ -7222,7 +7265,7 @@ class MDYCallReminderApp:
         avatar_marca.pack(side="right", padx=(8, 0))
         avatar_marca.pack_propagate(False)
         ctk.CTkLabel(avatar_marca, text=iniciales_marca, text_color=COLORS["accent_dim"],
-                     font=("Segoe UI", 11, "bold"), fg_color="transparent").place(relx=0.5, rely=0.5, anchor="center")
+                     font=("Archivo ExtraBold", 11), fg_color="transparent").place(relx=0.5, rely=0.5, anchor="center")
         tk.Label(lado_der_marca, text=f"{self.nombre_agente or self.usuario} · {self.rol_actual}",
                  bg=COLORS["bg_header"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="right")
         tk.Frame(contenido_wrap, bg=COLORS["border"], height=1).pack(fill="x", side="top")
@@ -7440,7 +7483,7 @@ class MDYCallReminderApp:
         contenido = tk.Frame(popup, bg=COLORS["warning_dim"])
         contenido.pack(fill="both", expand=True, padx=18, pady=14)
         tk.Label(contenido, text="Agente en mute", bg=COLORS["warning_dim"], fg="#FFFFFF",
-                 font=("Segoe UI", 12, "bold")).pack(anchor="w")
+                 font=("Archivo ExtraBold", 12)).pack(anchor="w")
         tk.Label(contenido, text=f"{nombre_agente or usuario} ({usuario})", bg=COLORS["warning_dim"],
                  fg="#FFF3DD", font=FONT_LABEL_BOLD, wraplength=280, justify="left").pack(anchor="w", pady=(6, 10))
         boton_moderno(contenido, "Entendido", popup.destroy, primario=True, ancho=14).pack(anchor="e")
@@ -7581,7 +7624,7 @@ class MDYCallReminderApp:
                 cont.configure(height=64)
             except Exception:
                 pass
-            lbl_val = tk.Label(inner, text="--", bg=bg_tinte, fg=fg_tinte, font=("Segoe UI", 17, "bold"))
+            lbl_val = tk.Label(inner, text="--", bg=bg_tinte, fg=fg_tinte, font=("Archivo ExtraBold", 17))
             lbl_val.pack(pady=(10, 0))
             tk.Label(inner, text=titulo, bg=bg_tinte, fg=fg_tinte, font=FONT_SMALL).pack()
             return lbl_val
@@ -7721,7 +7764,7 @@ class MDYCallReminderApp:
             for col, n in enumerate(nombres):
                 tk.Label(frame_cal_grid, text=n, bg=COLORS["card"],
                          fg=(COLORS["danger"] if col == 6 else COLORS["text_muted"]),
-                         font=("Segoe UI", 8)).grid(row=0, column=col, padx=1, pady=1)
+                         font=("Archivo", 8)).grid(row=0, column=col, padx=1, pady=1)
             for num in range(1, total_dias + 1):
                 celda = num - 1 + offset
                 fila_n = celda // 7 + 1
@@ -7736,7 +7779,7 @@ class MDYCallReminderApp:
                 if d == hoy:
                     color_txt = COLORS["accent"]
                 tk.Label(frame_cal_grid, text=str(num), bg=color_fondo, fg=color_txt,
-                         font=("Segoe UI", 8, "bold" if d == hoy else "normal"),
+                         font=("Archivo", 8, "bold" if d == hoy else "normal"),
                          width=2).grid(row=fila_n, column=col_n, padx=1, pady=1, sticky="nsew")
 
         CLAVE_PERIODO = {"Dia en curso": "dia", "Semana en curso": "semana", "Mes en curso": "mes"}
@@ -8265,7 +8308,7 @@ class MDYCallReminderApp:
         e_clave = campo("Contrasena generica inicial")
         e_clave.configure(show="*")
         tk.Label(card, text="Debera cambiarla en su primer inicio de sesion.",
-                 bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8)).pack(anchor="w", pady=(2, 0))
+                 bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w", pady=(2, 0))
         tk.Label(card, text="Rol", bg=COLORS["card"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", pady=(10, 3))
         var_rol = tk.StringVar(value=ROL_AGENTE)
@@ -8521,7 +8564,7 @@ class MDYCallReminderApp:
         dlg.grab_set()
         dlg.transient(parent_win)
         tk.Label(dlg, text="Reasignar pendiente", bg=COLORS["bg"], fg=COLORS["accent"],
-                 font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
+                 font=("Archivo ExtraBold", 13)).pack(anchor="w", padx=18, pady=(16, 4))
         fdt = registro.get("_fecha_dt")
         fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
         tk.Label(dlg, text=f"Pendiente actual: {registro.get('Usuario', '')} - {registro.get('Nombre del agente', '')}",
@@ -8539,7 +8582,7 @@ class MDYCallReminderApp:
                           state="readonly", font=FONT_LABEL)
         cb.pack(fill="x", ipady=4, pady=(4, 10))
         tk.Label(card, text="Se notificara al nuevo agente en su proxima sincronizacion (15 min).",
-                 bg=COLORS["card"], fg=COLORS["text_muted"], font=("Segoe UI", 8), wraplength=400).pack(anchor="w")
+                 bg=COLORS["card"], fg=COLORS["text_muted"], font=("Archivo", 8), wraplength=400).pack(anchor="w")
         def guardar():
             sel_txt = var_agente.get()
             nuevo_usuario = sel_txt.split(" - ")[0].strip()
@@ -8578,7 +8621,7 @@ class MDYCallReminderApp:
         fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
         color, etiqueta = clasificar_semaforo(fdt, registro.get("Status"), self.cfg)
         tk.Label(dlg, text="Detalle del pendiente", bg=COLORS["bg"], fg=COLORS["accent"],
-                 font=("Segoe UI", 13, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
+                 font=("Archivo ExtraBold", 13)).pack(anchor="w", padx=18, pady=(16, 4))
         card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
         card.pack(fill="both", expand=True, padx=18, pady=(0, 12))
         def fila_info(etiqueta_txt, valor):
@@ -8600,7 +8643,7 @@ class MDYCallReminderApp:
         f_sem.pack(fill="x", pady=(10, 0))
         tk.Frame(f_sem, bg=color, width=14, height=14).pack(side="left")
         tk.Label(f_sem, text=f"  {etiqueta}", bg=COLORS["card"], fg=color,
-                 font=("Segoe UI", 10, "bold")).pack(side="left")
+                 font=("Archivo SemiBold", 10)).pack(side="left")
         tk.Frame(dlg, bg=COLORS["border"], height=1).pack(fill="x", padx=18, pady=(10, 6))
         tk.Label(dlg, text="Seguimiento (comentarios de avance de los agentes)", bg=COLORS["bg"],
                  fg=COLORS["text_dim"], font=FONT_LABEL_BOLD, anchor="w").pack(fill="x", padx=18)
@@ -8623,7 +8666,7 @@ class MDYCallReminderApp:
                 fila_s = tk.Frame(frame_seg, bg=COLORS["card"])
                 fila_s.pack(fill="x", padx=4, pady=3)
                 tk.Label(fila_s, text=f"{s.get('Fecha y hora', '')} - {s.get('Nombre del agente', '') or s.get('Usuario', '')}",
-                         bg=COLORS["card"], fg=COLORS["text_dim"], font=("Segoe UI", 7, "bold"),
+                         bg=COLORS["card"], fg=COLORS["text_dim"], font=("Archivo SemiBold", 7),
                          anchor="w").pack(fill="x")
                 tk.Label(fila_s, text=s.get("Comentario", ""), bg=COLORS["card"], fg=COLORS["text"],
                          font=FONT_LABEL, anchor="w", justify="left", wraplength=400).pack(fill="x")
@@ -8800,12 +8843,12 @@ class MDYCallReminderApp:
                         agente_txt = f"{r.get('Usuario', '')} - {r.get('Nombre del agente', '')}"
                         tk.Label(info, text=f"{hora_txt}  -  {titulo_evento(r)}  -  {agente_txt}",
                                  bg=COLORS["card"], fg=COLORS["text"],
-                                 font=("Segoe UI", 10, "bold"), anchor="w").pack(fill="x")
+                                 font=("Archivo SemiBold", 10), anchor="w").pack(fill="x")
                         notas = _formatear_detalle_recordatorio(r).replace("\n", " | ")[:80]
                         tk.Label(info, text=notas, bg=COLORS["card"], fg=COLORS["text_dim"],
                                  font=FONT_LABEL, anchor="w", justify="left").pack(fill="x")
                         tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=color,
-                                 font=("Segoe UI", 9, "bold")).pack(side="right", padx=8)
+                                 font=("Archivo SemiBold", 9)).pack(side="right", padx=8)
                     txt = f"V:{conteo['verde']}  A:{conteo['amarillo']}  R:{conteo['rojo']}  G:{conteo['gris']}  Total: {len(todos)}"
                     lbl_resumen.config(text=txt)
                 win.after(0, pintar)
@@ -8890,6 +8933,7 @@ class MDYCallReminderApp:
 if __name__ == "__main__":
     activar_diagnostico_de_cierres()
     activar_dpi_awareness()
+    activar_fuente_archivo()
     if not UI_MODERNA_DISPONIBLE:
         _root_err = tk.Tk()
         _root_err.withdraw()
