@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.3 (rediseno premium: vista de agente)"
+APP_BUILD = "2026-09-14.4 (correccion: sombras que no estaban en el mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1869,43 +1869,6 @@ def tarjeta_redondeada(parent, bg_exterior, bg_tarjeta, radio=20, borde=None, gr
     interior = ctk.CTkFrame(contenedor, corner_radius=0, fg_color="transparent")
     interior.pack(fill="both", expand=True)
     return contenedor, interior
-
-
-def tarjeta_con_sombra(parent, bg_exterior, bg_tarjeta, radio=14, borde=None, grosor_borde=1):
-    """Como tarjeta_redondeada(), pero con una sombra suave propia detras
-    (corrida hacia abajo-derecha) para las tarjetas "flotantes" mas
-    prominentes de una pantalla - pensada para un contenedor cuyo tamano
-    lo define SU PROPIO padre (ej. una celda de grid con sticky="nsew", o
-    un .pack(fill="both", expand=True)), no el contenido de adentro: el
-    tamano final se sincroniza via <Configure> del 'exterior' devuelto
-    (mismo patron ya probado en _tile(), del panel de configuracion,
-    necesario porque CTkFrame no acepta un tamano relativo por .place()
-    como los Frame nativos de Tk). Devuelve (exterior, card_ext,
-    interior): geometry-manageá 'exterior' (pack/grid) y empacá el
-    contenido en 'interior', igual que con tarjeta_redondeada()."""
-    margen_sombra = 4
-    exterior = tk.Frame(parent, bg=bg_exterior)
-    color_sombra = _mezclar_color(bg_exterior, "#000000", 0.14)
-    sombra = ctk.CTkFrame(exterior, corner_radius=radio, fg_color=color_sombra,
-                          border_width=0, bg_color=bg_exterior)
-    sombra.place(x=margen_sombra, y=margen_sombra + 1)
-    card_ext, interior = tarjeta_redondeada(exterior, bg_exterior, bg_tarjeta, radio=radio,
-                                            borde=borde, grosor_borde=grosor_borde)
-    card_ext.pack_propagate(False)
-    card_ext.place(x=0, y=0)
-
-    def _reajustar(_evento=None):
-        ancho_total = exterior.winfo_width()
-        alto_total = exterior.winfo_height()
-        if ancho_total <= margen_sombra or alto_total <= margen_sombra + 1:
-            return
-        try:
-            sombra.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
-            card_ext.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
-        except Exception:
-            pass
-    exterior.bind("<Configure>", _reajustar)
-    return exterior, card_ext, interior
 
 
 def fila_borde_solido(parent, fg_color, border_color, border_width=2, bg_exterior=None):
@@ -3896,10 +3859,11 @@ class MDYCallReminderApp:
                       color_icono=COLORS["accent"], bg_exterior=COLORS["bg"]).pack(side="left")
         tk.Label(cab_preview_col0, text=" Vista previa bitacora",
                  bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_LABEL_BOLD).pack(side="left")
-        preview_ext_col0, preview_canvas_col0, preview_inner_col0 = tarjeta_con_sombra(
+        # Sin sombra, mismo motivo que las otras 2 columnas.
+        preview_canvas_col0, preview_inner_col0 = tarjeta_redondeada(
             col0, COLORS["bg"], COLORS["card"], radio=14,
             borde=COLORS["border"], grosor_borde=1)
-        preview_ext_col0.pack(fill="both", expand=True, padx=6, pady=(0, 4))
+        preview_canvas_col0.pack(fill="both", expand=True, padx=6, pady=(0, 4))
         self.texto_preview_bitacora = tk.Text(
             preview_inner_col0, bg=COLORS["card"], fg=COLORS["text_dim"],
             insertbackground=COLORS["text_dim"], relief="flat", wrap="word",
@@ -3910,9 +3874,13 @@ class MDYCallReminderApp:
         # ----- COLUMNA CENTRAL: llamada actual + datos del cliente -----
         col_c_ext = tk.Frame(body, bg=COLORS["bg"])
         col_c_ext.grid(row=0, column=1, sticky="nsew", padx=8, pady=12)
-        col_c_shadow_ext, col_c_canvas, colc = tarjeta_con_sombra(
+        # Sin sombra: el mockup de referencia muestra esta columna como un
+        # panel chato (solo fondo blanco), sin tarjeta flotante - una
+        # sombra aca fue un error de una vuelta anterior (se agrego por
+        # "prolijidad" propia, sin chequear contra el mockup real).
+        col_c_canvas, colc = tarjeta_redondeada(
             col_c_ext, COLORS["bg"], COLORS["card"], radio=14, borde=COLORS["border_light"], grosor_borde=1)
-        col_c_shadow_ext.pack(fill="both", expand=True)
+        col_c_canvas.pack(fill="both", expand=True)
 
         tk.Label(colc, text="LLAMADA ACTUAL", bg=COLORS["card"],
                  fg=COLORS["text_muted"], font=FONT_BADGE).pack(pady=(14, 0))
@@ -4019,9 +3987,10 @@ class MDYCallReminderApp:
         # ----- COLUMNA DERECHA: secciones colapsables -----
         col3_outer = tk.Frame(body, bg=COLORS["bg"], padx=10, pady=12)
         col3_outer.grid(row=0, column=2, sticky="nsew")
-        col3_shadow_ext, col3_canvas, col3 = tarjeta_con_sombra(
+        # Sin sombra, mismo motivo que la columna central de mas arriba.
+        col3_canvas, col3 = tarjeta_redondeada(
             col3_outer, COLORS["bg"], COLORS["card"], radio=14, borde=COLORS["border"], grosor_borde=1)
-        col3_shadow_ext.pack(fill="both", expand=True)
+        col3_canvas.pack(fill="both", expand=True)
         col3 = ctk.CTkScrollableFrame(col3, fg_color=COLORS["card"], corner_radius=16,
                                       scrollbar_button_color=COLORS["border_light"])
         col3.pack(fill="both", expand=True, padx=2, pady=2)
@@ -5252,25 +5221,24 @@ class MDYCallReminderApp:
                 _vincular_click(hijo, nombre)
 
         def _tile(nombre, titulo, icono, fila, columna):
-            """Tarjeta de la grilla de "Estado actual", rediseñada para que
-            se sienta como un boton fisico de verdad en vez de un bloque de
-            color plano: esquinas redondeadas + una sombra propia detras
-            (corrida hacia abajo-derecha) + un bisel de 2px encima (mas
-            claro arriba, mas oscuro abajo) que da sensacion de volumen.
-            Mismo truco de piezas superpuestas con .place() que
-            boton_moderno(), en proporcion al tamano final de la celda de
-            la grilla (asi la columna sigue repartiendose en partes iguales
-            entre ambas tarjetas de cada fila, gracias a uniform="tile")."""
+            """Tarjeta de la grilla de "Estado actual" - replica el mockup
+            de referencia exactamente: chata en reposo (solo el borde
+            sutil de tarjeta_redondeada, sin sombra ni relieve), y una
+            sombra suave aparece SOLO al pasar el mouse por encima
+            (equivalente al "box-shadow ... ; style-hover" del mockup -
+            una vuelta anterior le habia puesto sombra y bisel
+            permanentes, sin chequear contra el mockup real)."""
             alto_tile = 96
-            radio_tile = 16
+            radio_tile = 14
             margen_sombra = 3
             exterior = tk.Frame(rejilla, bg=COLORS["bg_panel"], height=alto_tile)
             exterior.grid(row=fila, column=columna, padx=6, pady=6, sticky="nsew")
 
-            color_sombra = _mezclar_color(COLORS["bg_panel"], "#000000", 0.22)
+            color_sombra = _mezclar_color(COLORS["bg_panel"], "#000000", 0.16)
             sombra = ctk.CTkFrame(exterior, corner_radius=radio_tile, fg_color=color_sombra,
                                   border_width=0, bg_color=COLORS["bg_panel"])
-            sombra.place(x=margen_sombra, y=margen_sombra + 1)
+            # La sombra no se coloca todavia - solo se muestra en el hover
+            # (mas abajo), como el box-shadow del mockup.
 
             card_ext, card = tarjeta_redondeada(exterior, COLORS["bg_panel"], COLORS["card"], radio=radio_tile)
             # Sin esto, el tamano de card_ext se recalcula solo a partir de
@@ -5294,17 +5262,16 @@ class MDYCallReminderApp:
                     return
                 try:
                     _sombra.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
-                    _card_ext.configure(width=ancho_total - margen_sombra, height=alto_total - (margen_sombra + 1))
+                    _card_ext.configure(width=ancho_total, height=alto_total)
                 except Exception:
                     pass
             exterior.bind("<Configure>", _reajustar_tile)
 
-            franja_luz = tk.Frame(card, bg=_mezclar_color(COLORS["card"], "#FFFFFF", 0.35))
-            franja_luz.place(relx=0, x=radio_tile, rely=0, y=2,
-                            relwidth=1.0, width=-(2 * radio_tile), height=2)
-            franja_sombra_int = tk.Frame(card, bg=_mezclar_color(COLORS["card"], "#000000", 0.12))
-            franja_sombra_int.place(relx=0, x=radio_tile, rely=1.0, y=-3,
-                                   relwidth=1.0, width=-(2 * radio_tile), height=2)
+            def _al_entrar_tile(_e=None):
+                sombra.place(x=margen_sombra, y=margen_sombra + 1)
+                card_ext.lift()
+            def _al_salir_tile(_e=None):
+                sombra.place_forget()
 
             cab = tk.Frame(card, bg=COLORS["card"])
             cab.pack(fill="x", padx=12, pady=(12, 2))
@@ -5314,6 +5281,22 @@ class MDYCallReminderApp:
                      font=("Segoe UI", 10, "bold")).pack(side="left", padx=6)
             contenido = tk.Frame(card, bg=COLORS["card"], padx=12, pady=2)
             contenido.pack(fill="both", expand=True, pady=(0, 10))
+
+            # El hover hay que atarlo a CADA widget de adentro (icono,
+            # titulo, contenido y lo que el llamador le agregue despues) -
+            # si no, "entrar"/"salir" de un hijo dispara Leave/Enter en el
+            # padre y la sombra titila. Se demora un tick para que ya
+            # existan los widgets que el llamador agrega a "contenido"
+            # DESPUES de que esta funcion retorne.
+            def _atar_hover_recursivo():
+                def _atar(widget):
+                    widget.bind("<Enter>", _al_entrar_tile, add="+")
+                    widget.bind("<Leave>", _al_salir_tile, add="+")
+                    for hijo in widget.winfo_children():
+                        _atar(hijo)
+                _atar(card_ext)
+            panel.after(80, _atar_hover_recursivo)
+
             return contenido, card_ext
 
         # -- tile Alertas --
