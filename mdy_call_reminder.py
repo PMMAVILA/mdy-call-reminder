@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.10 (popup de alerta blanco con franja superior, calcado del mockup)"
+APP_BUILD = "2026-09-14.11 (panel de Configuracion calcado del mockup: tarjetas unificadas, iconos y colores)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -5047,20 +5047,20 @@ class MDYCallReminderApp:
         vista_grid = tk.Frame(contenedor, bg=COLORS["bg_panel"])
         vista_detalle = tk.Frame(contenedor, bg=COLORS["bg_panel"])
 
-        def tarjeta(parent, titulo_seccion, icono="settings"):
+        def tarjeta(parent):
+            """Tarjeta blanca con borde sutil para agrupar los campos de una
+            categoria. El mockup no le pone NINGUN encabezado interno
+            (icono+titulo) a estas cajas - ese rol ya lo cumple el titulo
+            de la pantalla (icono+nombre de categoria, justo arriba de la
+            tarjeta via barra_volver) - antes cada tarjeta repetia su
+            propio icono+titulo adentro, algo que el mockup no hace en
+            ningun caso."""
             wrap = tk.Frame(parent, bg=COLORS["bg_panel"])
             wrap.pack(fill="x", padx=18, pady=(6, 4))
-            card_ext, card = tarjeta_redondeada(wrap, COLORS["bg_panel"], COLORS["card"], radio=16)
+            card_ext, card = tarjeta_redondeada(wrap, COLORS["bg_panel"], COLORS["card"], radio=14)
             card_ext.pack(fill="x")
-            cab = tk.Frame(card, bg=COLORS["card"])
-            cab.pack(fill="x", padx=16, pady=(14, 4))
-            insignia_icono(cab, icono, tam_caja=26, tam_icono=15, bg_caja=COLORS["accent_dark"],
-                          color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
-            tk.Label(cab, text=titulo_seccion, bg=COLORS["card"], fg=COLORS["text"],
-                     font=FONT_LABEL_BOLD).pack(side="left", padx=8)
-            interior = tk.Frame(card, bg=COLORS["card"], padx=16, pady=8)
+            interior = tk.Frame(card, bg=COLORS["card"], padx=16, pady=14)
             interior.pack(fill="x")
-            tk.Frame(card, bg=COLORS["card"], height=10).pack(fill="x", side="bottom")
             def _fijar_altura(_e=None):
                 card.update_idletasks()
                 try:
@@ -5069,6 +5069,12 @@ class MDYCallReminderApp:
                     pass
             interior.bind("<Configure>", _fijar_altura)
             return interior
+        def divisor(card):
+            """Linea fina que separa 2 grupos de campos DENTRO de la misma
+            tarjeta (el mockup usa esto, por ejemplo, entre los tiempos de
+            alerta normales y los de mute de "Alertas" - antes esos 2
+            grupos vivian en 2 tarjetas separadas en vez de una sola)."""
+            tk.Frame(card, bg=COLORS["card_alt"], height=1).pack(fill="x", pady=(6, 8))
         def fila_numero(card, etiqueta, valor_actual):
             tk.Label(card, text=etiqueta, bg=COLORS["card"], fg=COLORS["text_dim"],
                      font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
@@ -5134,28 +5140,31 @@ class MDYCallReminderApp:
             return max(1, min(n_barras, round(1 + ratio * (n_barras - 1))))
 
         # ---- categoria: ALERTAS ----
+        # El mockup muestra esto como UNA sola tarjeta con un divisor fino
+        # entre los tiempos normales y los de mute - antes eran 2 tarjetas
+        # separadas, cada una con su propio encabezado repetido.
         cat_alertas = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        card_tiempos = tarjeta(cat_alertas, "TIEMPOS DE ALERTA", icono="clock")
+        card_tiempos = tarjeta(cat_alertas)
         e_primera = fila_numero(card_tiempos, "Primera alerta (segundos)", self.cfg["primera_alerta_seg"])
         e_critico = fila_numero(card_tiempos, "Tiempo critico (segundos)", self.cfg["tiempo_critico_seg"])
         e_loop_critico = fila_numero(card_tiempos, "Repetir alerta critica cada (segundos)",
                                      self.cfg.get("loop_alerta_critica_seg", 30))
         e_gracia = fila_numero(card_tiempos, "Espera antes de empezar a contar (segundos)",
                                self.cfg.get("tiempo_espera_inicio_conteo", 10))
-        card_tiempos_mute = tarjeta(cat_alertas, "TIEMPOS DE ALERTA DE MUTE", icono="clock")
-        e_mute_primera = fila_numero(card_tiempos_mute, "Primera alerta (segundos)",
+        divisor(card_tiempos)
+        e_mute_primera = fila_numero(card_tiempos, "Primera alerta de mute (segundos)",
                                      self.cfg.get("mute_primera_alerta_seg", 120))
-        e_mute_critico = fila_numero(card_tiempos_mute, "Tiempo critico (segundos)",
+        e_mute_critico = fila_numero(card_tiempos, "Tiempo critico de mute (segundos)",
                                      self.cfg.get("mute_tiempo_critico_seg", 300))
-        e_mute_loop = fila_numero(card_tiempos_mute, "Repetir alerta critica cada (segundos)",
+        e_mute_loop = fila_numero(card_tiempos, "Repetir alerta critica de mute cada (segundos)",
                                   self.cfg.get("mute_loop_alerta_critica_seg", 15))
         if not PYCAW_AVAILABLE:
-            tk.Label(card_tiempos_mute, text="Falta instalar pycaw/comtypes: la deteccion de mute esta desactivada.",
+            tk.Label(card_tiempos, text="Falta instalar pycaw/comtypes: la deteccion de mute esta desactivada.",
                      bg=COLORS["card"], fg=COLORS["warning"], font=("Segoe UI", 8), wraplength=460).pack(anchor="w", pady=(6, 0))
 
         # ---- categoria: VOZ ----
         cat_voz = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        card_sensibilidad = tarjeta(cat_voz, "DETECCION DE VOZ", icono="phone")
+        card_sensibilidad = tarjeta(cat_voz)
         ctrl_sensibilidad_agente = fila_sensibilidad(
             card_sensibilidad, "Sensibilidad de voz del agente (microfono)",
             self.cfg.get("umbral_silencio", 0.012))
@@ -5168,14 +5177,14 @@ class MDYCallReminderApp:
 
         # ---- categoria: SEMAFORO ----
         cat_semaforo = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        card_semaforo = tarjeta(cat_semaforo, "SEMAFORO DE PENDIENTES", icono="alert")
+        card_semaforo = tarjeta(cat_semaforo)
         e_verde = fila_numero(card_semaforo, "Verde: falta mas de (minutos)", self.cfg.get("semaforo_verde_min", 30))
         e_amarillo = fila_numero(card_semaforo, "Amarillo: falta mas de (minutos, 0 = solo rojo si vencio)",
                                  self.cfg.get("semaforo_amarillo_min", 0))
 
         # ---- categoria: AGENTES ----
         cat_agentes = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        card_agentes = tarjeta(cat_agentes, "AGENTES", icono="user")
+        card_agentes = tarjeta(cat_agentes)
         tk.Label(card_agentes, text="Crea, edita o elimina los usuarios de los agentes.",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 10))
         boton_moderno(card_agentes, "Gestionar agentes", self.abrir_gestion_agentes,
@@ -5186,14 +5195,17 @@ class MDYCallReminderApp:
 
         # ---- categoria: AVISOS ----
         cat_avisos = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        card_notif = tarjeta(cat_avisos, "NOTIFICACIONES", icono="bell")
+        card_notif = tarjeta(cat_avisos)
         var_popup = fila_check(card_notif, "Mensaje pop-up activado", self.cfg["popup_activado"])
         var_sonido = fila_check(card_notif, "Sonido activado", self.cfg["sonido_activado"])
         var_vibracion = fila_check(card_notif, "Vibracion activada", self.cfg["vibracion_activada"])
 
         # ---- categoria: SISTEMA ----
+        # El mockup tambien muestra esto como UNA sola tarjeta (proceso +
+        # ventana permitida + inicio automatico apilados, sin divisores
+        # entre ellos) - antes eran 3 tarjetas separadas.
         cat_sistema = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
-        card_proceso = tarjeta(cat_sistema, "PROCESO A MONITOREAR")
+        card_proceso = tarjeta(cat_sistema)
         tk.Label(card_proceso, text="Selecciona de la lista de procesos en ejecucion",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         procesos_disponibles = listar_procesos_activos()
@@ -5236,7 +5248,7 @@ class MDYCallReminderApp:
         boton_moderno(card_proceso, "Detectar usando el microfono ahora",
                      detectar_proceso_por_microfono, primario=True, ancho=30,
                      icono="phone").pack(fill="x", pady=(4, 2))
-        card_url = tarjeta(cat_sistema, "PAGINA O VENTANA PERMITIDA")
+        card_url = card_proceso
         tk.Label(card_url, text="Selecciona de las ventanas abiertas actualmente",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL).pack(anchor="w", pady=(8, 3))
         ventanas_disponibles = listar_titulos_ventana()
@@ -5247,7 +5259,7 @@ class MDYCallReminderApp:
         def refrescar_ventanas():
             combo_url["values"] = listar_titulos_ventana()
         boton_moderno(card_url, "Actualizar lista", refrescar_ventanas, primario=False, ancho=18).pack(anchor="e", pady=(2, 4))
-        card_admin = tarjeta(cat_sistema, "INICIO AUTOMATICO")
+        card_admin = card_proceso
         tk.Label(card_admin, text="El acceso de administrador ya no usa un usuario/clave local: "
                  "se valida contra una cuenta con rol Ejecutivo de la hoja de agentes.",
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 6))
@@ -5274,21 +5286,37 @@ class MDYCallReminderApp:
             "alertas": "Alertas", "voz": "Deteccion de voz", "semaforo": "Semaforo de pendientes",
             "agentes": "Agentes", "avisos": "Notificaciones", "sistema": "Sistema",
         }
+        # Mismos iconos que ya usa cada tarjeta de la grilla "Estado
+        # actual" - el mockup pone este mismo icono, en color de acento y
+        # SIN caja, junto al titulo de cada vista de detalle.
+        iconos_categoria = {
+            "alertas": "clock", "voz": "phone", "semaforo": "alert",
+            "agentes": "user", "avisos": "bell", "sistema": "lock",
+        }
 
         def mostrar_grid():
             _actualizar_previsualizaciones()
             vista_detalle.pack_forget()
             vista_grid.pack(fill="both", expand=True)
 
+        def _fijar_titulo_categoria(nombre):
+            etiqueta_volver_titulo.configure(text=titulos_categoria[nombre])
+            nueva_img = ctk_icono(iconos_categoria[nombre], COLORS["accent"], 16)
+            lbl_icono_titulo_cat.configure(image=nueva_img)
+            lbl_icono_titulo_cat.image = nueva_img
+
         def mostrar_categoria(nombre):
             vista_grid.pack_forget()
             for marco in marcos_categoria.values():
                 marco.pack_forget()
-            etiqueta_volver_titulo.configure(text=titulos_categoria[nombre])
+            _fijar_titulo_categoria(nombre)
             marcos_categoria[nombre].pack(fill="both", expand=True)
             vista_detalle.pack(fill="both", expand=True)
             canvas_scroll.yview_moveto(0)
 
+        # El mockup pone el boton "< Volver" y la fila de icono+titulo de
+        # la categoria en 2 filas separadas (una debajo de la otra), no
+        # una al lado de la otra como estaban antes.
         barra_volver = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
         barra_volver.pack(fill="x", padx=18, pady=(14, 6))
         if not solo_categoria:
@@ -5296,10 +5324,19 @@ class MDYCallReminderApp:
             # volver - esta es la unica categoria visible, asi que no
             # tiene sentido un boton "< Volver" que le mostraria al
             # Agente el resto de las categorias que no deberia ver.
-            boton_moderno(barra_volver, "< Volver", mostrar_grid, primario=False, ancho=10).pack(side="left")
-        etiqueta_volver_titulo = tk.Label(barra_volver, text="", bg=COLORS["bg_panel"], fg=COLORS["text"],
+            fila_volver = tk.Frame(barra_volver, bg=COLORS["bg_panel"])
+            fila_volver.pack(fill="x", pady=(0, 8))
+            boton_moderno(fila_volver, "< Volver", mostrar_grid, primario=False, ancho=10).pack(side="left")
+        fila_titulo_cat = tk.Frame(barra_volver, bg=COLORS["bg_panel"])
+        fila_titulo_cat.pack(fill="x")
+        _icono_titulo_cat_ctk = ctk_icono("settings", COLORS["accent"], 16)
+        lbl_icono_titulo_cat = ctk.CTkLabel(fila_titulo_cat, image=_icono_titulo_cat_ctk, text="",
+                                            fg_color="transparent", bg_color=COLORS["bg_panel"])
+        lbl_icono_titulo_cat.image = _icono_titulo_cat_ctk
+        lbl_icono_titulo_cat.pack(side="left", padx=(0, 8))
+        etiqueta_volver_titulo = tk.Label(fila_titulo_cat, text="", bg=COLORS["bg_panel"], fg=COLORS["text"],
                                           font=FONT_LABEL_BOLD)
-        etiqueta_volver_titulo.pack(side="left", padx=(10 if not solo_categoria else 0, 0))
+        etiqueta_volver_titulo.pack(side="left")
 
         def _vincular_click(widget, nombre):
             def _click(_e=None, n=nombre):
@@ -5367,7 +5404,9 @@ class MDYCallReminderApp:
 
             cab = tk.Frame(card, bg=COLORS["card"])
             cab.pack(fill="x", padx=12, pady=(12, 2))
-            insignia_icono(cab, icono, tam_caja=24, tam_icono=14, bg_caja=COLORS["accent_dark"],
+            # 34px/radio10/fondo card_alt: calca exacto el icono de las
+            # tarjetas cfgCards del mockup (antes 24px con fondo accent_dark).
+            insignia_icono(cab, icono, tam_caja=34, tam_icono=17, bg_caja=COLORS["card_alt"],
                           color_icono=COLORS["accent"], bg_exterior=COLORS["card"]).pack(side="left")
             tk.Label(cab, text=titulo, bg=COLORS["card"], fg=COLORS["text"],
                      font=("Segoe UI", 10, "bold")).pack(side="left", padx=6)
@@ -5420,8 +5459,11 @@ class MDYCallReminderApp:
             _punto = tk.Frame(fila_puntos_semaforo, bg=_color, width=14, height=14)
             _punto.pack(side="left", padx=2)
             _punto.pack_propagate(False)
+        # El mockup pinta el valor de "Semaforo" en text_dim (#5C8B71), no
+        # text_muted (#8AA898) - la unica tarjeta cuyo valueColor no es el
+        # verde de acento.
         lbl_prev_semaforo = tk.Label(cont_semaforo, text="", bg=COLORS["card"],
-                                     fg=COLORS["text_muted"], font=("Segoe UI", 8))
+                                     fg=COLORS["text_dim"], font=("Segoe UI", 8))
         lbl_prev_semaforo.pack(anchor="w")
 
         # -- tile Agentes --
@@ -5505,7 +5547,7 @@ class MDYCallReminderApp:
                                if not solo_categoria else {solo_categoria})
 
         if solo_categoria:
-            etiqueta_volver_titulo.configure(text=titulos_categoria.get(solo_categoria, solo_categoria))
+            _fijar_titulo_categoria(solo_categoria)
             marcos_categoria[solo_categoria].pack(fill="both", expand=True)
             vista_detalle.pack(fill="both", expand=True)
         else:
@@ -5551,10 +5593,17 @@ class MDYCallReminderApp:
             messagebox.showinfo("Configuracion", "Cambios guardados correctamente.")
             canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
-        footer = tk.Frame(panel, bg=COLORS["status_bar"], height=58)
+        # El mockup pinta este pie blanco con un borde superior sutil
+        # (padding:16px 28px;border-top:1px solid #DCE7DE;background:#fff)
+        # - antes tenia fondo #EDF3EE y sin borde. El orden de pack()
+        # importa: el footer va primero (queda al borde inferior) y la
+        # linea de borde se empaca despues, tambien "bottom", para que
+        # quede apilada arriba del footer (su "border-top").
+        footer = tk.Frame(panel, bg=COLORS["card"], height=58)
         footer.pack(fill="x", side="bottom")
         footer.pack_propagate(False)
         boton_moderno(footer, "Guardar configuracion", guardar, primario=True, ancho=30, icono="check").pack(pady=11, padx=20, fill="x")
+        tk.Frame(panel, bg=COLORS["border"], height=1).pack(fill="x", side="bottom")
         def _al_cerrar():
             canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
