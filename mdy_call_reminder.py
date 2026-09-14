@@ -58,6 +58,7 @@ import platform
 import math
 import faulthandler
 import atexit
+import gc
 import numpy as np
 import sounddevice as sd
 import gspread
@@ -314,7 +315,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.20 (encontrada la causa real: el pie de 3 ventanas media menos que el boton con sombra)"
+APP_BUILD = "2026-09-14.21 (fix crash: access violation liberando un objeto COM de audio desde otro hilo)"
 
 
 SCOPES = [
@@ -1001,6 +1002,40 @@ def listar_titulos_ventana():
 
 
 _HILOS_COM_INICIALIZADOS = set()
+
+
+def _mitigar_crash_com_multihilo():
+    """Access violation reportado en produccion (mdy_crash.log): un objeto
+    COM de pycaw/comtypes (creado y valido en el hilo del monitor de audio,
+    el UNICO con su apartamento STA inicializado - ver
+    _asegurar_com_inicializado) terminaba liberandose (Release()) desde un
+    hilo totalmente distinto (el de 'actualizar_estado_en_vivo', ni
+    siquiera relacionado con audio), durante una recoleccion de basura
+    CICLICA - segun el propio volcado, la excepcion ocurrio dentro de
+    __del__/Release() con "Garbage-collecting" como primera linea.
+
+    La recoleccion ciclica de Python NO respeta que hilo "es dueno" de un
+    objeto: corre quien sea que dispare el umbral de asignaciones en ese
+    momento (el candidato tipico: los propios objetos POINTER(...) de
+    comtypes, que por como cachean su tabla de metodos internamente pueden
+    terminar en un ciclo de referencias en vez de liberarse por conteo de
+    referencias simple e inmediato). Liberar una interfaz COM STA desde un
+    hilo que nunca llamo CoInitialize para ESE apartamento es memoria
+    invalida -> access violation.
+
+    Mitigacion de 2 partes (no hay forma de evitar el 100% de los ciclos
+    que arma comtypes por dentro, asi que se ataca el "cuando" en vez del
+    "que"):
+    1. Se desactiva el recolector ciclico automatico (corre en cualquier
+       hilo, sin aviso) - de ahora en mas la basura ciclica SOLO se barre
+       cuando el propio codigo llama gc.collect() explicitamente.
+    2. gc.collect() se sigue llamando a mano, pero solo desde hilos
+       "seguros" elegidos a proposito: el propio hilo de MonitorAudio._loop
+       (el dueno real de los objetos COM, periodicamente y antes de
+       CoUninitialize) y el hilo principal de Tk (para que los ciclos
+       comunes de la UI - closures de widgets, dialogos reconstruidos -
+       no se acumulen sin limite durante un turno de varias horas)."""
+    gc.disable()
 
 
 def _asegurar_com_inicializado():
@@ -2786,11 +2821,31 @@ class MonitorAudio:
 
                     if self.on_procesos_mic and contador_bloques % pasos_para_chequeo_proceso_mic == 0:
                         self.on_procesos_mic(procesos_usando_microfono())
+                    if PYCAW_AVAILABLE and contador_bloques % pasos_para_chequeo_proceso_mic == 0:
+                        # gc.collect() manual, aca a proposito: es EL hilo
+                        # dueno del apartamento COM (unico con CoInitialize
+                        # llamado para el, ver _asegurar_com_inicializado),
+                        # asi que cualquier objeto COM que haya quedado en
+                        # un ciclo de referencias (comun en como comtypes
+                        # cachea sus punteros por dentro) se libera ACA, en
+                        # el hilo correcto - con el recolector automatico
+                        # desactivado (ver _mitigar_crash_com_multihilo),
+                        # sin este barrido periodico esos ciclos jamas se
+                        # liberarian solos y quedarian esperando a que
+                        # CUALQUIER otro hilo dispare una recoleccion mas
+                        # adelante (la causa real del access violation
+                        # reportado en produccion).
+                        gc.collect()
         except Exception as e:
             print("Error en monitor de audio:", e)
         finally:
             self._cache_endpoints_mute.clear()
             if PYCAW_AVAILABLE:
+                # Barrido final ANTES de CoUninitialize: si quedo algun
+                # objeto COM enganchado en un ciclo justo al salir del
+                # bucle, que se libere aca (hilo correcto, apartamento
+                # todavia inicializado) y no despues de CoUninitialize.
+                gc.collect()
                 tid = threading.get_ident()
                 if tid in _HILOS_COM_INICIALIZADOS:
                     try:
@@ -9242,13 +9297,30 @@ class MDYCallReminderApp:
         self.tray_icon = pystray.Icon("mdy_call_reminder", crear_imagen(), "MDY Call Reminder", menu)
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
 
+    def _ciclo_gc_manual(self):
+        """Con el recolector ciclico automatico desactivado (ver
+        _mitigar_crash_com_multihilo), los ciclos de referencias comunes de
+        una app Tk (closures de botones/dialogos que se reconstruyen todo
+        el tiempo: Configuracion, Agenda, Gestion de agentes, etc.) ya no
+        se barren solos - sin este barrido periodico la memoria creceria
+        sin limite a lo largo de un turno de varias horas. Corre en el
+        hilo principal (dueno de todos los widgets de Tk) cada 2 minutos."""
+        try:
+            gc.collect()
+        except Exception:
+            pass
+        if hasattr(self, "root") and self.root.winfo_exists():
+            self.root.after(120000, self._ciclo_gc_manual)
+
     def run(self):
         configurar_autoarranque(self.cfg.get("autoarranque", True))
+        self._ciclo_gc_manual()
         self.root.mainloop()
 
 
 if __name__ == "__main__":
     activar_diagnostico_de_cierres()
+    _mitigar_crash_com_multihilo()
     activar_dpi_awareness()
     activar_fuente_archivo()
     if not UI_MODERNA_DISPONIBLE:
