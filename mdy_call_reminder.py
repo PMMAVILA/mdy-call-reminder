@@ -314,7 +314,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.17 (se saca el guardado local en .txt de la bitacora, solo queda Google Sheets)"
+APP_BUILD = "2026-09-14.18 (ventanas emergentes se autoajustan al contenido real, ya no quedan botones cortados)"
 
 
 SCOPES = [
@@ -2134,6 +2134,15 @@ def enlace_texto(parent, text, command):
 
 ALTURA_BARRA_TITULO_PROPIA = 34
 
+# Alto del contenido del login (todo dentro de "marco": logo, tarjeta de
+# campos, enlaces y version) SIN contar la barra de titulo propia - antes
+# era 540, un numero calzado casi al limite exacto de lo que el contenido
+# real pide (~541px en este entorno) que dejaba el pie de la pantalla
+# (enlaces + version) apiñado/cortado ante la minima diferencia de metricas
+# de fuente o escalado de DPI, sin forma de arreglarlo a mano porque la
+# ventana no es redimensionable.
+ALTURA_LOGIN = 580
+
 
 def _quitar_barra_titulo_nativa(win):
     """Le saca a la ventana la barra de titulo nativa de Windows (icono,
@@ -2436,6 +2445,52 @@ def configurar_ventana(win, ancho, alto, ancho_min=None, alto_min=None,
     except Exception:
         bg_ventana = None
     _construir_barra_titulo_propia(win, win.title(), bg=bg_ventana)
+
+
+def _finalizar_tamano_ventana(win, centrar_en=None, ancho_fijo=None):
+    """Reajusta la ventana a su tamano REAL de contenido, despues de
+    armar TODO (incluidos los botones del pie) - configurar_ventana() fija
+    un tamano 'a ojo' ANTES de construir el contenido (lo necesita para
+    armar la barra de titulo propia), asi que si el contenido real
+    termina pidiendo mas alto que ese numero fijo (una tabla con varias
+    columnas, un formulario largo), antes quedaba con los botones de
+    abajo cortados o amontonados - y agrandar la ventana a mano no
+    arreglaba nada porque el contenido interno seguia empacado igual.
+
+    Pensada para dialogos de contenido "chato" (formularios, tablas con
+    ttk.Treeview(height=N) que ya de por si limitan cuanto piden) - NO
+    llamar en pantallas con scroll interno propio (un tk.Canvas
+    scrolleable de alto variable: Configuracion, Aplicar configuracion
+    masiva, Semaforo de campana), porque ahi el "tamano real" del
+    contenido es intencionalmente mas alto que la ventana (para eso
+    esta el scroll) y esto lo shrinkearia mal.
+
+    ancho_fijo: si se da, no se toca el ancho (solo el alto) - util para
+    ventanas cuyo ancho es una eleccion de diseno (ej. el login), no algo
+    que deba salir de sumar el ancho de los hijos."""
+    try:
+        win.update_idletasks()
+        ancho_req = ancho_fijo if ancho_fijo is not None else win.winfo_reqwidth()
+        alto_req = win.winfo_reqheight()
+        pantalla_w = win.winfo_screenwidth()
+        pantalla_h = win.winfo_screenheight()
+        ancho_final = min(ancho_req, int(pantalla_w * 0.92))
+        alto_final = min(alto_req, int(pantalla_h * 0.92))
+        if centrar_en is not None:
+            ref_x = centrar_en.winfo_rootx()
+            ref_y = centrar_en.winfo_rooty()
+            ref_w = centrar_en.winfo_width()
+            ref_h = centrar_en.winfo_height()
+            pos_x = ref_x + (ref_w - ancho_final) // 2
+            pos_y = ref_y + (ref_h - alto_final) // 2
+        else:
+            pos_x = (pantalla_w - ancho_final) // 2
+            pos_y = (pantalla_h - alto_final) // 2
+        pos_x = max(0, pos_x)
+        pos_y = max(0, pos_y)
+        win.geometry(f"{ancho_final}x{alto_final}+{pos_x}+{pos_y}")
+    except Exception:
+        pass
 
 
 def encabezado_ventana(parent, icono, titulo, subtitulo=None, bg=None):
@@ -3406,7 +3461,13 @@ class MDYCallReminderApp:
         self.root = tk.Tk()
         self.root.report_callback_exception = self._log_excepcion_callback_tk
         self.root.title("MDY CALL REMINDER")
-        self.root.geometry(f"480x{540 + ALTURA_BARRA_TITULO_PROPIA}")
+        # 540 -> ALTURA_LOGIN: el contenido real del login (logo, tarjeta de
+        # campos, enlaces y version) pide ~541px en este entorno, practicamente
+        # SIN margen contra el 540 declarado - una diferencia minima de
+        # metricas de fuente/DPI en Windows alcanza para que se vea apiñado
+        # abajo (el reporte original), y como esta ventana no es
+        # redimensionable, el usuario no puede arreglarlo a mano.
+        self.root.geometry(f"480x{ALTURA_LOGIN + ALTURA_BARRA_TITULO_PROPIA}")
         self.root.resizable(False, False)
         self.root.configure(bg=COLORS["bg"])
         self._configurar_icono_ventana()
@@ -3802,7 +3863,7 @@ class MDYCallReminderApp:
         self.entry_usuario = campo_entry_moderno(interior, ancho=32, sin_borde=True)
         self.entry_usuario.pack(fill="x", ipady=6)
 
-        etiqueta_campo("Contrasena")
+        etiqueta_campo("Contraseña")
         fila_password = tk.Frame(interior, bg=COLORS["card"])
         fila_password.pack(fill="x")
         self.entry_password = campo_entry_moderno(fila_password, ancho=32, sin_borde=True)
@@ -3927,6 +3988,7 @@ class MDYCallReminderApp:
         boton_moderno(ventana, "GUARDAR Y CONTINUAR", confirmar, primario=True, ancho=28).pack(pady=(16, 6))
         enlace_texto(ventana, "Cancelar inicio de sesión", cancelar_login).pack()
         ventana.protocol("WM_DELETE_WINDOW", cancelar_login)
+        _finalizar_tamano_ventana(ventana, centrar_en=self.root)
         self.root.wait_window(ventana)
         return resultado["clave"]
 
@@ -4774,6 +4836,11 @@ class MDYCallReminderApp:
                                                             corner_radius=0)
         self.frame_lista_registros.pack(fill="both", expand=True, padx=6, pady=6)
         self._renderizar_registros_espera()
+        # NO se llama _finalizar_tamano_ventana aca a proposito: la lista
+        # de registros usa CTkScrollableFrame (contenido potencialmente
+        # largo, pensado para scrollear) - auto-ajustar la ventana a su
+        # tamano "natural" la dejaria demasiado chica en vez de mostrar un
+        # numero razonable de registros de entrada.
 
     # -------------------------------------------------
     # PENDIENTES con semaforo (vista asesor): hoy por defecto, o el dia
@@ -6069,6 +6136,7 @@ class MDYCallReminderApp:
                 side="left", fill="x", expand=True, padx=(0, 5))
             boton_moderno(fila_botones_dlg, "Guardar", guardar_dialogo, primario=True, ancho=12, icono="check").pack(
                 side="left", fill="x", expand=True, padx=(5, 0))
+            _finalizar_tamano_ventana(dlg, centrar_en=win)
         def nuevo_agente():
             dialogo_agente("nuevo")
         def editar_agente():
@@ -6108,6 +6176,7 @@ class MDYCallReminderApp:
         if self.rol_actual != ROL_MASTER:
             btn_eliminar.btn_interno.configure(state="disabled")
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
+        _finalizar_tamano_ventana(win, centrar_en=self.root)
 
     # -------------------------------------------------
     # AGENTES CONECTADOS / CONFIGURACION MASIVA
@@ -6131,9 +6200,30 @@ class MDYCallReminderApp:
         encabezado_ventana(win, "phone", "Agentes conectados",
                            "Selecciona a quien aplicarle una configuración")
 
+        # El pie (footer con "Aplicar configuracion...") y la botonera
+        # (Refrescar + contador) se empacan ANTES que marco_lista (el area
+        # con expand=True) - el orden de pack() importa: si el area
+        # expandible se empaca primero, en una ventana chica se queda con
+        # todo el espacio disponible y deja a estos 2 sin lugar (se ven
+        # "mordidos"/sin altura) por mas que uno la agrande despues, porque
+        # el contenido interno sigue empacado en el mismo orden. Empacando
+        # estos con side="bottom" PRIMERO se les reserva su espacio fijo
+        # (siempre visibles), y recien despues el resto de la ventana
+        # (marco_lista, expand=True) se queda con lo que sobra.
+        footer = tk.Frame(win, bg=COLORS["status_bar"], height=58)
+        footer.pack(fill="x", side="bottom")
+        footer.pack_propagate(False)
+        botonera = tk.Frame(win, bg=COLORS["bg"])
+        botonera.pack(fill="x", padx=18, pady=(0, 6), side="bottom")
+
         marco_lista = tk.Frame(win, bg=COLORS["bg"])
         marco_lista.pack(fill="both", expand=True, padx=18, pady=(0, 8))
-        lista = ctk.CTkScrollableFrame(marco_lista, fg_color=COLORS["card"], corner_radius=14)
+        # height=1: CTkScrollableFrame por defecto pide 200px propios, lo que
+        # en una ventana chica le "roba" espacio al footer de abajo (boton
+        # "Aplicar configuracion...") hasta dejarlo cortado - al pedir solo
+        # 1px de minimo, sigue creciendo igual con fill="both"+expand=True
+        # cuando hay lugar, pero ya no compite por espacio que necesita el footer.
+        lista = ctk.CTkScrollableFrame(marco_lista, fg_color=COLORS["card"], corner_radius=14, height=1)
         lista.pack(fill="both", expand=True)
 
         lbl_vacio = tk.Label(lista, text="Cargando...", bg=COLORS["card"], fg=COLORS["text_muted"],
@@ -6143,7 +6233,11 @@ class MDYCallReminderApp:
         variables_agentes = {}  # usuario -> (BooleanVar, texto para mostrar)
         var_todos = tk.BooleanVar(value=False)
 
-        lbl_contador = tk.Label(win, text="0 seleccionados", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_SMALL)
+        # lbl_contador va DENTRO de botonera (antes quedaba mal colgado
+        # como hijo directo de win, lo que ademas rompia el orden de
+        # empacado de arriba) - visualmente sigue yendo al lado de
+        # "Refrescar", como siempre.
+        lbl_contador = tk.Label(botonera, text="0 seleccionados", bg=COLORS["bg"], fg=COLORS["text_dim"], font=FONT_SMALL)
 
         def _actualizar_contador():
             total = sum(1 for v, _ in variables_agentes.values() if v.get())
@@ -6154,8 +6248,14 @@ class MDYCallReminderApp:
                 v.set(var_todos.get())
             _actualizar_contador()
 
+        # before=marco_lista: chk_todos_fila se muestra/oculta dinamicamente
+        # (pack()/pack_forget() en cargar()) - sin before=, cada vez que se
+        # vuelve a mostrar quedaria agregada AL FINAL de la lista de empacado
+        # (despues de marco_lista, que ya tiene expand=True), y volveria a
+        # competir por espacio con la ventana chica en vez de tener su lugar
+        # fijo arriba de la lista, como corresponde visualmente.
         chk_todos_fila = tk.Frame(win, bg=COLORS["bg"])
-        chk_todos_fila.pack(fill="x", padx=18, pady=(0, 4))
+        chk_todos_fila.pack(fill="x", padx=18, pady=(0, 4), before=marco_lista)
         tk.Checkbutton(chk_todos_fila, text="Seleccionar todos", variable=var_todos, command=_alternar_todos,
                       bg=COLORS["bg"], fg=COLORS["text"], activebackground=COLORS["bg"],
                       selectcolor=COLORS["card"], font=FONT_LABEL).pack(side="left")
@@ -6177,7 +6277,7 @@ class MDYCallReminderApp:
                          justify="left").pack(anchor="w", padx=10, pady=10)
                 _actualizar_contador()
                 return
-            chk_todos_fila.pack(fill="x", padx=18, pady=(0, 4))
+            chk_todos_fila.pack(fill="x", padx=18, pady=(0, 4), before=marco_lista)
             for e in conectados:
                 usuario = str(e.get("Usuario", "")).strip()
                 if not usuario:
@@ -6205,13 +6305,11 @@ class MDYCallReminderApp:
                 return
             self._abrir_aplicar_configuracion_masiva(seleccionados, win)
 
-        botonera = tk.Frame(win, bg=COLORS["bg"])
-        botonera.pack(fill="x", padx=18, pady=(0, 6))
+        # botonera/footer ya se empacaron mas arriba (antes de marco_lista,
+        # a proposito - ver comentario en su creacion); aca solo se agregan
+        # los widgets de contenido adentro.
         boton_moderno(botonera, "Refrescar", cargar, primario=False, ancho=14, icono="refresh").pack(side="left")
         lbl_contador.pack(side="left", padx=10)
-        footer = tk.Frame(win, bg=COLORS["status_bar"], height=58)
-        footer.pack(fill="x", side="bottom")
-        footer.pack_propagate(False)
         boton_moderno(footer, "Aplicar configuración a seleccionados", _aplicar,
                      primario=True, ancho=30, icono="settings").pack(pady=11, padx=20, fill="x")
 
@@ -6621,6 +6719,7 @@ class MDYCallReminderApp:
                 else:
                     messagebox.showerror("Error", "No se pudo actualizar el registro.", parent=dlg)
             boton_moderno(card, "Guardar cambios", guardar_edicion, primario=True, ancho=24, icono="check").pack(pady=(16, 0), fill="x")
+            _finalizar_tamano_ventana(dlg, centrar_en=win)
         tabla.bind("<Double-1>", lambda _e: editar_seleccionado())
         botonera = tk.Frame(win, bg=COLORS["bg"])
         botonera.pack(fill="x", padx=18, pady=(12, 16))
@@ -6628,6 +6727,7 @@ class MDYCallReminderApp:
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
         tk.Label(botonera, text="Doble clic en una fila para editarla",
                  bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Archivo", 8)).pack(side="left", padx=12)
+        _finalizar_tamano_ventana(win, centrar_en=self.root)
 
     # -------------------------------------------------
     # AGENDA
@@ -6913,6 +7013,7 @@ class MDYCallReminderApp:
             self._dialogo_confirmar_atencion(registro)
         boton_moderno(popup, "Confirmar atención", _confirmar_atencion, primario=True,
                      ancho=24, icono="check").pack(padx=18, pady=(0, 16))
+        _finalizar_tamano_ventana(popup, centrar_en=self.root)
 
     def _dialogo_confirmar_atencion(self, registro):
         BG = COLORS["bg"]
@@ -6970,6 +7071,7 @@ class MDYCallReminderApp:
             dlg.after(1200, dlg.destroy)
         boton_moderno(dlg, "Confirmar atención", _guardar, primario=True,
                      ancho=24, icono="check").pack(padx=18, pady=(0, 16))
+        _finalizar_tamano_ventana(dlg, centrar_en=self.root)
 
     def abrir_agendar_recordatorio(self, fecha_inicial=None, modo_supervisor=False, callback_refrescar=None):
         """Crea un recordatorio nuevo. Ya guardado, un recordatorio no se
@@ -7199,6 +7301,7 @@ class MDYCallReminderApp:
             else:
                 messagebox.showerror("Error", "No se pudo guardar el recordatorio.", parent=dlg)
         boton_moderno(card, "Guardar recordatorio", guardar, primario=True, ancho=26, icono="check").pack(pady=(16, 0), fill="x")
+        _finalizar_tamano_ventana(dlg, centrar_en=self.root)
 
     def abrir_detalle_seguimiento(self, registro):
         """Muestra un recordatorio ya guardado en modo solo lectura y permite
@@ -7212,6 +7315,13 @@ class MDYCallReminderApp:
         win.grab_set()
         win.transient(self.root)
         encabezado_ventana(win, "calendar", titulo_evento(registro), "Datos originales (solo lectura)")
+        # pie_win se empaca ANTES que marco_lista_ext (expand=True) - mismo
+        # motivo que en abrir_agentes_conectados: si el campo de texto y el
+        # boton "Agregar seguimiento" se empacan despues de un area con
+        # expand=True, en una ventana chica se quedan sin espacio (se ven
+        # cortados) y agrandar la ventana despues no lo arregla.
+        pie_win = tk.Frame(win, bg=COLORS["bg"])
+        pie_win.pack(fill="x", side="bottom")
         card_ext, card = tarjeta_redondeada(win, COLORS["bg"], COLORS["card"], radio=14,
                                             borde=COLORS["border"], grosor_borde=1)
         card_ext.pack(fill="x", padx=18)
@@ -7229,7 +7339,11 @@ class MDYCallReminderApp:
         marco_lista_ext, marco_lista = tarjeta_redondeada(win, COLORS["bg"], COLORS["card"], radio=14,
                                                           borde=COLORS["border"], grosor_borde=1)
         marco_lista_ext.pack(fill="both", expand=True, padx=18)
-        frame_lista = ctk.CTkScrollableFrame(marco_lista, fg_color=COLORS["card"], corner_radius=0)
+        # height=1: ver comentario analogo en abrir_agentes_conectados - sin
+        # esto, el minimo de 200px que pide CTkScrollableFrame por defecto
+        # le gana el espacio al campo de texto y al boton "Agregar
+        # seguimiento" de abajo en una ventana chica, dejandolos cortados.
+        frame_lista = ctk.CTkScrollableFrame(marco_lista, fg_color=COLORS["card"], corner_radius=0, height=1)
         frame_lista.pack(fill="both", expand=True, padx=6, pady=6)
         ws_seguimiento_holder = {"ws": getattr(self, "worksheet_seguimiento", None)}
         def _refrescar_seguimientos():
@@ -7256,11 +7370,11 @@ class MDYCallReminderApp:
                 tk.Label(fila_s, text=s.get("Comentario", ""), bg=COLORS["card"], fg=COLORS["text"],
                          font=FONT_LABEL, anchor="w", justify="left", wraplength=380).pack(fill="x")
         _refrescar_seguimientos()
-        cab_nuevo = tk.Frame(win, bg=COLORS["bg"])
+        cab_nuevo = tk.Frame(pie_win, bg=COLORS["bg"])
         cab_nuevo.pack(fill="x", padx=18, pady=(12, 4))
         tk.Label(cab_nuevo, text="Agregar seguimiento", bg=COLORS["bg"], fg=COLORS["text_dim"],
                  font=FONT_LABEL_BOLD, anchor="w").pack(side="left")
-        t_nuevo = campo_texto_transparente(win, COLORS["bg_alt"], alto=3, ancho=30)
+        t_nuevo = campo_texto_transparente(pie_win, COLORS["bg_alt"], alto=3, ancho=30)
         t_nuevo.pack(fill="x", padx=18)
         def _agregar():
             comentario = t_nuevo.get("1.0", "end").strip()
@@ -7279,7 +7393,7 @@ class MDYCallReminderApp:
                 _refrescar_seguimientos()
             else:
                 messagebox.showerror("Error", "No se pudo guardar el seguimiento.", parent=win)
-        boton_moderno(win, "Agregar seguimiento", _agregar, primario=True, ancho=22, icono="check").pack(
+        boton_moderno(pie_win, "Agregar seguimiento", _agregar, primario=True, ancho=22, icono="check").pack(
             padx=18, pady=(8, 16), anchor="e")
 
     # -------------------------------------------------
@@ -8123,7 +8237,7 @@ class MDYCallReminderApp:
             pass
         self.root.resizable(False, False)
         self.root.minsize(1, 1)
-        self.root.geometry(f"480x{540 + ALTURA_BARRA_TITULO_PROPIA}")
+        self.root.geometry(f"480x{ALTURA_LOGIN + ALTURA_BARRA_TITULO_PROPIA}")
         self._construir_pantalla_login()
         self.root.update_idletasks()
         try:
@@ -8258,6 +8372,7 @@ class MDYCallReminderApp:
         e_filtro_usuario.bind("<KeyRelease>", lambda _e: refrescar_tabla())
         e_filtro_llamante.bind("<KeyRelease>", lambda _e: refrescar_tabla())
         boton_moderno(win, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(anchor="w", padx=18, pady=(8, 16))
+        _finalizar_tamano_ventana(win, centrar_en=self.root)
 
     # -------------------------------------------------
     # SUPERVISOR: TME
@@ -8407,6 +8522,7 @@ class MDYCallReminderApp:
         boton_moderno(botonera_final, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=(0, 6))
         boton_moderno(botonera_final, "Actualizar opciones de Status",
                       refrescar_opciones_status, primario=False, ancho=24).pack(side="left")
+        _finalizar_tamano_ventana(win, centrar_en=self.root)
 
     # -------------------------------------------------
     # SUPERVISOR: ALTA DE PERSONAL
@@ -8498,6 +8614,7 @@ class MDYCallReminderApp:
             side="left", fill="x", expand=True, padx=(0, 5))
         boton_moderno(fila_botones_alta, "Crear cuenta", guardar, primario=True, ancho=12, icono="plus").pack(
             side="left", fill="x", expand=True, padx=(5, 0))
+        _finalizar_tamano_ventana(dlg, centrar_en=self.root)
 
     # -------------------------------------------------
     # SUPERVISOR: AGENDA DE CAMPAÑA (con reasignacion)
@@ -8685,6 +8802,7 @@ class MDYCallReminderApp:
         boton_moderno(botonera, "Ver detalle", ver_detalle, primario=False, ancho=18, icono="chart").pack(side="left", padx=6)
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
         lbl_resumen.pack(anchor="w", padx=18, pady=(4, 10))
+        _finalizar_tamano_ventana(win, centrar_en=self.root)
 
     def _dialogo_reasignar_pendiente(self, registro, parent_win, callback_refrescar):
         """Dialogo para reasignar un pendiente a otro agente."""
@@ -8749,6 +8867,7 @@ class MDYCallReminderApp:
                 self._cache_agenda_todos.clear()
                 callback_refrescar()
         boton_moderno(card, "Confirmar reasignación", guardar, primario=True, ancho=26, icono="check").pack(pady=(12, 0), fill="x")
+        _finalizar_tamano_ventana(dlg, centrar_en=parent_win)
 
     def _dialogo_detalle_pendiente_sup(self, registro, parent_win, callback_refrescar):
         """Muestra detalle completo del pendiente, el seguimiento dado por el
@@ -8758,6 +8877,13 @@ class MDYCallReminderApp:
         dlg.configure(bg=COLORS["bg"])
         configurar_ventana(dlg, 480, 640, ancho_min=420, alto_min=500, centrar_en=parent_win)
         dlg.grab_set()
+        # pie_dlg se empaca ANTES que card/marco_seg_ext (los 2 con
+        # expand=True) - mismo motivo que en abrir_agentes_conectados: si el
+        # boton "Marcar como atendido" se empaca despues de areas expand=True,
+        # en una ventana chica se queda sin espacio (se corta), y agrandar la
+        # ventana despues no lo arregla porque el orden interno no cambia.
+        pie_dlg = tk.Frame(dlg, bg=COLORS["bg"])
+        pie_dlg.pack(fill="x", side="bottom")
         fdt = registro.get("_fecha_dt")
         fecha_txt = fdt.strftime("%d/%m/%Y %H:%M") if fdt else "?"
         color, etiqueta = clasificar_semaforo(fdt, registro.get("Status"), self.cfg)
@@ -8791,7 +8917,11 @@ class MDYCallReminderApp:
         marco_seg_ext, marco_seg = tarjeta_redondeada(dlg, COLORS["bg"], COLORS["card"], radio=14,
                                                       borde=COLORS["border"], grosor_borde=1)
         marco_seg_ext.pack(fill="both", expand=True, padx=18, pady=(4, 10))
-        frame_seg = ctk.CTkScrollableFrame(marco_seg, fg_color=COLORS["card"], corner_radius=0)
+        # height=1: ver comentario analogo en abrir_agentes_conectados - sin
+        # esto, el minimo de 200px que pide CTkScrollableFrame por defecto
+        # le gana el espacio al boton "Marcar como atendido" de abajo en una
+        # ventana chica, dejandolo cortado.
+        frame_seg = ctk.CTkScrollableFrame(marco_seg, fg_color=COLORS["card"], corner_radius=0, height=1)
         frame_seg.pack(fill="both", expand=True, padx=6, pady=6)
         fila_agenda = registro.get("_fila")
         ws_seguimiento = self.worksheet_seguimiento
@@ -8824,7 +8954,7 @@ class MDYCallReminderApp:
             else:
                 messagebox.showerror("Error", "No se pudo actualizar.", parent=dlg)
         if not str(registro.get("Status", "")).strip().lower().startswith("atenci"):
-            boton_moderno(dlg, "Marcar como atendido", marcar_atendido,
+            boton_moderno(pie_dlg, "Marcar como atendido", marcar_atendido,
                           primario=True, ancho=24).pack(padx=18, pady=(0, 12), anchor="e")
 
     # -------------------------------------------------
@@ -8919,6 +9049,7 @@ class MDYCallReminderApp:
                              f"Atendidos: {a}  -  Pendientes: {pe}  -  Cumplimiento: {pct:.1f}%")
         actualizar_todo()
         boton_moderno(win, "Refrescar", actualizar_todo, primario=False, ancho=14, icono="refresh").pack(anchor="w", padx=18, pady=(0, 12))
+        _finalizar_tamano_ventana(win, centrar_en=self.root)
 
     # -------------------------------------------------
     # SUPERVISOR: SEMAFORO DE CAMPAÑA
