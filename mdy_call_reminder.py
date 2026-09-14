@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.8 (anillos de cumplimiento calcados del mockup: colores y tamano exactos)"
+APP_BUILD = "2026-09-14.9 (riel de Supervisor aplanado y calcado del mockup, sin submenu oculto)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -7117,7 +7117,7 @@ class MDYCallReminderApp:
         cascaron = tk.Frame(self.root, bg=COLORS["bg"])
         cascaron.pack(fill="both", expand=True)
 
-        sidebar = tk.Frame(cascaron, bg=COLORS["card"], width=64)
+        sidebar = tk.Frame(cascaron, bg=COLORS["card"], width=60)
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
         tk.Frame(cascaron, bg=COLORS["border"], width=1).pack(side="left", fill="y")
@@ -7203,12 +7203,18 @@ class MDYCallReminderApp:
         lbl_logo_sidebar_sup.image = _logo_sidebar_sup_ctk
         lbl_logo_sidebar_sup.pack(pady=(16, 18))
 
+        # iconBtn(active,disabled) del mockup: 36x36, radio 9, activo
+        # fondo #EDF3EE (card_alt) + icono #188A5C (accent), inactivo fondo
+        # transparente + icono #5C8B71 (text_dim), hover #F4F8F5 (bg). Un
+        # solo helper para TODOS los iconos del riel (antes el grupo de
+        # abajo usaba otro tamano/radio/color de icono por separado, una
+        # inconsistencia propia que no venia del mockup).
         def icono_sidebar(tipo, comando, activo=False, tooltip=""):
             btn = ctk.CTkButton(
-                sidebar, text="", command=comando, width=40, height=40, corner_radius=12,
-                fg_color=(COLORS["accent_dark"] if activo else "transparent"),
-                hover_color=COLORS["card_alt"],
-                image=ctk_icono(tipo, COLORS["accent"] if activo else COLORS["text_dim"], 18),
+                sidebar, text="", command=comando, width=36, height=36, corner_radius=9,
+                fg_color=(COLORS["card_alt"] if activo else "transparent"),
+                hover_color=COLORS["bg"],
+                image=ctk_icono(tipo, COLORS["accent"] if activo else COLORS["text_dim"], 17),
                 bg_color=COLORS["card"],
             )
             btn.pack(pady=5)
@@ -7219,29 +7225,13 @@ class MDYCallReminderApp:
         icono_sidebar("alert", self.abrir_semaforo_campana)
         icono_sidebar("check", self.abrir_bitacoras_personal)
         icono_sidebar("clock", self.abrir_registros_tme)
-
-        estado_submenu = {"abierto": False}
-        cont_submenu = tk.Frame(sidebar, bg=COLORS["card"])
-
-        def _alternar_submenu():
-            estado_submenu["abierto"] = not estado_submenu["abierto"]
-            if estado_submenu["abierto"]:
-                cont_submenu.pack(pady=(0, 4))
-            else:
-                cont_submenu.pack_forget()
-
-        ctk.CTkButton(
-            sidebar, text="\u2022\u2022\u2022", command=_alternar_submenu, width=40, height=24, corner_radius=8,
-            fg_color="transparent", hover_color=COLORS["card_alt"], text_color=COLORS["text_muted"],
-            font=("Segoe UI", 12, "bold"), bg_color=COLORS["card"],
-        ).pack(pady=(6, 2))
-        icono_sidebar_en = lambda parent, tipo, comando: ctk.CTkButton(
-            parent, text="", command=comando, width=40, height=40, corner_radius=12,
-            fg_color="transparent", hover_color=COLORS["card_alt"],
-            image=ctk_icono(tipo, COLORS["text_dim"], 18), bg_color=COLORS["card"],
-        ).pack(pady=5)
-        icono_sidebar_en(cont_submenu, "chart", self.abrir_cumplimiento_campana)
-        icono_sidebar_en(cont_submenu, "plus", self.abrir_alta_personal)
+        # El mockup pinta este riel como una lista PLANA de iconos, sin
+        # ningun submenu oculto detras de un boton "...": antes
+        # "Cumplimiento" y "Alta de personal" vivian escondidos ahi y habia
+        # que abrir el submenu para encontrarlos. Se aplanan aca mismo, sin
+        # sacarles ninguna funcion.
+        icono_sidebar("chart", self.abrir_cumplimiento_campana)
+        icono_sidebar("plus", self.abrir_alta_personal)
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
@@ -7249,21 +7239,13 @@ class MDYCallReminderApp:
             # ahi mismo desde dentro de Configuracion): la tabla ya se
             # filtra y la campana queda bloqueada segun quien la abre, asi
             # que es seguro darle este atajo al Supervisor.
-            ctk.CTkButton(
-                sidebar, text="", command=self.abrir_gestion_agentes, width=40, height=40, corner_radius=12,
-                fg_color="transparent", hover_color=COLORS["card_alt"],
-                image=ctk_icono("user", COLORS["text_muted"], 18), bg_color=COLORS["card"],
-            ).pack(pady=(5, 2))
+            icono_sidebar("user", self.abrir_gestion_agentes)
         if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             # Atajo permanente a "Agentes conectados" (aplicar configuracion
             # en masa) - antes vivia escondido dentro del submenu "..." y
             # era dificil de encontrar, asi que se paso a un icono siempre
             # visible junto a Configuracion/Gestionar agentes.
-            ctk.CTkButton(
-                sidebar, text="", command=self.abrir_agentes_conectados, width=40, height=40, corner_radius=12,
-                fg_color="transparent", hover_color=COLORS["card_alt"],
-                image=ctk_icono("phone", COLORS["text_muted"], 18), bg_color=COLORS["card"],
-            ).pack(pady=(5, 2))
+            icono_sidebar("phone", self.abrir_agentes_conectados)
         if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             # Acceso a "Configuracion" desde esta pantalla para los 3 roles
             # con panel de administracion - antes solo lo tenian Ejecutivo/
@@ -7274,16 +7256,8 @@ class MDYCallReminderApp:
             # _campana_activa() dentro de "Gestionar agentes", no el acceso
             # al panel en si. Ya esta autenticado en esta sesion, asi que
             # abre el panel directo sin volver a pedir usuario/contrasena.
-            ctk.CTkButton(
-                sidebar, text="", command=self._abrir_panel_configuracion, width=40, height=40, corner_radius=12,
-                fg_color="transparent", hover_color=COLORS["card_alt"],
-                image=ctk_icono("settings", COLORS["text_muted"], 18), bg_color=COLORS["card"],
-            ).pack(pady=(5, 2))
-        ctk.CTkButton(
-            sidebar, text="", command=self._cerrar_sesion_supervisor, width=40, height=40, corner_radius=12,
-            fg_color="transparent", hover_color=COLORS["card_alt"],
-            image=ctk_icono("lock", COLORS["text_muted"], 18), bg_color=COLORS["card"],
-        ).pack(pady=(5, 16))
+            icono_sidebar("settings", self._abrir_panel_configuracion)
+        icono_sidebar("lock", self._cerrar_sesion_supervisor)
 
         self._mostrar_home_supervisor(contenido)
         self._iniciar_monitor_mute_supervisor()
