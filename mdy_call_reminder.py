@@ -19,7 +19,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog, filedialog
 try:
     import customtkinter as ctk
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageTk
     UI_MODERNA_DISPONIBLE = True
 except Exception as _e_ui:
     UI_MODERNA_DISPONIBLE = False
@@ -283,7 +283,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.1 (rediseno premium: login)"
+APP_BUILD = "2026-09-14.2 (botones: sombra de color + brillo, igual al mockup)"
 
 
 # Bitacora local de llamadas (archivo de texto en el Escritorio del usuario).
@@ -1676,101 +1676,185 @@ def _bg_efectivo(widget):
     return COLORS["bg"]
 
 
+_CACHE_SUPERFICIES_BOTON = {}
+
+
+def _superficie_boton_pil(ancho, alto, radio, color_hex, con_sombra=True, borde=None):
+    """Renderiza la 'chapa' completa de un boton como una sola imagen PIL
+    antialiased, replicando el box-shadow EXACTO del mockup de referencia:
+    sombra suave DEL MISMO COLOR del boton (no gris, con blur real via
+    PIL, no un offset duro) + un brillo superior sutil tipo cristal
+    ("inset 0 1px 0 rgba(255,255,255,.25)"). Los botones secundarios
+    (con_sombra=False) van chatos, con solo un borde sutil, tambien como
+    en el mockup - sin sombra ni brillo. Cacheada por (ancho, alto,
+    radio, color, con_sombra, borde). Devuelve (imagen, margen):
+    'margen' es cuanto crecio el lienzo para que quepa el sangrado del
+    blur de la sombra."""
+    clave = (ancho, alto, radio, color_hex, con_sombra, borde)
+    if clave in _CACHE_SUPERFICIES_BOTON:
+        return _CACHE_SUPERFICIES_BOTON[clave]
+    esc = 3
+    margen = 12 if con_sombra else 2
+    w, h = ancho + margen * 2, alto + margen * 2
+    W, H = w * esc, h * esc
+    r = radio * esc
+    x0, y0 = margen * esc, margen * esc
+    x1, y1 = x0 + ancho * esc, y0 + alto * esc
+
+    lienzo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+
+    if con_sombra:
+        _hex = color_hex.lstrip("#")
+        rgb = tuple(int(_hex[i:i + 2], 16) for i in (0, 2, 4))
+        capa_sombra = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(capa_sombra).rounded_rectangle(
+            [x0, y0 + 3 * esc, x1, y1 + 3 * esc], radius=r, fill=rgb + (80,))
+        capa_sombra = capa_sombra.filter(ImageFilter.GaussianBlur(radius=4 * esc))
+        lienzo = Image.alpha_composite(lienzo, capa_sombra)
+
+    cara = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dibujo_cara = ImageDraw.Draw(cara)
+    if borde:
+        dibujo_cara.rounded_rectangle([x0, y0, x1, y1], radius=r, fill=color_hex,
+                                      outline=borde, width=max(1, esc))
+    else:
+        dibujo_cara.rounded_rectangle([x0, y0, x1, y1], radius=r, fill=color_hex)
+    lienzo = Image.alpha_composite(lienzo, cara)
+
+    if con_sombra:
+        brillo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(brillo).rounded_rectangle(
+            [x0 + esc, y0 + esc, x1 - esc, y0 + 2 * esc],
+            radius=max(1, r - esc), fill=(255, 255, 255, 55))
+        lienzo = Image.alpha_composite(lienzo, brillo)
+
+    lienzo = lienzo.resize((w, h), Image.LANCZOS)
+    _CACHE_SUPERFICIES_BOTON[clave] = (lienzo, margen)
+    return lienzo, margen
+
+
 def boton_moderno(parent, text, command, primario=True, ancho=24, peligro=False, icono=None):
-    """Boton con sensacion de objeto real (bisel abombado + sombra propia)
-    en vez de un rectangulo de color plano - se arma con 3 piezas dentro
-    de un envoltorio, todas ubicadas con .place() en proporcion al ancho
-    final (asi sigue funcionando igual con .pack(fill="x"), que varios
-    llamadores usan para que el boton ocupe todo el ancho disponible):
-    una "sombra" solida detras (otro CTkFrame redondeado, mas oscuro,
-    corrido unos pixeles hacia abajo-derecha), el boton en si (el
-    CTkButton de siempre, con su propio hover nativo intacto) y dos
-    franjas finas de 2px encima (mas clara arriba, mas oscura abajo) que
-    dan el efecto de abombado. El alto queda fijo (ningun llamador
-    estira estos botones verticalmente)."""
+    """Boton en forma de pildora (corner-radius = mitad del alto) con
+    sombra suave DEL MISMO COLOR del boton y un brillo superior sutil
+    tipo cristal para los primarios/peligro - replica el box-shadow
+    exacto del mockup de referencia (un intento anterior con
+    CTkFrame/CTkButton apilados daba un relieve mas marcado y ademas
+    tenia bugs de CustomTkinter al redimensionar). Los secundarios van
+    chatos, con solo un borde sutil, tambien como en el mockup. Toda la
+    "chapa" se dibuja como una sola imagen PIL (evita del todo el
+    redibujado nativo de esquinas redondeadas de CTk) y se muestra en un
+    tk.Canvas, con el texto/icono dibujados directo encima - sin el
+    seam de un Label superpuesto sobre un fondo con degrade."""
     if peligro:
         bg, bg_hover, fg = COLORS["danger"], COLORS["danger_hover"], "#FFFFFF"
+        con_sombra, borde = True, None
     elif primario:
         bg, bg_hover, fg = COLORS["accent"], COLORS.get("accent2", COLORS["accent_hover"]), COLORS["on_accent"]
+        con_sombra, borde = True, None
     else:
         bg, bg_hover, fg = COLORS["card_alt"], COLORS.get("card_hover", COLORS["border_light"]), COLORS["text"]
+        con_sombra, borde = False, COLORS["border"]
     ancho_px = max(110, int(ancho) * 8 + 40)
     alto_px = 40
-    radio = 20
-    margen_sombra = 3
+    radio = alto_px // 2
+    margen_actual = 12 if con_sombra else 2
     bg_exterior = _bg_efectivo(parent)
 
-    envoltorio = tk.Frame(parent, bg=bg_exterior, width=ancho_px + margen_sombra,
-                         height=alto_px + margen_sombra + 1)
-    envoltorio.pack_propagate(False)
-
-    imagen = ctk_icono(icono, fg, 16) if icono else None
-    color_sombra = _mezclar_color(bg_exterior, "#000000", 0.28)
-    _piezas = {"sombra": None, "btn": None, "ancho": None}
+    envoltorio = tk.Canvas(parent, highlightthickness=0, bd=0, bg=bg_exterior, cursor="hand2")
+    _piezas = {"ancho_boton": None, "id_chapa": None, "id_texto": None,
+              "img_normal": None, "img_hover": None, "img_icono": None}
+    _estado = {"habilitado": True}
 
     def _armar(ancho_boton):
-        # CTkButton/CTkFrame no soportan un ancho relativo (relwidth) por
-        # .place() como los Frame nativos de Tk, y volver a pedirles un
-        # ancho distinto via .configure() DESPUES de construidos sale mal
-        # en esta version de CustomTkinter (las esquinas redondeadas
-        # quedan corrompidas, como una imagen mal recortada asomando en
-        # las puntas) - en vez de reconfigurar, se destruyen y se vuelven
-        # a construir de cero con el ancho correcto, que es la unica
-        # forma de que salgan limpias. Solo pasa cuando el ancho
-        # realmente cambia (ej. los botones "Guardar..." que usan
-        # .pack(fill="x") para ocupar el ancho disponible del pie de la
-        # ventana, que no se conoce hasta que Tk arma el layout).
-        if _piezas["sombra"] is not None:
-            _piezas["sombra"].destroy()
-        if _piezas["btn"] is not None:
-            _piezas["btn"].destroy()
-        sombra = ctk.CTkFrame(envoltorio, corner_radius=radio, fg_color=color_sombra,
-                              border_width=0, bg_color=bg_exterior, width=ancho_boton, height=alto_px)
-        sombra.place(x=margen_sombra, y=margen_sombra + 1)
-        btn = ctk.CTkButton(
-            envoltorio, text=text, command=command, width=ancho_boton, height=alto_px, corner_radius=radio,
-            fg_color=bg, hover_color=bg_hover, text_color=fg, font=FONT_BUTTON,
-            image=imagen, compound="left", anchor="center",
-            bg_color=bg_exterior,
-        )
-        if imagen:
-            btn.image = imagen
-        btn.place(x=0, y=0)
-        # Las franjas del bisel se crearon antes que este boton exista
-        # todavia (o, en un rearmado, antes que este boton NUEVO) - hay
-        # que traerlas de nuevo al frente para que no queden tapadas por
-        # la superficie del boton, que en la pila de apilado de Tk queda
-        # arriba de todo por haberse creado despues.
-        try:
-            franja_luz.lift()
-            franja_sombra.lift()
-        except NameError:
-            pass
-        _piezas["sombra"], _piezas["btn"], _piezas["ancho"] = sombra, btn, ancho_boton
-        # Para el unico llamador que necesita deshabilitar el boton
-        # despues de armado (ver "Eliminar" en Gestionar agentes): el
-        # CTkButton real sigue accesible via .btn_interno, ya que el
-        # objeto devuelto es el envoltorio (un tk.Frame, sin opcion
-        # "state" propia).
-        envoltorio.btn_interno = btn
+        superficie_normal, _m = _superficie_boton_pil(ancho_boton, alto_px, radio, bg,
+                                                       con_sombra=con_sombra, borde=borde)
+        superficie_hover, _m = _superficie_boton_pil(ancho_boton, alto_px, radio, bg_hover,
+                                                     con_sombra=con_sombra, borde=borde)
+        w_total, h_total = superficie_normal.size
+        envoltorio.configure(width=w_total, height=h_total)
+        envoltorio.delete("all")
+        img_normal = ImageTk.PhotoImage(superficie_normal)
+        img_hover = ImageTk.PhotoImage(superficie_hover)
+        _piezas["id_chapa"] = envoltorio.create_image(0, 0, image=img_normal, anchor="nw")
+        cx, cy = w_total / 2, margen_actual + alto_px / 2
+
+        if icono:
+            img_icono = ImageTk.PhotoImage(_icono_pil(icono, fg, 16))
+            _piezas["img_icono"] = img_icono
+            id_txt_temp = envoltorio.create_text(0, 0, text=text, font=FONT_BUTTON, anchor="w")
+            bbox_txt = envoltorio.bbox(id_txt_temp)
+            ancho_txt = (bbox_txt[2] - bbox_txt[0]) if bbox_txt else 0
+            envoltorio.delete(id_txt_temp)
+            ancho_grupo = ancho_txt + 16 + 8
+            x_izq = cx - ancho_grupo / 2
+            envoltorio.create_image(x_izq, cy, image=img_icono, anchor="w")
+            _piezas["id_texto"] = envoltorio.create_text(x_izq + 16 + 8, cy, text=text, fill=fg,
+                                                          font=FONT_BUTTON, anchor="w")
+        else:
+            _piezas["id_texto"] = envoltorio.create_text(cx, cy, text=text, fill=fg,
+                                                          font=FONT_BUTTON, anchor="center")
+        _piezas["ancho_boton"] = ancho_boton
+        _piezas["img_normal"], _piezas["img_hover"] = img_normal, img_hover
 
     _armar(ancho_px)
 
-    franja_luz = tk.Frame(envoltorio, bg=_mezclar_color(bg, "#FFFFFF", 0.30))
-    franja_luz.place(relx=0, x=radio, rely=0, y=3,
-                    relwidth=1.0, width=-(2 * radio + margen_sombra), height=2)
-    franja_sombra = tk.Frame(envoltorio, bg=_mezclar_color(bg, "#000000", 0.16))
-    franja_sombra.place(relx=0, x=radio, y=alto_px - 3,
-                       relwidth=1.0, width=-(2 * radio + margen_sombra), height=2)
+    def _al_entrar(_e=None):
+        if _estado["habilitado"]:
+            envoltorio.itemconfigure(_piezas["id_chapa"], image=_piezas["img_hover"])
 
-    def _reajustar_ancho(_evento=None):
-        ancho_total = envoltorio.winfo_width()
-        if ancho_total <= margen_sombra:
-            return
-        nuevo_ancho = ancho_total - margen_sombra
-        if nuevo_ancho != _piezas["ancho"]:
-            _armar(nuevo_ancho)
+    def _al_salir(_e=None):
+        if _estado["habilitado"]:
+            envoltorio.itemconfigure(_piezas["id_chapa"], image=_piezas["img_normal"])
+
+    def _al_clickear(_e=None):
+        if _estado["habilitado"]:
+            command()
+
+    envoltorio.bind("<Enter>", _al_entrar)
+    envoltorio.bind("<Leave>", _al_salir)
+    envoltorio.bind("<Button-1>", _al_clickear)
+
+    def _reajustar_ancho(evento):
+        # El canvas puede terminar mas ancho que ancho_px si el llamador
+        # usa .pack(fill="x") (los botones "Guardar..." del pie de una
+        # pantalla, que ocupan todo el ancho disponible) - se vuelve a
+        # armar la chapa a ese ancho real. La comparacion es contra
+        # ancho_boton (sin el margen del sangrado de la sombra) para no
+        # entrar en bucle: el propio envoltorio.configure(width=...) dentro
+        # de _armar dispara este mismo evento, pero con el mismo tamano
+        # que ya tiene, asi Tk no lo vuelve a disparar.
+        nuevo_ancho_boton = max(20, evento.width - margen_actual * 2)
+        if nuevo_ancho_boton != _piezas["ancho_boton"]:
+            _armar(nuevo_ancho_boton)
+            _al_salir()
     envoltorio.bind("<Configure>", _reajustar_ancho)
+
+    def _configure_shim(**kwargs):
+        if "state" in kwargs:
+            deshabilitar = (kwargs.pop("state") == "disabled")
+            _estado["habilitado"] = not deshabilitar
+            if deshabilitar:
+                superficie_gris, _m = _superficie_boton_pil(
+                    _piezas["ancho_boton"], alto_px, radio, COLORS["border_light"], con_sombra=False)
+                img_gris = ImageTk.PhotoImage(superficie_gris)
+                _piezas["img_deshabilitado"] = img_gris
+                envoltorio.itemconfigure(_piezas["id_chapa"], image=img_gris)
+                envoltorio.itemconfigure(_piezas["id_texto"], fill=COLORS["text_muted"])
+                envoltorio.configure(cursor="arrow")
+            else:
+                envoltorio.itemconfigure(_piezas["id_chapa"], image=_piezas["img_normal"])
+                envoltorio.itemconfigure(_piezas["id_texto"], fill=fg)
+                envoltorio.configure(cursor="hand2")
+        if kwargs:
+            tk.Canvas.configure(envoltorio, **kwargs)
+
+    # Para el unico llamador que necesita deshabilitar el boton despues de
+    # armado (ver "Eliminar" en Gestionar agentes): el objeto devuelto es
+    # el propio Canvas (sin opcion "state" real), asi que se expone un
+    # sustituto minimo via .btn_interno.
+    class _BotonInterno:
+        configure = staticmethod(_configure_shim)
+    envoltorio.btn_interno = _BotonInterno()
 
     return envoltorio
 
