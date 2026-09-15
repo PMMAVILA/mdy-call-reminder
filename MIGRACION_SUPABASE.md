@@ -1,0 +1,191 @@
+# Plan de migración: Google Sheets → Supabase
+
+Este documento vive en su propia rama (`migracion-supabase`) para no tocar la rama de trabajo actual sobre Sheets. La idea es que el trabajo de migración avance acá, en paralelo, sin arriesgar lo que ya está en producción.
+
+## 1. Por qué migramos
+
+Hoy la app usa Google Sheets como base de datos "en vivo": cada agente sondea Sheets cada 15-25 segundos (latido de estado, config remota, agenda). Como **todas las instalaciones comparten una sola cuenta de servicio** (`call_reminder_auth.json`), para Google todos los agentes son "un solo usuario" — las cuotas de la API de Sheets (~60 lecturas/min y ~60 escrituras/min por usuario) se agotan con relativamente pocos agentes conectados en simultáneo, y un crecimiento a ~300 agentes concurrentes lo haría inevitablemente, sin importar cuánto se optimice el código actual.
+
+Supabase (Postgres real + tiempo real vía websockets, nivel gratuito) saca ese techo de raíz: no hay cuota por minuto compartida entre todos los agentes, y el sondeo constante se reemplaza por suscripciones en tiempo real (el cliente recibe el cambio cuando ocurre, en vez de preguntar cada 20 segundos "¿cambió algo?").
+
+## 2. Inventario actual (lo que hay que migrar)
+
+3 libros de Google Sheets, 8 "tablas" (pestañas), ~25 funciones de acceso a datos:
+
+| Libro (Spreadsheet ID) | Pestaña | Función de conexión | Funciones CRUD |
+|---|---|---|---|
+| `SPREADSHEET_ID` | (hoja principal, TME/eventos) | `conectar_sheets()` | `listar_eventos`, `listar_status_disponibles`, `App._registrar_evento` (método) |
+| `AGENTS_SPREADSHEET_ID` | Agentes (default) | `conectar_hoja_agentes()` | `listar_agentes`, `buscar_agente`, `crear_agente`, `actualizar_agente`, `eliminar_agente` |
+| `AGENTS_SPREADSHEET_ID` | Campanas | `conectar_hoja_campanas()` | `listar_campanas`, `crear_campana` |
+| `AGENTS_SPREADSHEET_ID` | AGENDA | `conectar_hoja_agenda()` | `crear_recordatorio`, `listar_recordatorios_usuario`, `listar_recordatorios_todos`, `reasignar_recordatorio`, `marcar_recordatorio_notificado`, `actualizar_status_agenda`, `_col_agenda` (helper, no aplica en DB real) |
+| `AGENTS_SPREADSHEET_ID` | AGENDA_SEGUIMIENTO | `conectar_hoja_seguimiento()` | `agregar_seguimiento`, `listar_seguimientos` |
+| `AGENTS_SPREADSHEET_ID` | ESTADO_EN_VIVO | `conectar_hoja_estado_en_vivo()` | `actualizar_estado_en_vivo`, `listar_estado_en_vivo` |
+| `AGENTS_SPREADSHEET_ID` | CONFIG_REMOTA | `conectar_hoja_config_remota()` | `obtener_config_remota_pendiente`, `marcar_config_remota_aplicada` |
+| `BITACORA_SPREADSHEET_ID` | Bitacora | `conectar_hoja_bitacora()` | `agregar_bloque_bitacora`, `listar_bitacora_usuario`, `listar_bitacora_todos`, `actualizar_registro_bitacora` |
+
+Puntos a preservar con cuidado (no son solo "copiar columnas"):
+- **Contraseñas**: ya se guardan hasheadas (`hash_password`), no en texto plano — el esquema nuevo debe seguir igual.
+- **Cifrado de Bitácora**: `cifrar_texto`/`descifrar_texto` (Fernet, clave en `crypto.key`) protege datos sensibles del cliente. Se mantiene igual sobre Postgres (cifrado a nivel de aplicación, no depender de que Supabase lo resuelva solo).
+- **"Fila" como identificador**: hoy varias funciones reciben un número de fila de Sheets (`fila`) como si fuera un ID. En Postgres esto se reemplaza por una clave primaria real (`id` serial o `uuid`) — es un cambio de contrato en cada función que hoy recibe `fila`.
+- **Upsert por Usuario**: ESTADO_EN_VIVO y CONFIG_REMOTA no son "append-only" como Agenda/Bitácora — sobrescriben la fila de cada usuario. En Postgres esto es un `UNIQUE(usuario)` + `ON CONFLICT DO UPDATE`.
+- **Auto-creación de pestañas/columnas**: hoy el código crea la pestaña y sus encabezados si no existen (`conectar_hoja_*`). En Postgres esto se vuelve un script de migración de esquema (`schema.sql` / migraciones versionadas), no código que corre en cada arranque de la app.
+
+## 3. Diseño del esquema en Supabase (Postgres)
+
+```sql
+-- Agentes
+create table agentes (
+  usuario text primary key,
+  nombre_agente text not null,
+  campana text,
+  contrasena_hash text not null,
+  fecha_alta timestamptz not null default now(),
+  debe_cambiar_clave boolean not null default true,
+  rol text not null default 'Agente',
+  campanas_asignadas text[]  -- reemplaza el string separado por comas de hoy
+);
+
+-- Campañas
+create table campanas (
+  nombre text primary key
+);
+
+-- Agenda (recordatorios)
+create table agenda (
+  id bigint generated always as identity primary key,
+  usuario text not null references agentes(usuario),
+  nombre_agente text,
+  tipo_seguimiento text,
+  fecha_hora_evento timestamptz,
+  notas_evento text,
+  anticipacion_minutos integer default 0,
+  fecha_creacion timestamptz not null default now(),
+  notificado boolean not null default false,
+  status text not null default 'Pendiente',
+  enlace_evidencia text,
+  titulo text,
+  customer_id text,          -- cifrado a nivel app, igual que hoy
+  contacto text,              -- cifrado a nivel app
+  asunto text,
+  nro_sot text,
+  motivo text,
+  detalle text,
+  prioridad text,
+  asignado_por text
+);
+
+-- Seguimiento de agenda (append-only)
+create table agenda_seguimiento (
+  id bigint generated always as identity primary key,
+  fila_agenda bigint not null references agenda(id),
+  usuario text,
+  nombre_agente text,
+  fecha_hora timestamptz not null default now(),
+  comentario text
+);
+
+-- Estado en vivo (upsert por usuario)
+create table estado_en_vivo (
+  usuario text primary key references agentes(usuario),
+  nombre_agente text,
+  campana text,
+  en_mute boolean not null default false,
+  ultima_actualizacion timestamptz,
+  ultimo_latido timestamptz not null default now()
+);
+
+-- Config remota (upsert por usuario)
+create table config_remota (
+  usuario text primary key references agentes(usuario),
+  config_json jsonb not null,
+  aplicado boolean not null default false,
+  fecha timestamptz not null default now()
+);
+
+-- Bitacora
+create table bitacora (
+  id bigint generated always as identity primary key,
+  fecha_guardado timestamptz not null default now(),
+  fecha_modificacion timestamptz,
+  usuario text not null references agentes(usuario),
+  nombre_agente text,
+  sn_llamada text,            -- cifrado a nivel app, igual que hoy
+  motivo text,
+  notas text,
+  solucion text,
+  customer_id text            -- cifrado a nivel app
+);
+
+-- Eventos / TME
+create table eventos (
+  id bigint generated always as identity primary key,
+  usuario text not null references agentes(usuario),
+  nombre_agente text,
+  campana text,
+  fecha_hora timestamptz not null default now(),
+  status text,
+  tiempo_espera numeric,
+  estado text,
+  sustento_evidencia text
+);
+```
+
+Realtime: activar en `estado_en_vivo`, `config_remota` y `agenda` (son las que hoy se sondean con más frecuencia y las que más se benefician de reemplazar el polling).
+
+RLS (Row Level Security): **fase inicial con RLS permisivo** (una sola clave, igual de "confianza total" que el modelo actual de una sola cuenta de servicio de Google) para no bloquear la migración con un rediseño de permisos en paralelo. Ajustar RLS por agente/campaña queda como mejora de seguridad posterior, no bloqueante para el punto de partida.
+
+## 4. Estrategia de migración: por capas, con red de seguridad
+
+**No** se reescribe todo de una vez. Se migra dominio por dominio, de menor a mayor riesgo, con esta secuencia por cada uno:
+
+1. Crear las funciones equivalentes en un módulo nuevo (`datos_supabase.py`) con la **misma firma** que las funciones actuales de Sheets (`listar_agentes(...)`, `crear_agente(...)`, etc.) — así el resto de la app (los otros ~8000 renglones que llaman a estas funciones) no se toca.
+2. Escribir un script de backfill que copie los datos existentes de esa pestaña de Sheets a su tabla de Supabase, una sola vez.
+3. **Doble escritura** durante una ventana de transición: cada operación de guardado escribe en Sheets Y en Supabase (falla silenciosa de un lado no bloquea al otro, pero se loguea) — permite volver atrás sin perder datos si algo sale mal.
+4. Cambiar las LECTURAS de ese dominio a Supabase (las escrituras siguen yendo a los 2 lados).
+5. Verificar en producción real durante unos días (comparando conteos/spot-checks entre Sheets y Supabase).
+6. Cortar la escritura a Sheets para ese dominio. Repetir con el siguiente.
+
+Orden sugerido (menor a mayor riesgo/impacto):
+1. **Campañas** — solo lectura, bajo volumen, ideal para probar el cableado end-to-end sin arriesgar nada crítico.
+2. **Config remota** — aislado, ya es efímero por diseño.
+3. **Estado en vivo** — buen candidato para probar Realtime reemplazando el sondeo de 7s/20s.
+4. **Agentes** — dato de autenticación, más crítico: probar a fondo el login con hash de contraseña antes de cortar Sheets.
+5. **Agenda + Agenda_seguimiento** — el cambio de "fila" a "id" real toca más código (reasignar, marcar notificado, etc.).
+6. **Bitácora** — datos cifrados de cliente, exige verificar que cifrar/descifrar sigue funcionando igual.
+7. **Eventos/TME** — estructuralmente el más simple, pero típicamente el de más volumen histórico acumulado a migrar.
+
+## 5. Reemplazo de sondeo por tiempo real (después de migrar cada dominio)
+
+Una vez que un dominio esté 100% en Supabase, reemplazar su función de sondeo periódico por una suscripción:
+
+| Función actual (polling) | Frecuencia hoy | Reemplazo |
+|---|---|---|
+| `_latido_estado_en_vivo` | cada 20s | mantener el latido (es "sigo vivo", no hay evento que escuchar) pero bajar la frecuencia a 1-2 min — el latido es para detectar sesiones fantasma, no necesita segundo a segundo |
+| `_verificar_config_remota` | cada 25s | suscripción realtime a `config_remota` filtrada por `usuario` |
+| `_verificar_mute_supervisor` | cada 7s (supervisor) | suscripción realtime a `estado_en_vivo` filtrada por `campana` |
+| `_ciclo_refresco_agenda` | cada 15 min | suscripción realtime a `agenda` filtrada por `usuario`, más un refresco de respaldo cada 15 min por las dudas |
+
+## 6. Testing
+
+Reusar el patrón de test ya establecido en este proyecto (`App.__new__(App)` + Xvfb headless) pero:
+- Nuevo módulo de tests para `datos_supabase.py` (mockeando el cliente de Supabase igual que hoy se mockea `gspread`).
+- Script de "diff" que compare, durante la fase de doble escritura, que Sheets y Supabase tengan los mismos datos para un dominio dado (detecta silenciosamente si algo se está perdiendo antes de cortar Sheets).
+
+## 7. Trabajo de infraestructura (fuera del código Python)
+
+- [ ] Crear proyecto Supabase (nivel gratuito).
+- [ ] Crear las 8 tablas (script SQL de la sección 3).
+- [ ] Activar Realtime en `estado_en_vivo`, `config_remota`, `agenda`.
+- [ ] Generar credenciales (`SUPABASE_URL`, `SUPABASE_KEY`) y empaquetarlas igual que `call_reminder_auth.json` hoy (archivo junto al `.exe`, no en el código fuente).
+- [ ] Agregar `supabase-py` a los requisitos (`pip install supabase`) y a `build_exe.bat`/`installer.iss`.
+
+## 8. Qué NO cambia (para tranquilidad)
+
+- La lógica de negocio (permisos por rol, semáforo, cumplimiento, detección de silencio/mute, etc.) no se toca — solo la capa de acceso a datos.
+- La UI no cambia en absoluto.
+- El cifrado de datos sensibles (Fernet) se mantiene igual, ahora sobre columnas de Postgres en vez de celdas de Sheets.
+- Mientras dure la migración por fases, la rama `migracion-supabase` no se mergea a `master` hasta que un dominio esté verificado en producción — así la rama de Sheets sigue siendo la que corre en las PCs de los agentes hasta el corte final.
+
+## 9. Próximo paso concreto
+
+Cuando quieran arrancar: empezar por el punto 1 del orden de migración (Campañas) — es el dominio más chico y sirve para validar todo el cableado (conexión a Supabase, credenciales empaquetadas, patrón de doble escritura) sin arriesgar nada crítico.
