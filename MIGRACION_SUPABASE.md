@@ -2,6 +2,15 @@
 
 Este documento vive en su propia rama (`migracion-supabase`) para no tocar la rama de trabajo actual sobre Sheets. La idea es que el trabajo de migración avance acá, en paralelo, sin arriesgar lo que ya está en producción.
 
+## Estado actual (arrancado el 2026-09-15)
+
+- ✅ Proyecto Supabase creado (`mdy-call-reminder`, org `epgydtquzqzxupazojit`, región `sa-east-1`, plan gratuito $0/mes, ref `jknxeakeayjgatfqbwmm`).
+- ✅ Esquema inicial aplicado: las 8 tablas de la sección 3 (migraciones `esquema_inicial` y `activar_realtime`), verificadas con `list_tables` (0 filas cada una, como corresponde a un proyecto nuevo).
+- ✅ Realtime activado en `estado_en_vivo`, `config_remota`, `agenda`.
+- ⚠️ **RLS (Row Level Security) sigue desactivado a propósito** (fase inicial, ver sección 3) — el linter de seguridad de Supabase lo marca como hallazgo `ERROR` en las 8 tablas: con RLS apagado, cualquiera con la clave `anon` puede leer/escribir cualquier fila directo, sin pasar por la app. Es el mismo nivel de confianza que hoy tiene `call_reminder_auth.json` (una sola credencial con acceso total), así que no es una regresión — pero como el propio Supabase obliga a decirlo explícitamente: **antes de repartir la clave `anon` en un `.exe` a 300 PCs, hay que decidir si esto es aceptable a largo plazo o si conviene sumar políticas de RLS reales** (queda anotado como mejora de seguridad pendiente, sección 3).
+- 🔜 Primer dominio en código: `datos_supabase.py` con `conectar_supabase()` + `listar_campanas`/`crear_campana` (Campañas, el dominio más chico del orden sugerido). **Todavía sin probar de punta a punta**: el entorno de desarrollo donde se escribió este código no tiene salida de red hacia `*.supabase.co` (política de red del sandbox), así que la conexión real hay que probarla desde una máquina con salida a internet normal (cualquier PC de agente, o la máquina de quien siga la migración) antes de confiar en este archivo.
+- Credenciales del proyecto (URL + clave `anon`) entregadas en el chat de esta sesión — guardarlas en `supabase_config.json` junto a `mdy_call_reminder.py` (mismo patrón que `call_reminder_auth.json`, ya cubierto por `.gitignore`) para poder correr el smoke test.
+
 ## 1. Por qué migramos
 
 Hoy la app usa Google Sheets como base de datos "en vivo": cada agente sondea Sheets cada 15-25 segundos (latido de estado, config remota, agenda). Como **todas las instalaciones comparten una sola cuenta de servicio** (`call_reminder_auth.json`), para Google todos los agentes son "un solo usuario" — las cuotas de la API de Sheets (~60 lecturas/min y ~60 escrituras/min por usuario) se agotan con relativamente pocos agentes conectados en simultáneo, y un crecimiento a ~300 agentes concurrentes lo haría inevitablemente, sin importar cuánto se optimice el código actual.
