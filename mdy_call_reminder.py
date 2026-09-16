@@ -4030,6 +4030,7 @@ class MDYCallReminderApp:
             if not nueva_clave:
                 return
             actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
+            self._escribir_agente_supabase_actualizar(self.usuario, password_plano=nueva_clave, debe_cambiar=False)
             messagebox.showinfo("Contraseña actualizada", "Tu nueva contraseña fue guardada correctamente.")
         if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             self._construir_pantalla_supervisor()
@@ -6215,6 +6216,8 @@ class MDYCallReminderApp:
                     ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v,
                                       campanas_asignadas=campanas_asignadas_v)
                     if ok:
+                        self._escribir_agente_supabase_crear(usuario, nombre, campana_v, clave, rol_v,
+                                                             campanas_asignadas_v)
                         messagebox.showinfo("Agente creado",
                                             f"Agente creado.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
                                             parent=win)
@@ -6225,6 +6228,11 @@ class MDYCallReminderApp:
                                            password_plano=(clave if clave else None),
                                            debe_cambiar=("Si" if clave else None), rol=rol_v,
                                            campanas_asignadas=campanas_asignadas_v)
+                    if ok:
+                        self._escribir_agente_supabase_actualizar(usuario, nombre=nombre, campana=campana_v,
+                                                                  password_plano=(clave if clave else None),
+                                                                  debe_cambiar=(True if clave else None),
+                                                                  rol=rol_v, campanas_asignadas=campanas_asignadas_v)
                     if ok and clave:
                         messagebox.showinfo("Contraseña restablecida",
                                             f"Nueva contraseña para {usuario}: {clave}", parent=win)
@@ -6269,6 +6277,7 @@ class MDYCallReminderApp:
                 return
             fila, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila and eliminar_agente(self.worksheet_agentes, fila):
+                self._escribir_agente_supabase_eliminar(usuario)
                 refrescar_tabla()
             else:
                 messagebox.showerror("Error", "No se pudo eliminar el agente.", parent=win)
@@ -7886,6 +7895,50 @@ class MDYCallReminderApp:
         except Exception as e:
             log_evento(f"SUPABASE: fallo la doble escritura de la campaña '{nombre}': {e}")
 
+    def _escribir_agente_supabase_crear(self, usuario, nombre, campana, password_plano, rol, campanas_asignadas):
+        """Doble escritura del dominio Agentes (2do dominio, ver
+        MIGRACION_SUPABASE.md): igual que Campañas, best-effort, nunca
+        bloquea ni le muestra un error al usuario. El login y las listas
+        de agentes siguen leyendo de Sheets a proposito, hasta el backfill
+        y la ventana de verificacion (ver backfill_agentes.py)."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.crear_agente(cliente, usuario, nombre, campana, password_plano,
+                                         rol=rol, campanas_asignadas=campanas_asignadas)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura al crear el agente '{usuario}': {e}")
+
+    def _escribir_agente_supabase_actualizar(self, usuario, nombre=None, campana=None,
+                                             password_plano=None, debe_cambiar=None, rol=None,
+                                             campanas_asignadas=None):
+        """debe_cambiar es un bool (o None), a diferencia de la version de
+        Sheets que usa "Si"/"No" - el llamador tiene que convertirlo, ya
+        que aca abajo se manda tal cual a una columna boolean de Postgres."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.actualizar_agente(cliente, usuario, nombre=nombre, campana=campana,
+                                              password_plano=password_plano, debe_cambiar=debe_cambiar,
+                                              rol=rol, campanas_asignadas=campanas_asignadas)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura al actualizar el agente '{usuario}': {e}")
+
+    def _escribir_agente_supabase_eliminar(self, usuario):
+        """Al ser borrado logico del lado de Supabase (activo=false, ver
+        MIGRACION_SUPABASE.md), esto NO replica exactamente lo que hace
+        eliminar_agente() en Sheets (que borra la fila sin condiciones) -
+        es la diferencia de comportamiento ya documentada y aceptada."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.eliminar_agente(cliente, usuario)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura al eliminar el agente '{usuario}': {e}")
+
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:
         - None: sin filtro, ve todo (Master siempre; Ejecutivo/Supervisor
@@ -8754,6 +8807,8 @@ class MDYCallReminderApp:
             ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v,
                               campanas_asignadas=campanas_asignadas_v)
             if ok:
+                self._escribir_agente_supabase_crear(usuario, nombre, campana_v, clave, rol_v,
+                                                     campanas_asignadas_v)
                 messagebox.showinfo("Personal creado",
                                     f"Cuenta creada.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
                                     parent=dlg)
