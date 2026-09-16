@@ -2,9 +2,9 @@
 # DIAGNOSTICO SUPABASE - script independiente (migracion en curso)
 # =====================================================
 # Que hace: prueba la conexion real a Supabase de punta a punta (lectura y
-# escritura) contra los 6 dominios migrados hasta ahora: Campanas, Agentes,
-# Config remota, Estado en vivo, Agenda/Agenda_seguimiento y Bitacora (ver
-# MIGRACION_SUPABASE.md). Al final borra todo lo que
+# escritura) contra los 7 dominios del plan (los 7, ya completo): Campanas,
+# Agentes, Config remota, Estado en vivo, Agenda/Agenda_seguimiento,
+# Bitacora y Eventos/TME (ver MIGRACION_SUPABASE.md). Al final borra todo lo que
 # escribio de prueba, asi se puede correr las veces que haga falta sin
 # dejar basura. Pensado para correr desde una maquina con salida a
 # internet normal (el entorno de desarrollo donde se escribio
@@ -223,8 +223,46 @@ def main():
         fallar(f"el registro no quedo con los cambios esperados: {editado}")
     print(f"   [Bitacora] OK - edicion confirmada: {editado}")
 
+    # --- FILTRO DE CAMPANA COMO LISTA (regresion: listar_agentes y
+    # listar_estado_en_vivo solo soportaban un string unico hasta que se
+    # corrigio al implementar Eventos - ver _filtro_campanas_normalizado) ---
+    print("\n11) Verificando el filtro de campana como LISTA (no solo string)...")
+    agentes_lista = ds.listar_agentes(cliente, campana=["Prueba de diagnostico", "Otra campana que no existe"])
+    if not any(a["usuario"] == USUARIO_PRUEBA for a in agentes_lista):
+        fallar("listar_agentes con campana=[lista] no encontro el agente de prueba.")
+    estados_lista = ds.listar_estado_en_vivo(cliente, campana=["Prueba de diagnostico"])
+    if not any(e["usuario"] == USUARIO_PRUEBA for e in estados_lista):
+        fallar("listar_estado_en_vivo con campana=[lista] no encontro la fila de prueba.")
+    print("   OK - el filtro de campana funciona tanto con string como con lista.")
+
+    # --- EVENTOS / TME ---
+    print("\n12) [Eventos] registrando un evento de tipo ESPERA...")
+    id_evento = ds.registrar_evento(cliente, USUARIO_PRUEBA, "Agente de Prueba",
+                                    "Prueba de diagnostico", "ESPERA", 12.5)
+    if id_evento is None:
+        fallar("registrar_evento devolvio None.")
+    print(f"   [Eventos] OK - evento creado (id={id_evento}).")
+
+    print("   [Eventos] buscando el evento via listar_eventos (con filtros)...")
+    fecha_hoy = datetime.now().strftime("%Y-%m-%d")
+    eventos = ds.listar_eventos(cliente, fecha=fecha_hoy, usuario=USUARIO_PRUEBA,
+                                status="ESPERA", campana="Prueba de diagnostico")
+    evento = next((e for e in eventos if e.get("id") == id_evento), None)
+    if evento is None:
+        fallar("listar_eventos (con filtros) no encontro el evento recien creado.")
+    if evento.get("estado") != "PENDIENTE":
+        fallar(f"el estado inicial deberia ser 'PENDIENTE' para un evento ESPERA, se leyo: {evento.get('estado')}")
+    print(f"   [Eventos] OK - encontrado: {evento}")
+
+    print("   [Eventos] probando listar_status_disponibles...")
+    status_disp = ds.listar_status_disponibles(cliente)
+    if "ESPERA" not in status_disp:
+        fallar(f"'ESPERA' deberia aparecer en listar_status_disponibles, se leyo: {status_disp}")
+    print(f"   [Eventos] OK - status disponibles: {status_disp}")
+
     # --- LIMPIEZA (para poder correr este script de nuevo sin dejar basura) ---
-    print("\n11) Limpiando los datos de prueba...")
+    print("\n13) Limpiando los datos de prueba...")
+    cliente.table("eventos").delete().eq("id", id_evento).execute()
     cliente.table("bitacora").delete().eq("id", fila_bitacora).execute()
     cliente.table("agenda_seguimiento").delete().eq("fila_agenda", fila_agenda).execute()
     cliente.table("agenda").delete().eq("id", fila_agenda).execute()
@@ -234,9 +272,9 @@ def main():
     cliente.table("campanas").delete().eq("nombre", "Prueba de diagnostico").execute()
     print("   Listo.")
 
-    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes, Config remota, Estado en vivo, "
-         "Agenda/Agenda_seguimiento y Bitacora funcionan de punta a punta.")
-    print("Podes seguir con el siguiente dominio del plan (Eventos/TME) - el ultimo.")
+    print("\nDIAGNOSTICO COMPLETO: los 7 dominios del plan (Campanas, Agentes, Config remota, "
+         "Estado en vivo, Agenda/Agenda_seguimiento, Bitacora y Eventos/TME) funcionan de punta a punta.")
+    print("Se puede seguir con el reemplazo de sondeo por tiempo real (seccion 5 del plan).")
 
 
 if __name__ == "__main__":

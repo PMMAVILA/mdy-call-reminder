@@ -31,6 +31,23 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SUPABASE_CONFIG_FILE = os.path.join(BASE_DIR, "supabase_config.json")
 CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 
+
+def _filtro_campanas_normalizado(filtro):
+    """Identico a _filtro_campanas_normalizado() de mdy_call_reminder.py:
+    None/vacio -> sin filtro (None); un string -> esa unica campana; una
+    lista/tupla/set -> varias campanas a la vez (ej. las asignadas por un
+    Master a un Ejecutivo/Supervisor). Se agrega aca porque
+    listar_agentes/listar_estado_en_vivo/listar_eventos la necesitan -
+    encontrado al implementar Eventos que las 2 funciones ya migradas
+    (listar_agentes, listar_estado_en_vivo) solo soportaban un string
+    unico, no la lista - corregido de paso."""
+    if not filtro:
+        return None
+    if isinstance(filtro, (list, set, tuple)):
+        normalizado = {str(c).strip().lower() for c in filtro if str(c).strip()}
+        return normalizado or None
+    return {str(filtro).strip().lower()}
+
 ROL_AGENTE = "Agente"
 
 
@@ -133,20 +150,21 @@ def conectar_supabase():
 #    sin parsear/armar texto a mano.
 
 def listar_agentes(cliente, campana=None):
-    """Igual que listar_agentes(worksheet, campana) de Sheets: filtra por
-    campana si se pasa (comparacion sin distinguir mayusculas)."""
+    """Igual que listar_agentes(worksheet, campana) de Sheets: campana
+    puede ser None (sin filtro), un string (una sola campana) o una
+    lista/tupla/set (varias campanas a la vez - ver
+    _filtro_campanas_normalizado)."""
     if cliente is None:
         return []
     try:
-        query = cliente.table("agentes").select("*")
-        resp = query.execute()
+        resp = cliente.table("agentes").select("*").execute()
     except Exception:
         return []
     registros = resp.data or []
-    if not campana:
+    permitidas = _filtro_campanas_normalizado(campana)
+    if not permitidas:
         return registros
-    campana_norm = campana.strip().lower()
-    return [r for r in registros if str(r.get("campana", "")).strip().lower() == campana_norm]
+    return [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
 
 
 def buscar_agente(cliente, usuario):
@@ -360,18 +378,19 @@ def actualizar_estado_en_vivo(cliente, usuario, nombre_agente, campana, en_mute,
 
 
 def listar_estado_en_vivo(cliente, campana=None):
+    """campana: None, un string, o una lista/tupla/set (ver
+    _filtro_campanas_normalizado)."""
     if cliente is None:
         return []
     try:
-        query = cliente.table("estado_en_vivo").select("*")
-        resp = query.execute()
+        resp = cliente.table("estado_en_vivo").select("*").execute()
     except Exception:
         return []
     registros = resp.data or []
-    if not campana:
+    permitidas = _filtro_campanas_normalizado(campana)
+    if not permitidas:
         return registros
-    campana_norm = campana.strip().lower()
-    return [r for r in registros if str(r.get("campana", "")).strip().lower() == campana_norm]
+    return [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
 
 
 # =====================================================
@@ -660,3 +679,85 @@ def actualizar_registro_bitacora(cliente, fila, motivo=None, notas=None,
         return True
     except Exception:
         return False
+
+
+# =====================================================
+# EVENTOS / TME (7mo y ultimo dominio del plan - ver seccion 4 de
+# MIGRACION_SUPABASE.md)
+# =====================================================
+# Diferencias respecto de Sheets:
+#  - registrar_evento() reemplaza al metodo App._registrar_evento(): en
+#    Sheets ese metodo leia self.usuario/self.nombre_agente/self.campana
+#    de la instancia de la app (porque VIVIA en la clase App); aca, al
+#    ser una funcion de modulo (no un metodo), esos 3 datos se reciben
+#    como parametros explicitos - el llamador (la app) es quien los tiene
+#    de todas formas.
+#  - Sheets devolvia el numero de fila total de la hoja (via
+#    get_all_values() y contando filas) para un "_ultima_fila_espera"
+#    que, revisando el codigo actual, no se termina usando en ningun
+#    lado (_COL_ESTADO/_COL_SUSTENTO tampoco) - probablemente resto de
+#    una funcion vieja. Aca se devuelve el "id" real de Postgres en su
+#    lugar (mas util que un numero de fila, por si algo lo llega a
+#    necesitar mas adelante) en vez de replicar esa cuenta manual de filas.
+#  - listar_eventos() ya no necesita _valor_evento() (el resuelve-alias
+#    que en Sheets probaba varios nombres de columna historicos como
+#    "Nombre del agente"/"Nombre del Agente") porque el esquema de
+#    Postgres es nuevo y limpio, con un solo nombre de columna posible.
+
+def registrar_evento(cliente, usuario, nombre_agente, campana, tipo_evento, duracion_seg):
+    """Igual regla que _registrar_evento() de Sheets: 'estado' arranca en
+    'PENDIENTE' solo para el tipo ESPERA (los demas tipos - MUTEO,
+    INICIO_SESION - no usan ese seguimiento de estado)."""
+    if cliente is None:
+        return None
+    estado_inicial = "PENDIENTE" if tipo_evento == "ESPERA" else ""
+    try:
+        resp = cliente.table("eventos").insert({
+            "usuario": usuario or "",
+            "nombre_agente": nombre_agente or "",
+            "campana": campana or "",
+            "fecha_hora": datetime.now().isoformat(),
+            "status": tipo_evento,
+            "tiempo_espera": duracion_seg,
+            "estado": estado_inicial,
+            "sustento_evidencia": "",
+        }).execute()
+        return resp.data[0]["id"] if resp.data else None
+    except Exception:
+        return None
+
+
+def listar_eventos(cliente, fecha=None, usuario=None, status=None, campana=None):
+    """fecha: string 'YYYY-MM-DD' (igual formato que ya arma
+    abrir_registros_tme en mdy_call_reminder.py) o None. campana: None,
+    string, o lista/tupla/set."""
+    if cliente is None:
+        return []
+    try:
+        query = cliente.table("eventos").select("*")
+        if usuario:
+            query = query.ilike("usuario", usuario.strip())
+        if status and status.strip().lower() not in ("todos", ""):
+            query = query.eq("status", status.strip())
+        resp = query.execute()
+    except Exception:
+        return []
+    registros = resp.data or []
+    permitidas = _filtro_campanas_normalizado(campana)
+    if permitidas:
+        registros = [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
+    if fecha:
+        registros = [r for r in registros if str(r.get("fecha_hora", "")).startswith(fecha)]
+    return registros
+
+
+def listar_status_disponibles(cliente):
+    if cliente is None:
+        return []
+    try:
+        resp = cliente.table("eventos").select("status").execute()
+    except Exception:
+        return []
+    valores = {str(r.get("status", "")).strip() for r in (resp.data or [])}
+    valores.discard("")
+    return sorted(valores)
