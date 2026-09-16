@@ -344,7 +344,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-14.25 (fix real del crash de audio: se elimino gc.collect() manual, no era seguro)"
+APP_BUILD = "2026-09-16.26 (migracion-supabase: doble escritura Campanas + Agentes)"
 
 
 SCOPES = [
