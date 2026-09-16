@@ -110,6 +110,17 @@ try:
 except Exception:
     PYAUDIO_WPATCH_AVAILABLE = False
 
+# Capa de datos Supabase (migracion en curso, ver MIGRACION_SUPABASE.md en
+# la rama migracion-supabase). Opcional: si el archivo no esta presente en
+# este build o falta supabase_config.json, la app sigue funcionando 100%
+# contra Sheets como hasta ahora - Supabase se usa en modo "doble escritura"
+# donde ya este migrado un dominio, nunca como unica fuente todavia.
+try:
+    import datos_supabase as _datos_supabase
+    DATOS_SUPABASE_DISPONIBLE = True
+except Exception:
+    DATOS_SUPABASE_DISPONIBLE = False
+
 # =====================================================
 # RUTAS Y ARCHIVOS DE CONFIGURACION
 # =====================================================
@@ -3522,6 +3533,7 @@ class MDYCallReminderApp:
         self.worksheet_seguimiento = None
         self.worksheet_estado_en_vivo = None
         self.worksheet_config_remota = None
+        self.cliente_supabase = None
         self._cache_agenda_todos = {}  # por campana: {clave: {"datos":..., "ts":...}}
         self._conectando_sheets = True
         self.usuario = ""
@@ -5993,6 +6005,7 @@ class MDYCallReminderApp:
             if not nombre or not nombre.strip():
                 return
             if crear_campana(self.worksheet_campanas, nombre.strip()):
+                self._escribir_campana_supabase(nombre.strip())
                 _refrescar(seleccionar=nombre.strip())
             else:
                 messagebox.showwarning("Campaña existente",
@@ -7837,6 +7850,32 @@ class MDYCallReminderApp:
                  fg="#FFF3DD", font=FONT_LABEL_BOLD, wraplength=280, justify="left").pack(anchor="w", pady=(6, 10))
         boton_moderno(contenido, "Entendido", popup.destroy, primario=True, ancho=14).pack(anchor="e")
         self._programar_desvanecimiento(popup, 8000)
+
+    def _cliente_supabase(self):
+        """Cliente Supabase compartido para los dominios ya migrados (ver
+        MIGRACION_SUPABASE.md). Devuelve None sin lanzar error si falta la
+        libreria, el archivo datos_supabase.py, o supabase_config.json -
+        en ese caso, cada dominio migrado sigue funcionando solo con
+        Sheets, exactamente como hasta ahora."""
+        if not DATOS_SUPABASE_DISPONIBLE:
+            return None
+        if self.cliente_supabase is not None:
+            return self.cliente_supabase
+        self.cliente_supabase = _datos_supabase.conectar_supabase()
+        return self.cliente_supabase
+
+    def _escribir_campana_supabase(self, nombre):
+        """Doble escritura del dominio Campañas (ver MIGRACION_SUPABASE.md,
+        seccion 4, paso 3): Sheets sigue siendo la fuente de lectura y la
+        que manda si esto falla - esto es best-effort, nunca bloquea ni
+        muestra error al usuario si Supabase no esta disponible o falla."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.crear_campana(cliente, nombre)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura de la campaña '{nombre}': {e}")
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:

@@ -17,6 +17,7 @@
 #   {"url": "https://<project-ref>.supabase.co", "key": "<anon-key>"}
 # NUNCA se sube al repo (.gitignore ya excluye *.json en general).
 import os
+import sys
 import json
 import hashlib
 from datetime import datetime
@@ -27,7 +28,16 @@ try:
 except Exception:
     SUPABASE_DISPONIBLE = False
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# Mismo calculo de BASE_DIR que mdy_call_reminder.py (no alcanza con
+# os.path.dirname(__file__): en un .exe armado con PyInstaller, __file__
+# de este modulo apunta a la carpeta temporal de extraccion, no a donde
+# esta el .exe real - ahi es donde el usuario pone supabase_config.json,
+# junto a call_reminder_auth.json y crypto.key.
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    _file_path = globals().get("__file__")
+    BASE_DIR = os.path.dirname(os.path.abspath(_file_path)) if _file_path else os.getcwd()
 SUPABASE_CONFIG_FILE = os.path.join(BASE_DIR, "supabase_config.json")
 CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 
