@@ -344,7 +344,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.26 (migracion-supabase: doble escritura Campanas + Agentes)"
+APP_BUILD = "2026-09-16.27 (migracion-supabase: doble escritura Campanas + Agentes + Config remota)"
 
 
 SCOPES = [
@@ -4561,6 +4561,7 @@ class MDYCallReminderApp:
             if fila is None or not datos:
                 return
             marcar_config_remota_aplicada(self.worksheet_config_remota, fila)
+            self._escribir_config_remota_supabase_marcar_aplicada(usuario)
             self.root.after(0, lambda: self._aplicar_config_remota(datos))
         threading.Thread(target=_trabajo, daemon=True).start()
         self.root.after(25000, self._verificar_config_remota)
@@ -6661,6 +6662,7 @@ class MDYCallReminderApp:
                     for u in usuarios:
                         if enviar_config_remota(self.worksheet_config_remota, u, cambios):
                             enviados += 1
+                            self._escribir_config_remota_supabase_enviar(u, cambios)
                 self.root.after(0, lambda: _terminado(enviados))
             def _terminado(enviados):
                 _al_cerrar()
@@ -7938,6 +7940,30 @@ class MDYCallReminderApp:
             _datos_supabase.eliminar_agente(cliente, usuario)
         except Exception as e:
             log_evento(f"SUPABASE: fallo la doble escritura al eliminar el agente '{usuario}': {e}")
+
+    def _escribir_config_remota_supabase_enviar(self, usuario, config_parcial):
+        """Doble escritura del dominio Config remota (3er dominio, ver
+        MIGRACION_SUPABASE.md) - un Master empujando configuracion a un
+        agente conectado. Best-effort, igual que los demas dominios."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.enviar_config_remota(cliente, usuario, config_parcial)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura al enviar config remota a '{usuario}': {e}")
+
+    def _escribir_config_remota_supabase_marcar_aplicada(self, usuario):
+        """El lado del agente: cuando encuentra una config pendiente en
+        Sheets y la marca aplicada, tambien la marca aplicada en Supabase -
+        asume que la fila ya existe ahi por la doble escritura de arriba."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.marcar_config_remota_aplicada(cliente, usuario)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura al marcar config remota aplicada de '{usuario}': {e}")
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:
