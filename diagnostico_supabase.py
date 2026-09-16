@@ -185,6 +185,20 @@ def main():
         fallar(f"el recordatorio no quedo con los cambios esperados: {recargado}")
     print(f"   [Agenda] OK - status/notificado/reasignacion confirmados: {recargado}")
 
+    print("\n8b) [Agenda] verificando el puente sheets_fila -> id real de Supabase...")
+    FILA_SHEETS_PRUEBA = 999999999  # numero arbitrario, no deberia existir de verdad
+    id_puente = ds.crear_recordatorio(cliente, USUARIO_PRUEBA, "Agente de Prueba", "Llamada",
+                                      fecha_evento, anticipacion_min=5, titulo="Prueba de puente",
+                                      sheets_fila=FILA_SHEETS_PRUEBA)
+    if id_puente is None:
+        fallar("crear_recordatorio con sheets_fila devolvio None.")
+    id_encontrado = ds.buscar_id_agenda_por_sheets_fila(cliente, FILA_SHEETS_PRUEBA)
+    if id_encontrado != id_puente:
+        fallar(f"buscar_id_agenda_por_sheets_fila no encontro el id correcto "
+              f"(esperado {id_puente}, se leyo {id_encontrado}).")
+    cliente.table("agenda").delete().eq("id", id_puente).execute()
+    print(f"   OK - sheets_fila={FILA_SHEETS_PRUEBA} resuelve al id real {id_puente}.")
+
     print("\n9) [Agenda_seguimiento] agregando un comentario de seguimiento...")
     if not ds.agregar_seguimiento(cliente, fila_agenda, USUARIO_PRUEBA, "Agente de Prueba",
                                   "Comentario de prueba de diagnostico"):
@@ -224,6 +238,20 @@ def main():
     if editado is None or editado.get("motivo") != "Motivo editado" or editado.get("solucion") != "Solucion editada":
         fallar(f"el registro no quedo con los cambios esperados: {editado}")
     print(f"   [Bitacora] OK - edicion confirmada: {editado}")
+
+    print("\n10b) [Bitacora] verificando el puente sheets_fila -> id real de Supabase...")
+    id_puente_bitacora = ds.agregar_bloque_bitacora(cliente, "SN-PRUEBA-PUENTE", "", "",
+                                                     "Motivo puente", "Notas puente", "Solucion puente",
+                                                     usuario=USUARIO_PRUEBA, nombre_agente="Agente de Prueba",
+                                                     sheets_fila=FILA_SHEETS_PRUEBA)
+    if id_puente_bitacora is None:
+        fallar("agregar_bloque_bitacora con sheets_fila devolvio None.")
+    id_encontrado_bitacora = ds.buscar_id_bitacora_por_sheets_fila(cliente, FILA_SHEETS_PRUEBA)
+    if id_encontrado_bitacora != id_puente_bitacora:
+        fallar(f"buscar_id_bitacora_por_sheets_fila no encontro el id correcto "
+              f"(esperado {id_puente_bitacora}, se leyo {id_encontrado_bitacora}).")
+    cliente.table("bitacora").delete().eq("id", id_puente_bitacora).execute()
+    print(f"   OK - sheets_fila={FILA_SHEETS_PRUEBA} resuelve al id real {id_puente_bitacora}.")
 
     # --- FILTRO DE CAMPANA COMO LISTA (regresion: listar_agentes y
     # listar_estado_en_vivo solo soportaban un string unico hasta que se
@@ -296,7 +324,7 @@ def main():
 
     print("\nDIAGNOSTICO COMPLETO: los 7 dominios del plan (Campanas, Agentes, Config remota, "
          "Estado en vivo, Agenda/Agenda_seguimiento, Bitacora y Eventos/TME) funcionan de punta a punta,"
-         " incluyendo el borrado logico de agentes.")
+         " incluyendo el borrado logico de agentes y el puente sheets_fila->id de Agenda/Bitacora.")
     print("Se puede seguir con el reemplazo de sondeo por tiempo real (seccion 5 del plan).")
 
 

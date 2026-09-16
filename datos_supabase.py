@@ -434,6 +434,19 @@ def listar_estado_en_vivo(cliente, campana=None):
 # igual que antes, solo que ahora es una clave real en vez de una
 # posicion fisica en una hoja.
 #
+# Puente Sheets<->Supabase (columna "sheets_fila", mientras Agenda siga
+# leyendose de Sheets): como durante la doble escritura las lecturas
+# siguen siendo de Sheets, cualquier operacion posterior sobre un
+# recordatorio (reasignar, marcar notificado, actualizar status, agregar
+# seguimiento) llega desde la app con un numero de FILA DE SHEETS, no con
+# el id real de Supabase - no hay forma de adivinar ese id sin guardar la
+# relacion en algun lado. crear_recordatorio() acepta un "sheets_fila"
+# opcional para guardar esa relacion al crear, y
+# buscar_id_agenda_por_sheets_fila() la resuelve despues. Esto es
+# exclusivo de la fase de doble escritura - el dia que se corten las
+# lecturas de Agenda a Supabase, "fila" vuelve a ser directamente el id
+# real en todos lados y esta columna deja de hacer falta.
+#
 # Igual que en Sheets: estas funciones NO descifran "contacto" al leer -
 # esa parte queda para el momento de mostrarlo en pantalla
 # (_formatear_detalle_recordatorio en mdy_call_reminder.py), no en la capa
@@ -445,11 +458,16 @@ def listar_estado_en_vivo(cliente, campana=None):
 def crear_recordatorio(cliente, usuario, nombre_agente, tipo_seguimiento,
                        fecha_hora_evento, anticipacion_min, titulo="",
                        customer_id="", contacto="", asunto="", sot="", motivo="", detalle="",
-                       prioridad="", asignado_por=""):
+                       prioridad="", asignado_por="", sheets_fila=None):
+    """Devuelve el id real de Postgres del recordatorio creado, o None si
+    fallo (antes devolvia True/False - un id es igual de "truthy" para el
+    unico llamador que solo revisaba exito/fracaso, asi que no rompe
+    nada, y de paso sirve para guardar la relacion con Sheets si hace
+    falta en otro lado)."""
     if cliente is None:
-        return False
+        return None
     try:
-        cliente.table("agenda").insert({
+        datos = {
             "usuario": usuario.strip(),
             "nombre_agente": nombre_agente.strip(),
             "tipo_seguimiento": tipo_seguimiento.strip(),
@@ -469,10 +487,28 @@ def crear_recordatorio(cliente, usuario, nombre_agente, tipo_seguimiento,
             "detalle": detalle or "",
             "prioridad": prioridad or "",
             "asignado_por": asignado_por or "",
-        }).execute()
-        return True
+        }
+        if sheets_fila is not None:
+            datos["sheets_fila"] = sheets_fila
+        resp = cliente.table("agenda").insert(datos).execute()
+        return resp.data[0]["id"] if resp.data else None
     except Exception:
-        return False
+        return None
+
+
+def buscar_id_agenda_por_sheets_fila(cliente, sheets_fila):
+    """Puente Sheets->Supabase (ver comentario de seccion arriba): devuelve
+    el id real de Postgres para un numero de fila de Sheets, o None si no
+    se encuentra (ej. esa fila se creo antes de que existiera la doble
+    escritura, o directo en Sheets sin pasar por la app)."""
+    if cliente is None or sheets_fila is None:
+        return None
+    try:
+        resp = (cliente.table("agenda").select("id")
+                .eq("sheets_fila", sheets_fila).limit(1).execute())
+    except Exception:
+        return None
+    return resp.data[0]["id"] if resp.data else None
 
 
 def _enriquecer_recordatorio(r):
@@ -616,12 +652,17 @@ def listar_seguimientos(cliente, fila_agenda):
 # de firma con el llamador.
 
 def agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente, motivo, notas, remedio,
-                            usuario="", nombre_agente=""):
+                            usuario="", nombre_agente="", sheets_fila=None):
+    """Igual que crear_recordatorio() de Agenda: mientras Bitacora siga
+    leyendose de Sheets, actualizar_registro_bitacora() necesita resolver
+    el id real de Postgres a partir del numero de fila de Sheets - de ahi
+    el "sheets_fila" opcional (ver buscar_id_bitacora_por_sheets_fila).
+    Devuelve el id real (o None si fallo) en vez de True/False."""
     if cliente is None:
-        return False
+        return None
     ahora = datetime.now().isoformat()
     try:
-        cliente.table("bitacora").insert({
+        datos = {
             "fecha_guardado": ahora,
             "fecha_modificacion": ahora,
             "usuario": usuario or "",
@@ -631,10 +672,26 @@ def agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente, mo
             "notas": notas or "",
             "solucion": remedio or "",
             "customer_id": customer_id or "",
-        }).execute()
-        return True
+        }
+        if sheets_fila is not None:
+            datos["sheets_fila"] = sheets_fila
+        resp = cliente.table("bitacora").insert(datos).execute()
+        return resp.data[0]["id"] if resp.data else None
     except Exception:
-        return False
+        return None
+
+
+def buscar_id_bitacora_por_sheets_fila(cliente, sheets_fila):
+    """Puente Sheets->Supabase para Bitacora, igual que
+    buscar_id_agenda_por_sheets_fila() para Agenda."""
+    if cliente is None or sheets_fila is None:
+        return None
+    try:
+        resp = (cliente.table("bitacora").select("id")
+                .eq("sheets_fila", sheets_fila).limit(1).execute())
+    except Exception:
+        return None
+    return resp.data[0]["id"] if resp.data else None
 
 
 def _enriquecer_bitacora(r):

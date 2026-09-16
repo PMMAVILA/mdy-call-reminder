@@ -344,7 +344,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.29 (fix: la alerta de espera ya no se autocancela con su propio beep)"
+APP_BUILD = "2026-09-16.30 (migracion-supabase: doble escritura de los 7 dominios completa)"
 
 
 SCOPES = [
@@ -5100,6 +5100,8 @@ class MDYCallReminderApp:
             worksheet_bitacora=self.worksheet_bitacora,
             usuario=self.usuario, nombre_agente=self.nombre_agente)
         if ok_sheets:
+            self._escribir_bitacora_supabase_crear(sn_llamada, customer_id, cliente, motivo, notas,
+                                                   solucion, self.usuario, self.nombre_agente)
             messagebox.showinfo("Bitácora", "Datos guardados en Google Sheets.")
             self._actualizar_vista_previa_bitacora()
         else:
@@ -5286,6 +5288,8 @@ class MDYCallReminderApp:
                 self.usuario, self.nombre_agente, self.campana, fecha_hora,
                 tipo_evento, duracion_seg, estado_inicial, "",
             ])
+            self._escribir_evento_supabase(self.usuario, self.nombre_agente, self.campana,
+                                           tipo_evento, duracion_seg)
             try:
                 todas = self.worksheet.get_all_values()
                 return len(todas)
@@ -6863,6 +6867,11 @@ class MDYCallReminderApp:
                                                   notas=t_notas.get("1.0", "end").strip(),
                                                   remedio=t_solucion.get("1.0", "end").strip())
                 if ok:
+                    self._escribir_bitacora_supabase_actualizar(registro["_fila"], motivo=e_motivo.get(),
+                                                                notas=t_notas.get("1.0", "end").strip(),
+                                                                remedio=t_solucion.get("1.0", "end").strip(),
+                                                                sn_llamada=e_llamante.get(),
+                                                                customer_id=e_customer_id.get())
                     messagebox.showinfo("Bitácora", "Registro actualizado.", parent=win)
                     dlg.destroy()
                     refrescar_tabla()
@@ -7091,6 +7100,7 @@ class MDYCallReminderApp:
                 r["Notificado"] = "Si"
                 threading.Thread(target=marcar_recordatorio_notificado,
                                  args=(self.worksheet_agenda, r.get("_fila")), daemon=True).start()
+                self._escribir_recordatorio_supabase_notificado(r.get("_fila"))
 
     def _mostrar_alerta_agenda(self, registro):
         if self.cfg.get("sonido_activado", True):
@@ -7208,6 +7218,8 @@ class MDYCallReminderApp:
                     if ws and fila:
                         actualizar_status_agenda(ws, fila, status, enlace_tipificacion)
                         ws.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "Si")
+                        self._escribir_recordatorio_supabase_status(fila, status, enlace_tipificacion)
+                        self._escribir_recordatorio_supabase_notificado(fila)
                 except Exception as e:
                     log_evento(f"AGENDA: error al confirmar atencion: {e}")
             threading.Thread(target=_sheets, daemon=True).start()
@@ -7441,6 +7453,10 @@ class MDYCallReminderApp:
                                     sot=sot, motivo=motivo, detalle=detalle,
                                     prioridad=prioridad, asignado_por=asignado_por)
             if ok:
+                self._escribir_recordatorio_supabase_crear(usuario_destino, nombre_destino, tipo,
+                                                           fecha_evento, anticipacion, titulo,
+                                                           customer_id, contacto, asunto, sot,
+                                                           motivo, detalle, prioridad, asignado_por)
                 dlg.destroy()
                 if modo_supervisor:
                     self._cache_agenda_todos.clear()
@@ -7540,6 +7556,7 @@ class MDYCallReminderApp:
                 return
             ok = agregar_seguimiento(ws_seguimiento_holder["ws"], fila, self.usuario, self.nombre_agente, comentario)
             if ok:
+                self._escribir_seguimiento_supabase_agregar(fila, self.usuario, self.nombre_agente, comentario)
                 t_nuevo.delete("1.0", "end")
                 _refrescar_seguimientos()
             else:
@@ -8003,6 +8020,156 @@ class MDYCallReminderApp:
                                                        en_mute, solo_latido=solo_latido)
         except Exception as e:
             log_evento(f"SUPABASE: fallo la doble escritura de estado en vivo para '{usuario}': {e}")
+
+    # --- AGENDA + AGENDA_SEGUIMIENTO (5to dominio, ver MIGRACION_SUPABASE.md) ---
+    # Unico dominio donde Sheets y Supabase identifican una fila de forma
+    # distinta (numero de fila vs id real de Postgres) - por eso, a
+    # diferencia de los demas dominios, reasignar/marcar notificado/
+    # actualizar status/agregar seguimiento necesitan resolver primero el
+    # id real de Supabase a partir del numero de fila de Sheets (columna
+    # puente "sheets_fila", ver datos_supabase.py). Si esa resolucion no
+    # encuentra nada (ej. el recordatorio se creo antes de esta migracion,
+    # o algo fallo en su momento), la operacion se salta en silencio sin
+    # loguear error - no es un fallo, es esperable para datos viejos.
+
+    def _escribir_recordatorio_supabase_crear(self, usuario, nombre_agente, tipo_seguimiento,
+                                              fecha_hora_evento, anticipacion_min, titulo,
+                                              customer_id, contacto, asunto, sot, motivo, detalle,
+                                              prioridad, asignado_por):
+        """Vuelve a leer la agenda de 'usuario' desde Sheets para encontrar
+        el numero de fila del recordatorio recien creado (crear_recordatorio
+        de Sheets no lo devuelve, y no vale la pena tocar esa funcion ya
+        probada en produccion solo por esto) - la fila con el _fila mas alto
+        es la recien agregada, ya que Sheets siempre agrega al final."""
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            propios = listar_recordatorios_usuario(self.worksheet_agenda, usuario)
+            fila_sheets = max((r["_fila"] for r in propios), default=None)
+            try:
+                _datos_supabase.crear_recordatorio(cliente, usuario, nombre_agente, tipo_seguimiento,
+                                                   fecha_hora_evento, anticipacion_min, titulo=titulo,
+                                                   customer_id=customer_id, contacto=contacto, asunto=asunto,
+                                                   sot=sot, motivo=motivo, detalle=detalle,
+                                                   prioridad=prioridad, asignado_por=asignado_por,
+                                                   sheets_fila=fila_sheets)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al crear un recordatorio para '{usuario}': {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _escribir_recordatorio_supabase_reasignar(self, fila_sheets, nuevo_usuario, nuevo_nombre_agente):
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            id_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
+            if id_supabase is None:
+                return
+            try:
+                _datos_supabase.reasignar_recordatorio(cliente, id_supabase, nuevo_usuario, nuevo_nombre_agente)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al reasignar el recordatorio (fila {fila_sheets}): {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _escribir_recordatorio_supabase_notificado(self, fila_sheets):
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            id_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
+            if id_supabase is None:
+                return
+            try:
+                _datos_supabase.marcar_recordatorio_notificado(cliente, id_supabase)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al marcar notificado (fila {fila_sheets}): {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _escribir_recordatorio_supabase_status(self, fila_sheets, status, enlace_evidencia=None):
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            id_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
+            if id_supabase is None:
+                return
+            try:
+                _datos_supabase.actualizar_status_agenda(cliente, id_supabase, status,
+                                                         enlace_evidencia=enlace_evidencia)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al actualizar status (fila {fila_sheets}): {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _escribir_seguimiento_supabase_agregar(self, fila_sheets, usuario, nombre_agente, comentario):
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            id_agenda_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
+            if id_agenda_supabase is None:
+                return
+            try:
+                _datos_supabase.agregar_seguimiento(cliente, id_agenda_supabase, usuario, nombre_agente, comentario)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al agregar seguimiento (fila {fila_sheets}): {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    # --- BITACORA (6to dominio, ver MIGRACION_SUPABASE.md) - mismo problema
+    # de correlacion fila/id que Agenda, mismo puente "sheets_fila". ---
+
+    def _escribir_bitacora_supabase_crear(self, sn_llamada, customer_id, nombre_cliente, motivo,
+                                          notas, remedio, usuario, nombre_agente):
+        """Vuelve a leer la bitacora de 'usuario' para encontrar el numero
+        de fila recien creado (agregar_bloque_bitacora de Sheets no lo
+        devuelve), igual que _escribir_recordatorio_supabase_crear."""
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            propios = listar_bitacora_usuario(self.worksheet_bitacora, usuario)
+            fila_sheets = max((r["_fila"] for r in propios), default=None)
+            try:
+                _datos_supabase.agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente,
+                                                        motivo, notas, remedio, usuario=usuario,
+                                                        nombre_agente=nombre_agente, sheets_fila=fila_sheets)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al crear bitacora para '{usuario}': {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _escribir_bitacora_supabase_actualizar(self, fila_sheets, motivo=None, notas=None,
+                                               remedio=None, sn_llamada=None, customer_id=None):
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            id_supabase = _datos_supabase.buscar_id_bitacora_por_sheets_fila(cliente, fila_sheets)
+            if id_supabase is None:
+                return
+            try:
+                _datos_supabase.actualizar_registro_bitacora(cliente, id_supabase, motivo=motivo, notas=notas,
+                                                             remedio=remedio, sn_llamada=sn_llamada,
+                                                             customer_id=customer_id)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura al actualizar bitacora (fila {fila_sheets}): {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    # --- EVENTOS / TME (7mo y ultimo dominio, ver MIGRACION_SUPABASE.md) ---
+    # Append-only, sin operaciones de edicion posteriores (_ultima_fila_
+    # espera se guarda pero no se usa en ningun lado, igual que en Sheets)
+    # - no hace falta ningun puente sheets_fila/id como en Agenda/Bitacora.
+
+    def _escribir_evento_supabase(self, usuario, nombre_agente, campana, tipo_evento, duracion_seg):
+        def _trabajo():
+            cliente = self._cliente_supabase()
+            if cliente is None:
+                return
+            try:
+                _datos_supabase.registrar_evento(cliente, usuario, nombre_agente, campana,
+                                                 tipo_evento, duracion_seg)
+            except Exception as e:
+                log_evento(f"SUPABASE: fallo la doble escritura de un evento '{tipo_evento}' para '{usuario}': {e}")
+        threading.Thread(target=_trabajo, daemon=True).start()
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:
@@ -9132,6 +9299,7 @@ class MDYCallReminderApp:
             ok = reasignar_recordatorio(self.worksheet_agenda, registro.get("_fila"),
                                         nuevo_usuario, nuevo_nombre)
             if ok:
+                self._escribir_recordatorio_supabase_reasignar(registro.get("_fila"), nuevo_usuario, nuevo_nombre)
                 log_evento(f"AGENDA: reasignado de {registro.get('Usuario')} a {nuevo_usuario} (fila {registro.get('_fila')})")
                 messagebox.showinfo("Reasignación exitosa",
                                     f"Pendiente reasignado a {nuevo_usuario}.", parent=dlg)
@@ -9220,6 +9388,8 @@ class MDYCallReminderApp:
             ok = actualizar_status_agenda(self.worksheet_agenda, registro.get("_fila"),
                                           "Atencion confirmada", "Marcado por supervisor")
             if ok:
+                self._escribir_recordatorio_supabase_status(registro.get("_fila"), "Atencion confirmada",
+                                                            "Marcado por supervisor")
                 messagebox.showinfo("OK", "Pendiente marcado como atendido.", parent=dlg)
                 dlg.destroy()
                 self._cache_agenda_todos.clear()
