@@ -344,7 +344,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.28 (migracion-supabase: doble escritura Campanas + Agentes + Config remota + Estado en vivo)"
+APP_BUILD = "2026-09-16.29 (fix: la alerta de espera ya no se autocancela con su propio beep)"
 
 
 SCOPES = [
@@ -2679,6 +2679,13 @@ class MonitorAudio:
         # su propio hilo (ver _loop_audifono) y leido sin bloqueo por _loop.
         self._ultimo_nivel_cliente = 0.0
         self._lock_nivel_cliente = threading.Lock()
+        # Ventana en la que se ignora el nivel de salida (ver
+        # silenciar_deteccion_cliente): el beep de alerta propio
+        # (winsound.Beep) suena por el MISMO dispositivo de salida que este
+        # monitor escucha en loopback para detectar al cliente - sin esto,
+        # el propio beep se detecta como "el cliente volvio a hablar" y
+        # cierra la alerta recien mostrada casi al instante.
+        self._ignorar_cliente_hasta = 0.0
         # Cache de interfaces COM del microfono para el chequeo de mute, de
         # uso EXCLUSIVO del hilo de _loop (los objetos COM no se comparten
         # entre hilos) - ver microfono_esta_muteado().
@@ -2705,6 +2712,13 @@ class MonitorAudio:
     def _nivel_cliente_actual(self):
         with self._lock_nivel_cliente:
             return self._ultimo_nivel_cliente
+
+    def silenciar_deteccion_cliente(self, segundos=1.2):
+        """Ignora el nivel de salida (cliente) durante 'segundos' - llamar
+        justo antes de reproducir un sonido de alerta propio (ver
+        _mostrar_popup/_reproducir_sonido en la app), para que ese mismo
+        sonido no se autodetecte como "el cliente volvio a hablar"."""
+        self._ignorar_cliente_hasta = time.monotonic() + segundos
 
     def _abrir_stream_audifono(self, bloque_seg):
         """Intenta abrir captura en loopback del dispositivo de salida por
@@ -2810,7 +2824,8 @@ class MonitorAudio:
                         self.on_nivel_agente(nivel)
 
                     nivel_salida = self._nivel_cliente_actual()
-                    cliente_hablando = nivel_salida >= umbral_cliente
+                    cliente_hablando = (nivel_salida >= umbral_cliente
+                                        and time.monotonic() >= self._ignorar_cliente_hasta)
 
                     # Mute y silencio son dos estados excluyentes: un mic
                     # muteado siempre mide nivel ~0 (silencio de hardware), asi
@@ -5171,6 +5186,12 @@ class MDYCallReminderApp:
         else:
             self.popup_activo = popup
         if self.cfg.get("sonido_activado", True):
+            # El beep suena por el mismo dispositivo de salida que el
+            # monitor escucha en loopback para detectar al cliente - sin
+            # esto, el propio beep se autodetecta como "el cliente volvio
+            # a hablar" y cierra esta misma alerta casi al instante.
+            if hasattr(self, "monitor") and self.monitor is not None:
+                self.monitor.silenciar_deteccion_cliente()
             self._reproducir_sonido(critico=es_critico)
         if self.cfg.get("vibracion_activada", True) and nivel == "critico":
             self._vibrar_ventana(popup, pos_x, pos_y)
