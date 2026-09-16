@@ -7856,12 +7856,21 @@ class MDYCallReminderApp:
         MIGRACION_SUPABASE.md). Devuelve None sin lanzar error si falta la
         libreria, el archivo datos_supabase.py, o supabase_config.json -
         en ese caso, cada dominio migrado sigue funcionando solo con
-        Sheets, exactamente como hasta ahora."""
+        Sheets, exactamente como hasta ahora. Deja un rastro en el log en
+        ambos casos (sin conexion / conexion lograda) para poder
+        diagnosticar sin adivinar si la doble escritura ni se intento."""
         if not DATOS_SUPABASE_DISPONIBLE:
+            log_evento("SUPABASE: no se pudo importar datos_supabase.py (falta el archivo en este build, "
+                      "o la libreria 'supabase' no esta instalada) - se sigue usando solo Sheets.")
             return None
         if self.cliente_supabase is not None:
             return self.cliente_supabase
         self.cliente_supabase = _datos_supabase.conectar_supabase()
+        if self.cliente_supabase is None:
+            log_evento("SUPABASE: conectar_supabase() devolvio None (revisar que exista "
+                      "supabase_config.json junto al .exe, bien formado) - se sigue usando solo Sheets.")
+        else:
+            log_evento("SUPABASE: conexion establecida correctamente.")
         return self.cliente_supabase
 
     def _escribir_campana_supabase(self, nombre):

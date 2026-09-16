@@ -9,6 +9,12 @@
 ; IMPORTANTE: antes de compilar este .iss, primero corre build_exe.bat
 ; para generar dist\MDYCallReminder.exe y dist\MDYWatchdog.exe, y asegurate
 ; de tener call_reminder_auth.json y crypto.key en esta misma carpeta.
+;
+; supabase_config.json (migracion a Supabase en curso, ver
+; MIGRACION_SUPABASE.md) es OPCIONAL: si esta en esta misma carpeta al
+; compilar, el instalador lo copia igual que los otros 2 archivos; si no
+; esta, el instalador compila igual (la app sigue funcionando 100% con
+; Sheets, sin esa doble escritura).
 ; =====================================================
 
 #define MyAppName "MDY Call Reminder"
@@ -37,6 +43,7 @@ Source: "dist\MDYCallReminder.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\MDYWatchdog.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "call_reminder_auth.json"; DestDir: "{app}"; Flags: ignoreversion
 Source: "crypto.key"; DestDir: "{app}"; Flags: ignoreversion
+Source: "supabase_config.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "assets\tabler-icons.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\icon.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\tray-icon-256-transparent.png"; DestDir: "{app}\assets"; Flags: ignoreversion
