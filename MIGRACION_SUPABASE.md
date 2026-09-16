@@ -5,11 +5,14 @@ Este documento vive en su propia rama (`migracion-supabase`) para no tocar la ra
 ## Estado actual (arrancado el 2026-09-15)
 
 - ✅ Proyecto Supabase creado (`mdy-call-reminder`, org `epgydtquzqzxupazojit`, región `sa-east-1`, plan gratuito $0/mes, ref `jknxeakeayjgatfqbwmm`).
-- ✅ Esquema inicial aplicado: las 8 tablas de la sección 3 (migraciones `esquema_inicial` y `activar_realtime`), verificadas con `list_tables` (0 filas cada una, como corresponde a un proyecto nuevo).
+- ✅ Esquema inicial aplicado: las 8 tablas de la sección 3 (migraciones `esquema_inicial` y `activar_realtime`), verificadas con `list_tables`.
 - ✅ Realtime activado en `estado_en_vivo`, `config_remota`, `agenda`.
 - ⚠️ **RLS (Row Level Security) sigue desactivado a propósito** (fase inicial, ver sección 3) — el linter de seguridad de Supabase lo marca como hallazgo `ERROR` en las 8 tablas: con RLS apagado, cualquiera con la clave `anon` puede leer/escribir cualquier fila directo, sin pasar por la app. Es el mismo nivel de confianza que hoy tiene `call_reminder_auth.json` (una sola credencial con acceso total), así que no es una regresión — pero como el propio Supabase obliga a decirlo explícitamente: **antes de repartir la clave `anon` en un `.exe` a 300 PCs, hay que decidir si esto es aceptable a largo plazo o si conviene sumar políticas de RLS reales** (queda anotado como mejora de seguridad pendiente, sección 3).
-- 🔜 Primer dominio en código: `datos_supabase.py` con `conectar_supabase()` + `listar_campanas`/`crear_campana` (Campañas, el dominio más chico del orden sugerido). **Todavía sin probar de punta a punta**: el entorno de desarrollo donde se escribió este código no tiene salida de red hacia `*.supabase.co` (política de red del sandbox), así que la conexión real hay que probarla desde una máquina con salida a internet normal (cualquier PC de agente, o la máquina de quien siga la migración) antes de confiar en este archivo.
-- Credenciales del proyecto (URL + clave `anon`) entregadas en el chat de esta sesión — guardarlas en `supabase_config.json` junto a `mdy_call_reminder.py` (mismo patrón que `call_reminder_auth.json`, ya cubierto por `.gitignore`) para poder correr el smoke test.
+- ✅ **Probado de punta a punta desde una PC real** (`diagnostico_supabase.py`): Campañas, Agentes y Config remota funcionan — conectar, leer, escribir, releer y confirmar.
+- ✅ Dominios migrados en código hasta ahora (`datos_supabase.py`): **Campañas**, **Agentes**, **Config remota**.
+- 📌 **Cambio al orden de la sección 4**: Agentes se adelantó a segundo lugar (antes de Config remota). Motivo descubierto al probar: `agenda`, `estado_en_vivo`, `config_remota`, `bitacora` y `eventos` tienen clave foránea a `agentes(usuario)` — sin al menos un agente cargado, insertar en cualquiera de esas tablas falla por integridad referencial. Agentes queda como prerequisito real de casi todo lo demás.
+- ⚠️ **Decisión pendiente sobre `eliminar_agente`**: en Sheets, borrar la fila de un agente es incondicional. En Postgres, si ese agente ya tiene historial (agenda, bitácora, eventos), el `DELETE` va a fallar por la misma integridad referencial de arriba (comportamiento por defecto, no configuré `ON DELETE CASCADE` a propósito, para no perder historial de compliance sin querer). Antes de cortar el dominio Agentes a Supabase hay que decidir: ¿bloquear el borrado de un agente con historial (mostrando un error claro), o pasar a un "borrado lógico" (marcarlo inactivo en vez de eliminar la fila)? Recomiendo lo segundo, pero es una decisión de producto, no la tomé por mi cuenta.
+- Credenciales del proyecto (URL + clave `anon`) entregadas en el chat de esta sesión — guardarlas en `supabase_config.json` junto a `mdy_call_reminder.py` (mismo patrón que `call_reminder_auth.json`, ya cubierto por `.gitignore`).
 
 ## 1. Por qué migramos
 
@@ -154,11 +157,11 @@ RLS (Row Level Security): **fase inicial con RLS permisivo** (una sola clave, ig
 5. Verificar en producción real durante unos días (comparando conteos/spot-checks entre Sheets y Supabase).
 6. Cortar la escritura a Sheets para ese dominio. Repetir con el siguiente.
 
-Orden sugerido (menor a mayor riesgo/impacto):
-1. **Campañas** — solo lectura, bajo volumen, ideal para probar el cableado end-to-end sin arriesgar nada crítico.
-2. **Config remota** — aislado, ya es efímero por diseño.
-3. **Estado en vivo** — buen candidato para probar Realtime reemplazando el sondeo de 7s/20s.
-4. **Agentes** — dato de autenticación, más crítico: probar a fondo el login con hash de contraseña antes de cortar Sheets.
+Orden real (actualizado tras empezar a probar - ver "Estado actual" arriba):
+1. **Campañas** — solo lectura, bajo volumen, ideal para probar el cableado end-to-end sin arriesgar nada crítico. ✅ código listo y probado.
+2. **Agentes** — se adelantó: casi todas las demás tablas tienen clave foránea a `agentes(usuario)`, así que sin agentes cargados no se puede probar nada más. Dato de autenticación, más crítico: probar a fondo el login con hash de contraseña antes de cortar Sheets. ✅ código listo y probado (falta decidir el comportamiento de `eliminar_agente` con historial, ver arriba).
+3. **Config remota** — aislado, ya es efímero por diseño. ✅ código listo y probado.
+4. **Estado en vivo** — buen candidato para probar Realtime reemplazando el sondeo de 7s/20s.
 5. **Agenda + Agenda_seguimiento** — el cambio de "fila" a "id" real toca más código (reasignar, marcar notificado, etc.).
 6. **Bitácora** — datos cifrados de cliente, exige verificar que cifrar/descifrar sigue funcionando igual.
 7. **Eventos/TME** — estructuralmente el más simple, pero típicamente el de más volumen histórico acumulado a migrar.
