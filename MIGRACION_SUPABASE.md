@@ -8,10 +8,9 @@ Este documento vive en su propia rama (`migracion-supabase`) para no tocar la ra
 - ✅ Esquema inicial aplicado: las 8 tablas de la sección 3 (migraciones `esquema_inicial` y `activar_realtime`), verificadas con `list_tables`.
 - ✅ Realtime activado en `estado_en_vivo`, `config_remota`, `agenda`.
 - ⚠️ **RLS (Row Level Security) sigue desactivado a propósito** (fase inicial, ver sección 3) — el linter de seguridad de Supabase lo marca como hallazgo `ERROR` en las 8 tablas: con RLS apagado, cualquiera con la clave `anon` puede leer/escribir cualquier fila directo, sin pasar por la app. Es el mismo nivel de confianza que hoy tiene `call_reminder_auth.json` (una sola credencial con acceso total), así que no es una regresión — pero como el propio Supabase obliga a decirlo explícitamente: **antes de repartir la clave `anon` en un `.exe` a 300 PCs, hay que decidir si esto es aceptable a largo plazo o si conviene sumar políticas de RLS reales** (queda anotado como mejora de seguridad pendiente, sección 3).
-- ✅ **Probado de punta a punta desde una PC real** (`diagnostico_supabase.py`, 4 corridas): Campañas, Agentes, Config remota, Estado en vivo, Agenda/Agenda_seguimiento y **Bitácora** funcionan — conectar, leer, escribir, releer, latido, reasignar, marcar notificado, actualizar status, seguimiento y bitácora (guardar, buscar con filtro de `sn_llamada`, `usuarios_permitidos`, editar).
-- ✅ Dominios migrados en código hasta ahora (`datos_supabase.py`): **Campañas**, **Agentes**, **Config remota**, **Estado en vivo**, **Agenda + Agenda_seguimiento**, **Bitácora**, **Eventos/TME** (los 7 dominios del plan).
-- 🔜 **Eventos/TME sin confirmar todavía en una PC real** — el script ya lo incluye (`registrar_evento`, `listar_eventos` con filtros de fecha/usuario/status/campaña, `listar_status_disponibles`), falta la próxima corrida. Con esto se completa el código de los 7 dominios; el siguiente paso grande es reemplazar el sondeo por tiempo real (sección 5).
-- 🐛 **Bug encontrado y corregido al implementar Eventos/TME**: `listar_agentes` y `listar_estado_en_vivo` solo soportaban un `campana` como string único, pero la app real también pasa listas/tuplas (roles con varias campañas asignadas, ej. Ejecutivo/Supervisor). Se agregó `_filtro_campanas_normalizado()` (portado del mismo helper de Sheets) y se corrigieron ambas funciones. El script de diagnóstico ahora incluye un chequeo de regresión específico para este caso.
+- ✅ **Probado de punta a punta desde una PC real** (`diagnostico_supabase.py`, 5 corridas): **los 7 dominios del plan funcionan** — Campañas, Agentes, Config remota, Estado en vivo, Agenda/Agenda_seguimiento, Bitácora y **Eventos/TME** (conectar, leer, escribir, releer, latido, reasignar, marcar notificado, actualizar status, seguimiento, bitácora, registrar/listar eventos y status disponibles), incluyendo el chequeo de regresión del filtro de campaña como lista.
+- ✅ Dominios migrados en código y confirmados (`datos_supabase.py`): **Campañas**, **Agentes**, **Config remota**, **Estado en vivo**, **Agenda + Agenda_seguimiento**, **Bitácora**, **Eventos/TME** — plan de migración de datos 100% cubierto en código y probado. El siguiente paso grande es reemplazar el sondeo periódico por suscripciones en tiempo real (sección 5); todavía no se tocó `mdy_call_reminder.py`.
+- 🐛 **Bug encontrado y corregido al implementar Eventos/TME**: `listar_agentes` y `listar_estado_en_vivo` solo soportaban un `campana` como string único, pero la app real también pasa listas/tuplas (roles con varias campañas asignadas, ej. Ejecutivo/Supervisor). Se agregó `_filtro_campanas_normalizado()` (portado del mismo helper de Sheets) y se corrigieron ambas funciones. El script de diagnóstico incluye un chequeo de regresión específico para este caso, confirmado en la última corrida.
 - ⚠️ **Corrección a este mismo documento**: la sección "Puntos a preservar" (más abajo) decía que Bitácora usaba el mismo cifrado Fernet que "Contacto" en Agenda — **no es así**, se verificó directo en `agregar_bloque_bitacora()` y ningún campo de Bitácora se cifra hoy (se guardan en texto plano en Sheets). La migración replica ese comportamiento tal cual; agregar cifrado ahí sería una mejora nueva a decidir aparte, no algo que debía asumirse sin verificar.
 - 📌 **Cambio al orden de la sección 4**: Agentes se adelantó a segundo lugar (antes de Config remota). Motivo descubierto al probar: `agenda`, `estado_en_vivo`, `config_remota`, `bitacora` y `eventos` tienen clave foránea a `agentes(usuario)` — sin al menos un agente cargado, insertar en cualquiera de esas tablas falla por integridad referencial. Agentes queda como prerequisito real de casi todo lo demás.
 - ⚠️ **Decisión pendiente sobre `eliminar_agente`**: en Sheets, borrar la fila de un agente es incondicional. En Postgres, si ese agente ya tiene historial (agenda, bitácora, eventos), el `DELETE` va a fallar por la misma integridad referencial de arriba (comportamiento por defecto, no configuré `ON DELETE CASCADE` a propósito, para no perder historial de compliance sin querer). Antes de cortar el dominio Agentes a Supabase hay que decidir: ¿bloquear el borrado de un agente con historial (mostrando un error claro), o pasar a un "borrado lógico" (marcarlo inactivo en vez de eliminar la fila)? Recomiendo lo segundo, pero es una decisión de producto, no la tomé por mi cuenta.
@@ -167,7 +166,7 @@ Orden real (actualizado tras empezar a probar - ver "Estado actual" arriba):
 4. **Estado en vivo** — buen candidato para probar Realtime reemplazando el sondeo de 7s/20s. ✅ código listo y probado.
 5. **Agenda + Agenda_seguimiento** — el cambio de "fila" a "id" real toca más código (reasignar, marcar notificado, etc.). ✅ código listo y probado.
 6. **Bitácora** — sin cifrado real hoy (ver corrección arriba), texto plano igual que Sheets. ✅ código listo y probado.
-7. **Eventos/TME** — estructuralmente el más simple, pero típicamente el de más volumen histórico acumulado a migrar. ✅ código listo, falta confirmar en una PC real (último dominio del plan).
+7. **Eventos/TME** — estructuralmente el más simple, pero típicamente el de más volumen histórico acumulado a migrar. ✅ código listo y probado (último dominio del plan — con esto los 7 quedan confirmados de punta a punta).
 
 ## 5. Reemplazo de sondeo por tiempo real (después de migrar cada dominio)
 
@@ -188,10 +187,10 @@ Reusar el patrón de test ya establecido en este proyecto (`App.__new__(App)` + 
 
 ## 7. Trabajo de infraestructura (fuera del código Python)
 
-- [ ] Crear proyecto Supabase (nivel gratuito).
-- [ ] Crear las 8 tablas (script SQL de la sección 3).
-- [ ] Activar Realtime en `estado_en_vivo`, `config_remota`, `agenda`.
-- [ ] Generar credenciales (`SUPABASE_URL`, `SUPABASE_KEY`) y empaquetarlas igual que `call_reminder_auth.json` hoy (archivo junto al `.exe`, no en el código fuente).
+- [x] Crear proyecto Supabase (nivel gratuito).
+- [x] Crear las 8 tablas (script SQL de la sección 3).
+- [x] Activar Realtime en `estado_en_vivo`, `config_remota`, `agenda`.
+- [x] Generar credenciales (`SUPABASE_URL`, `SUPABASE_KEY`) y empaquetarlas igual que `call_reminder_auth.json` hoy (archivo junto al `.exe`, no en el código fuente).
 - [ ] Agregar `supabase-py` a los requisitos (`pip install supabase`) y a `build_exe.bat`/`installer.iss`.
 
 ## 8. Qué NO cambia (para tranquilidad)
@@ -203,4 +202,10 @@ Reusar el patrón de test ya establecido en este proyecto (`App.__new__(App)` + 
 
 ## 9. Próximo paso concreto
 
-Cuando quieran arrancar: empezar por el punto 1 del orden de migración (Campañas) — es el dominio más chico y sirve para validar todo el cableado (conexión a Supabase, credenciales empaquetadas, patrón de doble escritura) sin arriesgar nada crítico.
+Los 7 dominios de datos (sección 4) están con código listo en `datos_supabase.py` y confirmados de punta a punta en una PC real con `diagnostico_supabase.py`. Todavía no se tocó `mdy_call_reminder.py` — toda la capa de acceso a Supabase vive en un módulo aparte, sin cablear a la app real.
+
+Quedan dos decisiones de producto pendientes antes de avanzar al corte real (no las tomé por mi cuenta, ver "Estado actual"):
+1. **RLS**: sigue desactivado; decidir si alcanza con el mismo nivel de confianza de hoy (una sola credencial de confianza total) antes de repartir la clave `anon` en 300 PCs, o si conviene sumar políticas reales.
+2. **`eliminar_agente` con historial**: en Postgres falla si el agente ya tiene datos relacionados (a diferencia de Sheets); decidir si bloquear el borrado con un error claro o pasar a borrado lógico (recomendado).
+
+El siguiente paso técnico, siguiendo la sección 4 (paso 3 en adelante: doble escritura → cortar lecturas → verificar en producción → cortar escritura a Sheets), es empezar a cablear `mdy_call_reminder.py` para que use `datos_supabase.py`, dominio por dominio, en el mismo orden en que se migró el código (Campañas → Agentes → Config remota → Estado en vivo → Agenda/Agenda_seguimiento → Bitácora → Eventos/TME) — o, alternativamente, arrancar antes con la sección 5 (reemplazo de sondeo por tiempo real) si se prefiere validar Realtime antes de tocar la app principal.
