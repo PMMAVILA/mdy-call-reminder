@@ -76,8 +76,10 @@ def main():
 
     # --- AGENTES ---
     print(f"\n5) [Agentes] creando el agente de prueba '{USUARIO_PRUEBA}'...")
-    # Por si quedo de una corrida anterior que fallo a mitad de camino:
-    ds.eliminar_agente(cliente, USUARIO_PRUEBA)
+    # Por si quedo de una corrida anterior que fallo a mitad de camino: borrado
+    # DURO (no ds.eliminar_agente, que ahora es logico/activo=False) porque
+    # "usuario" es la clave primaria y un insert chocaria con la fila vieja.
+    cliente.table("agentes").delete().eq("usuario", USUARIO_PRUEBA).execute()
     if not ds.crear_agente(cliente, USUARIO_PRUEBA, "Agente de Prueba",
                            "Prueba de diagnostico", "clave_temporal_123"):
         fallar("crear_agente devolvio False.")
@@ -260,20 +262,41 @@ def main():
         fallar(f"'ESPERA' deberia aparecer en listar_status_disponibles, se leyo: {status_disp}")
     print(f"   [Eventos] OK - status disponibles: {status_disp}")
 
-    # --- LIMPIEZA (para poder correr este script de nuevo sin dejar basura) ---
-    print("\n13) Limpiando los datos de prueba...")
+    # --- BORRADO LOGICO DE AGENTES (agregado junto con RLS/soft-delete,
+    # ver MIGRACION_SUPABASE.md: eliminar_agente ya no borra la fila, la
+    # desactiva - necesario porque el agente de prueba ya tiene historial
+    # en agenda/bitacora/estado_en_vivo/eventos y un DELETE real fallaria
+    # por la clave foranea) ---
+    print("\n13) Verificando el borrado logico de agentes (eliminar_agente)...")
+    if not ds.eliminar_agente(cliente, USUARIO_PRUEBA):
+        fallar("eliminar_agente devolvio False.")
+    if ds.buscar_agente(cliente, USUARIO_PRUEBA)[0] is not None:
+        fallar("buscar_agente sigue encontrando al agente despues de eliminar_agente (deberia estar inactivo).")
+    if any(a["usuario"] == USUARIO_PRUEBA for a in ds.listar_agentes(cliente)):
+        fallar("listar_agentes sigue devolviendo al agente despues de eliminar_agente.")
+    _, registro_inactivo = ds.buscar_agente(cliente, USUARIO_PRUEBA, incluir_inactivos=True)
+    if registro_inactivo is None or registro_inactivo.get("activo") is not False:
+        fallar(f"con incluir_inactivos=True deberia aparecer con activo=False, se leyo: {registro_inactivo}")
+    print("   OK - eliminar_agente desactiva en vez de borrar; el agente ya no aparece en listar_agentes"
+         " ni buscar_agente, pero sigue existiendo (con su historial) via incluir_inactivos=True.")
+
+    # --- LIMPIEZA (para poder correr este script de nuevo sin dejar basura;
+    # aca si se borra la fila de agentes de verdad, con delete directo, ya
+    # que ds.eliminar_agente ahora solo desactiva) ---
+    print("\n14) Limpiando los datos de prueba...")
     cliente.table("eventos").delete().eq("id", id_evento).execute()
     cliente.table("bitacora").delete().eq("id", fila_bitacora).execute()
     cliente.table("agenda_seguimiento").delete().eq("fila_agenda", fila_agenda).execute()
     cliente.table("agenda").delete().eq("id", fila_agenda).execute()
     cliente.table("estado_en_vivo").delete().eq("usuario", USUARIO_PRUEBA).execute()
     cliente.table("config_remota").delete().eq("usuario", USUARIO_PRUEBA).execute()
-    ds.eliminar_agente(cliente, USUARIO_PRUEBA)
+    cliente.table("agentes").delete().eq("usuario", USUARIO_PRUEBA).execute()
     cliente.table("campanas").delete().eq("nombre", "Prueba de diagnostico").execute()
     print("   Listo.")
 
     print("\nDIAGNOSTICO COMPLETO: los 7 dominios del plan (Campanas, Agentes, Config remota, "
-         "Estado en vivo, Agenda/Agenda_seguimiento, Bitacora y Eventos/TME) funcionan de punta a punta.")
+         "Estado en vivo, Agenda/Agenda_seguimiento, Bitacora y Eventos/TME) funcionan de punta a punta,"
+         " incluyendo el borrado logico de agentes.")
     print("Se puede seguir con el reemplazo de sondeo por tiempo real (seccion 5 del plan).")
 
 

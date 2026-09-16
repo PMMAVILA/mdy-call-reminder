@@ -148,8 +148,17 @@ def conectar_supabase():
 #    (_campanas_asignadas_a_texto/campanas_asignadas_de_registro). Acá es
 #    un array real (text[]) - se pasa y se devuelve como lista de Python,
 #    sin parsear/armar texto a mano.
+#  - Borrado logico: en Sheets, eliminar_agente() borraba la fila sin
+#    condiciones. En Postgres, un agente con historial (agenda/bitacora/
+#    eventos) no se puede borrar por la clave foranea de esas tablas -
+#    ver decision documentada en MIGRACION_SUPABASE.md. Se agrega una
+#    columna "activo" (default True): eliminar_agente() la pone en False
+#    en vez de borrar la fila, y listar_agentes()/buscar_agente() solo
+#    devuelven agentes activos por defecto (mismo efecto visible que un
+#    borrado real: el agente deja de aparecer y no puede loguearse), con
+#    un parametro para incluir inactivos cuando haga falta a futuro.
 
-def listar_agentes(cliente, campana=None):
+def listar_agentes(cliente, campana=None, incluir_inactivos=False):
     """Igual que listar_agentes(worksheet, campana) de Sheets: campana
     puede ser None (sin filtro), un string (una sola campana) o una
     lista/tupla/set (varias campanas a la vez - ver
@@ -157,7 +166,10 @@ def listar_agentes(cliente, campana=None):
     if cliente is None:
         return []
     try:
-        resp = cliente.table("agentes").select("*").execute()
+        query = cliente.table("agentes").select("*")
+        if not incluir_inactivos:
+            query = query.eq("activo", True)
+        resp = query.execute()
     except Exception:
         return []
     registros = resp.data or []
@@ -167,15 +179,19 @@ def listar_agentes(cliente, campana=None):
     return [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
 
 
-def buscar_agente(cliente, usuario):
+def buscar_agente(cliente, usuario, incluir_inactivos=False):
     """Devuelve (usuario, dict) si existe, o (None, None). El primer
     elemento reemplaza a 'fila' en las llamadas a actualizar_agente()/
-    eliminar_agente()."""
+    eliminar_agente(). Por defecto no encuentra agentes desactivados
+    (mismo efecto que estar borrado, incluido para el login)."""
     usuario = (usuario or "").strip()
     if cliente is None or not usuario:
         return None, None
     try:
-        resp = cliente.table("agentes").select("*").ilike("usuario", usuario).limit(1).execute()
+        query = cliente.table("agentes").select("*").ilike("usuario", usuario)
+        if not incluir_inactivos:
+            query = query.eq("activo", True)
+        resp = query.limit(1).execute()
     except Exception:
         return None, None
     if not resp.data:
@@ -197,6 +213,7 @@ def crear_agente(cliente, usuario, nombre, campana, password_plano, rol=ROL_AGEN
             "debe_cambiar_clave": True,
             "rol": rol or ROL_AGENTE,
             "campanas_asignadas": list(campanas_asignadas or []),
+            "activo": True,
         }).execute()
         return True
     except Exception:
@@ -231,10 +248,14 @@ def actualizar_agente(cliente, usuario, nombre=None, campana=None,
 
 
 def eliminar_agente(cliente, usuario):
+    """Borrado logico (ver nota arriba): pone activo=False en vez de
+    borrar la fila, para no chocar con la clave foranea de agenda/
+    bitacora/estado_en_vivo/config_remota/eventos cuando el agente ya
+    tiene historial."""
     if cliente is None or not usuario:
         return False
     try:
-        cliente.table("agentes").delete().eq("usuario", usuario).execute()
+        cliente.table("agentes").update({"activo": False}).eq("usuario", usuario).execute()
         return True
     except Exception:
         return False
