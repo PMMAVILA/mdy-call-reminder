@@ -2,8 +2,8 @@
 # DIAGNOSTICO SUPABASE - script independiente (migracion en curso)
 # =====================================================
 # Que hace: prueba la conexion real a Supabase de punta a punta (lectura y
-# escritura) contra los 3 dominios migrados hasta ahora: Campanas, Agentes
-# y Config remota (ver MIGRACION_SUPABASE.md). Al final borra todo lo que
+# escritura) contra los 4 dominios migrados hasta ahora: Campanas, Agentes,
+# Config remota y Estado en vivo (ver MIGRACION_SUPABASE.md). Al final borra todo lo que
 # escribio de prueba, asi se puede correr las veces que haga falta sin
 # dejar basura. Pensado para correr desde una maquina con salida a
 # internet normal (el entorno de desarrollo donde se escribio
@@ -104,15 +104,41 @@ def main():
         fallar("la configuracion sigue apareciendo como pendiente despues de marcarla aplicada.")
     print("   [Config remota] OK - ya no aparece como pendiente.")
 
+    # --- ESTADO EN VIVO ---
+    print("\n7) [Estado en vivo] creando la fila inicial (solo_latido=False)...")
+    if not ds.actualizar_estado_en_vivo(cliente, USUARIO_PRUEBA, "Agente de Prueba",
+                                        "Prueba de diagnostico", en_mute=False):
+        fallar("actualizar_estado_en_vivo (creacion) devolvio False.")
+    estados = ds.listar_estado_en_vivo(cliente, campana="Prueba de diagnostico")
+    fila_estado = next((e for e in estados if e["usuario"] == USUARIO_PRUEBA), None)
+    if fila_estado is None:
+        fallar("listar_estado_en_vivo (filtrado por campana) no encontro la fila recien creada.")
+    if fila_estado.get("en_mute") is not False:
+        fallar(f"en_mute deberia ser False, se leyo: {fila_estado.get('en_mute')}")
+    print(f"   [Estado en vivo] OK - fila creada: {fila_estado}")
+
+    print("   [Estado en vivo] probando el latido (solo_latido=True)...")
+    latido_antes = fila_estado["ultimo_latido"]
+    if not ds.actualizar_estado_en_vivo(cliente, USUARIO_PRUEBA, "Agente de Prueba",
+                                        "Prueba de diagnostico", en_mute=False, solo_latido=True):
+        fallar("actualizar_estado_en_vivo (solo_latido) devolvio False.")
+    estados2 = ds.listar_estado_en_vivo(cliente)
+    fila_estado2 = next((e for e in estados2 if e["usuario"] == USUARIO_PRUEBA), None)
+    if fila_estado2 is None:
+        fallar("la fila desaparecio despues del latido.")
+    print(f"   [Estado en vivo] OK - latido actualizado (antes: {latido_antes}, "
+         f"ahora: {fila_estado2['ultimo_latido']}).")
+
     # --- LIMPIEZA (para poder correr este script de nuevo sin dejar basura) ---
-    print("\n7) Limpiando los datos de prueba...")
+    print("\n8) Limpiando los datos de prueba...")
+    cliente.table("estado_en_vivo").delete().eq("usuario", USUARIO_PRUEBA).execute()
     cliente.table("config_remota").delete().eq("usuario", USUARIO_PRUEBA).execute()
     ds.eliminar_agente(cliente, USUARIO_PRUEBA)
     cliente.table("campanas").delete().eq("nombre", "Prueba de diagnostico").execute()
     print("   Listo.")
 
-    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes y Config remota funcionan de punta a punta.")
-    print("Podes seguir con el siguiente dominio del plan (Estado en vivo).")
+    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes, Config remota y Estado en vivo funcionan de punta a punta.")
+    print("Podes seguir con el siguiente dominio del plan (Agenda + Agenda_seguimiento).")
 
 
 if __name__ == "__main__":

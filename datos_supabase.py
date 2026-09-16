@@ -268,3 +268,59 @@ def marcar_config_remota_aplicada(cliente, usuario):
         cliente.table("config_remota").update({"aplicado": True}).eq("usuario", usuario).execute()
     except Exception:
         pass
+
+
+# =====================================================
+# ESTADO EN VIVO (4to dominio migrado - upsert por usuario, igual que
+# Config remota; buen candidato para reemplazar el sondeo de 7s/20s por
+# Realtime mas adelante, ver seccion 5 de MIGRACION_SUPABASE.md)
+# =====================================================
+
+def actualizar_estado_en_vivo(cliente, usuario, nombre_agente, campana, en_mute, solo_latido=False):
+    """Upsert por usuario, igual comportamiento que en Sheets:
+    solo_latido=True (llamado cada 20s por _latido_estado_en_vivo mientras
+    el agente sigue conectado) solo refresca 'ultimo_latido' SI la fila ya
+    existe - si no existe todavia (primera vez que este agente reporta
+    estado), cae al upsert completo de abajo igual que en Sheets."""
+    usuario = (usuario or "").strip()
+    if cliente is None or not usuario:
+        return False
+    ahora = datetime.now().isoformat()
+    if solo_latido:
+        try:
+            resp = (cliente.table("estado_en_vivo")
+                    .update({"ultimo_latido": ahora})
+                    .eq("usuario", usuario)
+                    .execute())
+            if resp.data:
+                return True
+            # no habia fila -> sigue al upsert completo de abajo
+        except Exception:
+            return False
+    try:
+        cliente.table("estado_en_vivo").upsert({
+            "usuario": usuario,
+            "nombre_agente": nombre_agente or "",
+            "campana": campana or "",
+            "en_mute": bool(en_mute),
+            "ultima_actualizacion": ahora,
+            "ultimo_latido": ahora,
+        }).execute()
+        return True
+    except Exception:
+        return False
+
+
+def listar_estado_en_vivo(cliente, campana=None):
+    if cliente is None:
+        return []
+    try:
+        query = cliente.table("estado_en_vivo").select("*")
+        resp = query.execute()
+    except Exception:
+        return []
+    registros = resp.data or []
+    if not campana:
+        return registros
+    campana_norm = campana.strip().lower()
+    return [r for r in registros if str(r.get("campana", "")).strip().lower() == campana_norm]
