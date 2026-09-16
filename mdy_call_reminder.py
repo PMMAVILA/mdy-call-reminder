@@ -2,7 +2,7 @@
 # MDY CALL REMINDER - VERSION COMPLETA v2.2
 # =====================================================
 # Requisitos (instalar con pip):
-# pip install gspread google-auth sounddevice numpy pystray pillow pywin32
+# pip install supabase sounddevice numpy pystray pillow pywin32
 # pip install customtkinter   # interfaz grafica (obligatorio para esta version)
 # pip install pycaw comtypes  # deteccion real de mute/hardware del microfono (Windows)
 # pip install PyAudioWPatch   # captura en loopback del audifono (Windows) - sounddevice no soporta esto
@@ -27,28 +27,6 @@ except Exception as _e_ui:
 from datetime import datetime, date, timedelta
 import calendar as calendar_mod
 import threading
-
-# Serializa las lecturas a Google Sheets entre hilos. Desde que varias pantallas
-# (supervisor, bitacora, agenda) pueden refrescarse en segundo plano casi al
-# mismo tiempo, dos hilos podian golpear la API de Sheets en simultaneo, lo cual
-# puede colgar la conexion (el cliente de gspread/requests no garantiza ser
-# thread-safe para uso concurrente). Con este candado, solo una lectura a la
-# vez llega a Google, evitando esos "Read timed out" intermitentes.
-_LOCK_SHEETS = threading.Lock()
-
-
-def _leer_con_candado_sheets(func, *args, **kwargs):
-    """Ejecuta una lectura de Sheets protegida por el candado global, pero con
-    un tiempo maximo de espera del candado (30s). Si otro hilo ya esta usando
-    Sheets y no suelta a tiempo (por ejemplo por un timeout de red colgado),
-    esta llamada desiste con un error claro en vez de congelarse para siempre
-    esperando un candado que quiza nunca se libere."""
-    if not _LOCK_SHEETS.acquire(timeout=30):
-        raise TimeoutError("Sheets esta ocupado con otra operacion; se agoto el tiempo de espera.")
-    try:
-        return func(*args, **kwargs)
-    finally:
-        _LOCK_SHEETS.release()
 import time
 import json
 import os
@@ -61,8 +39,6 @@ import atexit
 import gc
 import numpy as np
 import sounddevice as sd
-import gspread
-from google.oauth2.service_account import Credentials
 
 # Bandeja del sistema (opcional, solo si esta disponible)
 try:
@@ -110,16 +86,48 @@ try:
 except Exception:
     PYAUDIO_WPATCH_AVAILABLE = False
 
-# Capa de datos Supabase (migracion en curso, ver MIGRACION_SUPABASE.md en
-# la rama migracion-supabase). Opcional: si el archivo no esta presente en
-# este build o falta supabase_config.json, la app sigue funcionando 100%
-# contra Sheets como hasta ahora - Supabase se usa en modo "doble escritura"
-# donde ya este migrado un dominio, nunca como unica fuente todavia.
+# Capa de datos: Supabase (migracion completa, ver MIGRACION_SUPABASE.md
+# en la rama migracion-supabase). Google Sheets ya no se usa para nada -
+# todos los conectar_hoja_*()/conectar_sheets() de este archivo devuelven
+# el cliente de Supabase compartido. Si falta el archivo datos_supabase.py
+# o la libreria 'supabase', la app no tiene forma de funcionar (no hay mas
+# Sheets de respaldo), asi que esto ya no es realmente "opcional" - se
+# mantiene el mismo patron de import protegido que el resto de las
+# dependencias opcionales de este archivo solo para no romper todo con un
+# traceback feo si falta algo, no porque el resto de la app siga andando
+# sin esto.
 try:
     import datos_supabase as _datos_supabase
     DATOS_SUPABASE_DISPONIBLE = True
 except Exception:
     DATOS_SUPABASE_DISPONIBLE = False
+
+
+_supabase_conexion_logueada = False
+
+
+def _conectar_supabase_con_log():
+    """Conecta a Supabase y deja un rastro en el log la PRIMERA vez (exito
+    o fracaso) - con Sheets fuera de la ecuacion, esto es ahora el unico
+    punto de entrada a los datos de toda la app, asi que vale la pena
+    poder confirmar de un vistazo si la conexion inicial funciono, sin
+    tener que adivinar."""
+    global _supabase_conexion_logueada
+    if not DATOS_SUPABASE_DISPONIBLE:
+        if not _supabase_conexion_logueada:
+            log_evento("SUPABASE: no se pudo importar datos_supabase.py (falta el archivo en este "
+                      "build, o la libreria 'supabase' no esta instalada).")
+            _supabase_conexion_logueada = True
+        return None
+    cliente = _datos_supabase.conectar_supabase()
+    if not _supabase_conexion_logueada:
+        if cliente is None:
+            log_evento("SUPABASE: conectar_supabase() devolvio None (revisar que exista "
+                      "supabase_config.json junto al .exe, bien formado).")
+        else:
+            log_evento("SUPABASE: conexion establecida correctamente.")
+        _supabase_conexion_logueada = True
+    return cliente
 
 # =====================================================
 # RUTAS Y ARCHIVOS DE CONFIGURACION
@@ -344,7 +352,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.30 (migracion-supabase: doble escritura de los 7 dominios completa)"
+APP_BUILD = "2026-09-16.31 (migracion-supabase: CORTE COMPLETO - Google Sheets desconectado del todo)"
 
 
 SCOPES = [
@@ -476,59 +484,38 @@ def guardar_config(cfg):
 
 def agregar_bloque_bitacora(sn_llamada, customer_id, cliente, motivo, notas, remedio,
                             worksheet_bitacora=None, usuario="", nombre_agente=""):
-    """Guarda el registro de bitacora UNICAMENTE en Google Sheets. Antes
-    tambien escribia una copia en texto plano sin cifrar en el Escritorio
-    del usuario (bitacora_de_llamadas.txt) - se saco por pedido explicito
-    (vulneraba el protocolo de seguridad: datos de clientes en un archivo
-    local sin cifrar, fuera del control de acceso de la hoja de calculo)."""
-    fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    ok_sheets = True
-    if worksheet_bitacora is not None:
-        try:
-            worksheet_bitacora.append_row([
-                fecha_hora, fecha_hora, usuario or "", nombre_agente or "",
-                sn_llamada or "", motivo or "", notas or "", remedio or "", customer_id or "",
-            ])
-        except Exception as e:
-            log_evento(f"BITACORA: no se pudo escribir la fila en Google Sheets: {e}")
-            ok_sheets = False
-    else:
+    """'cliente' aca es el NOMBRE del cliente que dio un formulario viejo
+    (nunca se guarda en ninguna columna, ni antes en Sheets ni ahora) - no
+    confundir con el cliente de Supabase, que es 'worksheet_bitacora'."""
+    if worksheet_bitacora is None:
         log_evento("BITACORA: worksheet_bitacora es None (sin conexion).")
-        ok_sheets = False
-    return ok_sheets
+        return False
+    resultado = _datos_supabase.agregar_bloque_bitacora(worksheet_bitacora, sn_llamada, customer_id,
+                                                        cliente, motivo, notas, remedio,
+                                                        usuario=usuario, nombre_agente=nombre_agente)
+    return resultado is not None
+
+
+def _traducir_bitacora_a_sheets(r):
+    return {
+        "Fecha y hora de guardado": _fecha_supabase_a_texto_sheets(r.get("fecha_guardado")),
+        "Fecha de ultima modificacion": _fecha_supabase_a_texto_sheets(r.get("fecha_modificacion")),
+        "Usuario": r.get("usuario", ""),
+        "Nombre del agente": r.get("nombre_agente", ""),
+        "SN de llamada": r.get("sn_llamada", ""),
+        "Motivo de llamada": r.get("motivo", ""),
+        "Notas de la llamada": r.get("notas", ""),
+        "solucion": r.get("solucion", ""),
+        "Customer ID": r.get("customer_id", ""),
+        "_fila": r.get("_fila", r.get("id")),
+    }
 
 
 def listar_bitacora_usuario(worksheet, usuario, fecha=None, sn_llamada=None):
     if worksheet is None:
         return []
-    try:
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"BITACORA: error listando registros: {e}")
-        return []
-    usuario_norm = (usuario or "").strip().lower()
-    sn_norm = (sn_llamada or "").strip().lower()
-    resultado = []
-    for i, registro in enumerate(registros):
-        if str(registro.get("Usuario", "")).strip().lower() != usuario_norm:
-            continue
-        if fecha is not None:
-            fecha_guardado_txt = str(registro.get("Fecha y hora de guardado", "")).strip()
-            fecha_registro = None
-            for formato in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-                try:
-                    fecha_registro = datetime.strptime(fecha_guardado_txt[:19], formato).date()
-                    break
-                except Exception:
-                    continue
-            if fecha_registro is None or fecha_registro != fecha:
-                continue
-        if sn_norm and sn_norm not in str(registro.get("SN de llamada", "")).strip().lower():
-            continue
-        registro["_fila"] = i + 2
-        resultado.append(registro)
-    resultado.sort(key=lambda r: str(r.get("Fecha y hora de guardado", "")), reverse=True)
-    return resultado
+    registros = _datos_supabase.listar_bitacora_usuario(worksheet, usuario, fecha=fecha, sn_llamada=sn_llamada)
+    return [_traducir_bitacora_a_sheets(r) for r in registros]
 
 
 def listar_bitacora_todos(worksheet, fecha=None, usuario=None, sn_llamada=None, usuarios_permitidos=None):
@@ -538,60 +525,19 @@ def listar_bitacora_todos(worksheet, fecha=None, usuario=None, sn_llamada=None, 
     propia de campana, asi que se filtra por pertenencia de usuario)."""
     if worksheet is None:
         return []
-    try:
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"BITACORA: error listando registros (supervisor): {e}")
-        return []
-    usuario_norm = (usuario or "").strip().lower()
-    sn_norm = (sn_llamada or "").strip().lower()
-    permitidos_norm = ({u.strip().lower() for u in usuarios_permitidos} if usuarios_permitidos is not None else None)
-    resultado = []
-    for i, registro in enumerate(registros):
-        if usuario_norm and str(registro.get("Usuario", "")).strip().lower() != usuario_norm:
-            continue
-        if permitidos_norm is not None and str(registro.get("Usuario", "")).strip().lower() not in permitidos_norm:
-            continue
-        if fecha is not None:
-            fecha_guardado_txt = str(registro.get("Fecha y hora de guardado", "")).strip()
-            fecha_registro = None
-            for formato in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-                try:
-                    fecha_registro = datetime.strptime(fecha_guardado_txt[:19], formato).date()
-                    break
-                except Exception:
-                    continue
-            if fecha_registro is None or fecha_registro != fecha:
-                continue
-        if sn_norm and sn_norm not in str(registro.get("SN de llamada", "")).strip().lower():
-            continue
-        registro["_fila"] = i + 2
-        resultado.append(registro)
-    resultado.sort(key=lambda r: str(r.get("Fecha y hora de guardado", "")), reverse=True)
-    return resultado
+    registros = _datos_supabase.listar_bitacora_todos(worksheet, fecha=fecha, usuario=usuario,
+                                                       sn_llamada=sn_llamada,
+                                                       usuarios_permitidos=usuarios_permitidos)
+    return [_traducir_bitacora_a_sheets(r) for r in registros]
 
 
 def actualizar_registro_bitacora(worksheet, fila, motivo=None, notas=None,
                                  remedio=None, sn_llamada=None, customer_id=None):
     if worksheet is None or fila is None:
         return False
-    try:
-        if sn_llamada is not None:
-            worksheet.update_cell(fila, BITACORA_HEADERS.index("SN de llamada") + 1, sn_llamada.strip())
-        if customer_id is not None:
-            worksheet.update_cell(fila, BITACORA_HEADERS.index("Customer ID") + 1, customer_id.strip())
-        if motivo is not None:
-            worksheet.update_cell(fila, BITACORA_HEADERS.index("Motivo de llamada") + 1, motivo.strip())
-        if notas is not None:
-            worksheet.update_cell(fila, BITACORA_HEADERS.index("Notas de la llamada") + 1, notas.strip())
-        if remedio is not None:
-            worksheet.update_cell(fila, BITACORA_HEADERS.index("solucion") + 1, remedio.strip())
-        fecha_mod = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        worksheet.update_cell(fila, BITACORA_HEADERS.index("Fecha de ultima modificacion") + 1, fecha_mod)
-        return True
-    except Exception as e:
-        log_evento(f"BITACORA: error actualizando el registro (fila {fila}): {e}")
-        return False
+    return _datos_supabase.actualizar_registro_bitacora(worksheet, fila, motivo=motivo, notas=notas,
+                                                         remedio=remedio, sn_llamada=sn_llamada,
+                                                         customer_id=customer_id)
 
 # =====================================================
 # CONEXION GOOGLE SHEETS
@@ -604,12 +550,16 @@ _COL_ESTADO = 7
 _COL_SUSTENTO = 8
 
 _ALIAS_CAMPOS_EVENTO = {
-    "usuario": ["Usuario"],
-    "nombre_agente": ["Nombre del agente", "Nombre del Agente"],
-    "campana": ["Nombre de la campana", "Campana"],
-    "fecha_hora": ["Fecha_Hora", "Fecha y hora"],
-    "status": ["Status", "Tipo de evento"],
-    "tiempo_espera": ["Tiempo en espera", "Duracion (segundos)", "Duracion (segundos)"],
+    # Se agregan las claves en minuscula (usuario, nombre_agente, etc.) que
+    # devuelve datos_supabase.listar_eventos() - Sheets ya no es la fuente,
+    # pero el resolve-alias sigue siendo util para no tocar todo el codigo
+    # de la UI que ya llama a _valor_evento() (ver MIGRACION_SUPABASE.md).
+    "usuario": ["Usuario", "usuario"],
+    "nombre_agente": ["Nombre del agente", "Nombre del Agente", "nombre_agente"],
+    "campana": ["Nombre de la campana", "Campana", "campana"],
+    "fecha_hora": ["Fecha_Hora", "Fecha y hora", "fecha_hora"],
+    "status": ["Status", "Tipo de evento", "status"],
+    "tiempo_espera": ["Tiempo en espera", "Duracion (segundos)", "tiempo_espera"],
 }
 
 
@@ -621,155 +571,63 @@ def _valor_evento(registro, campo):
 
 
 def conectar_sheets():
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        sheet = gc.open_by_key(SPREADSHEET_ID)
-        worksheet = sheet.get_worksheet(0)
-    except Exception as e:
-        log_evento(f"EVENTOS: error al conectar (ID {SPREADSHEET_ID}): {e}")
-        print("No se pudo conectar a Google Sheets:", e)
-        return None
-    try:
-        primera_fila = [c.strip() for c in worksheet.row_values(1)]
-    except Exception:
-        primera_fila = []
-    try:
-        if not primera_fila:
-            worksheet.insert_row(CALL_LOG_HEADERS, 1)
-        elif primera_fila[0].lower() != "usuario":
-            worksheet.insert_row(CALL_LOG_HEADERS, 1)
-        else:
-            cabecera_actualizada = list(primera_fila)
-            for col_nombre in CALL_LOG_HEADERS:
-                if col_nombre not in cabecera_actualizada:
-                    cabecera_actualizada.append(col_nombre)
-            _alias_inv = {
-                "Tipo de evento": "Status",
-                "Duracion (segundos)": "Tiempo en espera",
-                "Fecha y hora": "Fecha_Hora",
-                "Nombre del Agente": "Nombre del agente",
-                "Campana": "Nombre de la campana",
-            }
-            cabecera_actualizada = [_alias_inv.get(c, c) for c in cabecera_actualizada]
-            if cabecera_actualizada != primera_fila:
-                worksheet.update("A1", [cabecera_actualizada])
-    except Exception as e:
-        log_evento(f"EVENTOS: no se pudo preparar el encabezado: {e}")
-        print("Aviso: no se pudo preparar el encabezado de eventos:", e)
-    return worksheet
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    return _conectar_supabase_con_log()
 
 
 def listar_eventos(worksheet, fecha=None, usuario=None, status=None, campana=None):
     if worksheet is None:
         return []
-    try:
-        registros = worksheet.get_all_records()
-    except Exception as e:
-        log_evento(f"EVENTOS: error al listar registros: {e}")
-        return []
-    campanas_permitidas = _filtro_campanas_normalizado(campana)
-    resultado = []
+    registros = _datos_supabase.listar_eventos(worksheet, fecha=fecha, usuario=usuario,
+                                               status=status, campana=campana)
     for r in registros:
-        status_fila = str(_valor_evento(r, "status")).strip()
-        if status and status.strip().lower() not in ("todos", "") and \
-                status_fila.lower() != status.strip().lower():
-            continue
-        if fecha and not str(_valor_evento(r, "fecha_hora")).startswith(fecha):
-            continue
-        if usuario and str(_valor_evento(r, "usuario")).strip().lower() != usuario.strip().lower():
-            continue
-        if campanas_permitidas and str(_valor_evento(r, "campana")).strip().lower() not in campanas_permitidas:
-            continue
-        resultado.append(r)
-    return resultado
+        r["fecha_hora"] = _fecha_supabase_a_texto_sheets(r.get("fecha_hora"))
+    return registros
 
 
 def listar_status_disponibles(worksheet):
     if worksheet is None:
         return []
-    try:
-        registros = worksheet.get_all_records()
-    except Exception:
-        return []
-    valores = {str(_valor_evento(r, "status")).strip() for r in registros}
-    valores.discard("")
-    return sorted(valores)
+    return _datos_supabase.listar_status_disponibles(worksheet)
 
 
 def conectar_hoja_bitacora():
-    if not os.path.exists(JSON_KEY_FILE):
-        log_evento(f"BITACORA: no se encontro el archivo de credenciales en: {JSON_KEY_FILE}.")
-        return None
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-    except Exception as e:
-        log_evento(f"BITACORA: error leyendo credenciales: {e}")
-        return None
-    try:
-        gc = gspread.authorize(creds)
-    except Exception as e:
-        log_evento(f"BITACORA: error autorizando: {e}")
-        return None
-    try:
-        sheet = gc.open_by_key(BITACORA_SPREADSHEET_ID)
-    except gspread.exceptions.SpreadsheetNotFound:
-        log_evento(f"BITACORA: spreadsheet no encontrada. ID: {BITACORA_SPREADSHEET_ID}")
-        return None
-    except Exception as e:
-        log_evento(f"BITACORA: error abriendo spreadsheet: {e}")
-        return None
-    try:
-        try:
-            hojas_existentes = {ws.title: ws for ws in sheet.worksheets()}
-        except Exception:
-            hojas_existentes = {}
-        worksheet = hojas_existentes.get(BITACORA_HOJA_NOMBRE)
-        if worksheet is None:
-            try:
-                worksheet = sheet.add_worksheet(
-                    title=BITACORA_HOJA_NOMBRE, rows=1000, cols=len(BITACORA_HEADERS)
-                )
-            except gspread.exceptions.APIError as e:
-                if "already exists" in str(e):
-                    for ws in sheet.worksheets():
-                        if ws.title.strip().lower() == BITACORA_HOJA_NOMBRE.strip().lower():
-                            worksheet = ws
-                            break
-                    if worksheet is None:
-                        raise
-                else:
-                    raise
-        primera_fila = worksheet.row_values(1)
-        if [c.strip() for c in primera_fila] != BITACORA_HEADERS:
-            worksheet.update("A1", [BITACORA_HEADERS])
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    cliente = _conectar_supabase_con_log()
+    if cliente is not None:
         log_evento("BITACORA: conexion establecida correctamente.")
-        return worksheet
-    except Exception as e:
-        log_evento(f"BITACORA: error preparando pestana: {e}")
-        return None
+    return cliente
 
 # =====================================================
 # CONEXION Y CRUD: HOJA DE AGENTES
 # =====================================================
 def conectar_hoja_agentes():
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        sheet = gc.open_by_key(AGENTS_SPREADSHEET_ID)
-        worksheet = sheet.get_worksheet(0)
-    except Exception as e:
-        log_evento(f"AGENTES: error al conectar (ID {AGENTS_SPREADSHEET_ID}): {e}")
-        return None
-    try:
-        primera_fila = worksheet.row_values(1)
-        if [c.strip() for c in primera_fila] != AGENTS_HEADERS:
-            if worksheet.col_count < len(AGENTS_HEADERS):
-                worksheet.resize(cols=len(AGENTS_HEADERS))
-            worksheet.update("A1", [AGENTS_HEADERS])
-    except Exception as e:
-        log_evento(f"AGENTES: no se pudo actualizar el encabezado: {e}")
-    return worksheet
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    return _conectar_supabase_con_log()
+
+
+def _traducir_agente_a_sheets(r):
+    """Traduce un registro de datos_supabase (claves en minuscula, ver
+    AGENTES en datos_supabase.py) al formato de diccionario que el resto
+    de esta app espera (mismas claves que AGENTS_HEADERS) - asi el codigo
+    de la UI que ya lee registro.get("Nombre del Agente"), etc. no
+    necesita tocarse."""
+    return {
+        "Usuario": r.get("usuario", ""),
+        "Nombre del Agente": r.get("nombre_agente", ""),
+        "Campana": r.get("campana", ""),
+        "Contrasena": r.get("contrasena_hash", ""),
+        "Fecha de Alta": r.get("fecha_alta", ""),
+        "Debe Cambiar Clave": "Si" if r.get("debe_cambiar_clave") else "No",
+        "Rol": r.get("rol", ROL_AGENTE),
+        "Campanas asignadas": _campanas_asignadas_a_texto(r.get("campanas_asignadas") or []),
+    }
 
 
 def _filtro_campanas_normalizado(filtro):
@@ -789,46 +647,27 @@ def _filtro_campanas_normalizado(filtro):
 def listar_agentes(worksheet, campana=None):
     if worksheet is None:
         return []
-    try:
-        registros = worksheet.get_all_records()
-    except Exception as e:
-        print("Error al listar agentes:", e)
-        return []
-    permitidas = _filtro_campanas_normalizado(campana)
-    if not permitidas:
-        return registros
-    return [r for r in registros if str(r.get("Campana", "")).strip().lower() in permitidas]
+    registros = _datos_supabase.listar_agentes(worksheet, campana=campana)
+    return [_traducir_agente_a_sheets(r) for r in registros]
 
 
 def buscar_agente(worksheet, usuario):
+    """Devuelve (usuario, registro) - "usuario" reemplaza al numero de
+    fila de Sheets como identificador real (ver actualizar_agente/
+    eliminar_agente, que ahora tambien reciben directamente el usuario)."""
     if worksheet is None:
         return None, None
-    try:
-        registros = worksheet.get_all_records()
-    except Exception as e:
-        print("Error al buscar agente:", e)
+    usuario_encontrado, registro = _datos_supabase.buscar_agente(worksheet, usuario)
+    if usuario_encontrado is None:
         return None, None
-    usuario_norm = usuario.strip().lower()
-    for i, registro in enumerate(registros):
-        if str(registro.get("Usuario", "")).strip().lower() == usuario_norm:
-            return i + 2, registro
-    return None, None
+    return usuario_encontrado, _traducir_agente_a_sheets(registro)
 
 
 def crear_agente(worksheet, usuario, nombre, campana, password_plano, rol=ROL_AGENTE, campanas_asignadas=None):
     if worksheet is None:
         return False
-    fecha_alta = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        worksheet.append_row([
-            usuario.strip(), nombre.strip(), campana.strip(),
-            hash_password(password_plano), fecha_alta, "Si", rol or ROL_AGENTE,
-            _campanas_asignadas_a_texto(campanas_asignadas),
-        ])
-        return True
-    except Exception as e:
-        print("Error al crear agente:", e)
-        return False
+    return _datos_supabase.crear_agente(worksheet, usuario, nombre, campana, password_plano,
+                                        rol=rol, campanas_asignadas=campanas_asignadas)
 
 
 def campanas_asignadas_de_registro(registro):
@@ -858,49 +697,21 @@ CAMPANAS_HEADERS = ["Nombre"]
 
 
 def conectar_hoja_campanas():
-    """Pestana 'Campanas' dentro del mismo libro de agentes (se crea sola
-    la primera vez si no existe)."""
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
-    except Exception as e:
-        log_evento(f"CAMPANAS: error al conectar: {e}")
-        return None
-    try:
-        worksheet = libro.worksheet("Campanas")
-    except gspread.exceptions.WorksheetNotFound:
-        try:
-            worksheet = libro.add_worksheet(title="Campanas", rows=200, cols=len(CAMPANAS_HEADERS) + 1)
-            worksheet.update("A1", [CAMPANAS_HEADERS])
-        except Exception as e:
-            log_evento(f"CAMPANAS: no se pudo crear la pestana: {e}")
-            return None
-    except Exception as e:
-        log_evento(f"CAMPANAS: error al abrir la pestana: {e}")
-        return None
-    try:
-        primera_fila = [c.strip() for c in worksheet.row_values(1)]
-        if not primera_fila:
-            worksheet.update("A1", [CAMPANAS_HEADERS])
-    except Exception as e:
-        log_evento(f"CAMPANAS: no se pudo preparar el encabezado: {e}")
-    return worksheet
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible). Se mantiene el nombre y la firma
+    para no tener que tocar ninguno de los llamadores existentes."""
+    return _conectar_supabase_con_log()
 
 
 def listar_campanas(worksheet):
     """Nombres de campana ya registrados, unicos y ordenados. Lista vacia
     si no hay conexion (el llamador debe permitir seguir usando el campo
-    de todas formas, ver _campo_campana)."""
+    de todas formas, ver _campo_campana). 'worksheet' es en realidad el
+    cliente de Supabase (ver conectar_hoja_campanas)."""
     if worksheet is None:
         return []
-    try:
-        valores = worksheet.col_values(1)[1:]  # se salta el encabezado
-    except Exception as e:
-        print("Error al listar campanas:", e)
-        return []
-    nombres = {v.strip() for v in valores if v and v.strip()}
-    return sorted(nombres, key=str.lower)
+    return _datos_supabase.listar_campanas(worksheet)
 
 
 def crear_campana(worksheet, nombre):
@@ -913,12 +724,7 @@ def crear_campana(worksheet, nombre):
     existentes = {n.lower() for n in listar_campanas(worksheet)}
     if nombre.lower() in existentes:
         return False
-    try:
-        worksheet.append_row([nombre])
-        return True
-    except Exception as e:
-        print("Error al crear campana:", e)
-        return False
+    return _datos_supabase.crear_campana(worksheet, nombre)
 
 
 def rol_de_registro(registro):
@@ -935,37 +741,25 @@ def rol_de_registro(registro):
 def actualizar_agente(worksheet, fila, nombre=None, campana=None,
                       password_plano=None, debe_cambiar=None, rol=None,
                       campanas_asignadas=None):
+    """'fila' es en realidad el usuario (ver buscar_agente). 'debe_cambiar'
+    sigue llegando como "Si"/"No" (convencion de todos los llamadores
+    existentes) y se convierte a bool para Supabase aca adentro."""
     if worksheet is None or fila is None:
         return False
-    try:
-        if nombre is not None:
-            worksheet.update_cell(fila, AGENTS_HEADERS.index("Nombre del Agente") + 1, nombre.strip())
-        if campana is not None:
-            worksheet.update_cell(fila, AGENTS_HEADERS.index("Campana") + 1, campana.strip())
-        if password_plano is not None:
-            worksheet.update_cell(fila, AGENTS_HEADERS.index("Contrasena") + 1, hash_password(password_plano))
-        if debe_cambiar is not None:
-            worksheet.update_cell(fila, AGENTS_HEADERS.index("Debe Cambiar Clave") + 1, debe_cambiar)
-        if rol is not None:
-            worksheet.update_cell(fila, AGENTS_HEADERS.index("Rol") + 1, rol)
-        if campanas_asignadas is not None:
-            worksheet.update_cell(fila, AGENTS_HEADERS.index("Campanas asignadas") + 1,
-                                  _campanas_asignadas_a_texto(campanas_asignadas))
-        return True
-    except Exception as e:
-        print("Error al actualizar agente:", e)
-        return False
+    debe_cambiar_bool = None
+    if debe_cambiar is not None:
+        debe_cambiar_bool = str(debe_cambiar).strip().lower() in ("si", "yes", "true", "1")
+    return _datos_supabase.actualizar_agente(worksheet, fila, nombre=nombre, campana=campana,
+                                             password_plano=password_plano, debe_cambiar=debe_cambiar_bool,
+                                             rol=rol, campanas_asignadas=campanas_asignadas)
 
 
 def eliminar_agente(worksheet, fila):
+    """'fila' es el usuario (ver buscar_agente). Borrado logico
+    (activo=false en vez de borrar la fila), ver MIGRACION_SUPABASE.md."""
     if worksheet is None or fila is None:
         return False
-    try:
-        worksheet.delete_rows(fila)
-        return True
-    except Exception as e:
-        print("Error al eliminar agente:", e)
-        return False
+    return _datos_supabase.eliminar_agente(worksheet, fila)
 
 
 def clave_pendiente_de_cambio(registro):
@@ -2902,25 +2696,6 @@ AGENDA_HEADERS = [
 ]
 
 
-def _col_agenda(worksheet, nombre_columna):
-    """Devuelve el numero de columna real de 'nombre_columna' segun el
-    encabezado real de la hoja (no por posicion fija en AGENDA_HEADERS). Si no
-    existe, la crea al final del encabezado. Esto es necesario porque
-    conectar_hoja_agenda solo agrega columnas nuevas al final sin reordenar
-    las existentes, asi que su posicion real puede no coincidir con
-    AGENDA_HEADERS.index(...)."""
-    try:
-        primera = [c.strip() for c in worksheet.row_values(1)]
-    except Exception:
-        return None
-    if nombre_columna in primera:
-        return primera.index(nombre_columna) + 1
-    try:
-        worksheet.update_cell(1, len(primera) + 1, nombre_columna)
-        return len(primera) + 1
-    except Exception as e:
-        log_evento(f"AGENDA: no se pudo crear la columna '{nombre_columna}': {e}")
-        return None
 
 
 def titulo_evento(r):
@@ -2964,109 +2739,64 @@ def _formatear_detalle_recordatorio(r):
 
 
 def conectar_hoja_agenda():
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
-    except Exception as e:
-        log_evento(f"AGENDA: error al conectar: {e}")
-        return None
-    try:
-        worksheet = libro.worksheet("AGENDA")
-    except gspread.exceptions.WorksheetNotFound:
-        try:
-            worksheet = libro.add_worksheet(title="AGENDA", rows=500, cols=len(AGENDA_HEADERS) + 2)
-        except Exception as e:
-            log_evento(f"AGENDA: no se pudo crear la pestana: {e}")
-            return None
-    except Exception as e:
-        log_evento(f"AGENDA: error al abrir la pestana: {e}")
-        return None
-    try:
-        primera_fila = [c.strip() for c in worksheet.row_values(1)]
-        if not primera_fila:
-            worksheet.update("A1", [AGENDA_HEADERS])
-        elif primera_fila[0].lower() != "usuario":
-            worksheet.insert_row(AGENDA_HEADERS, 1)
-        else:
-            encabezado_act = list(primera_fila)
-            for col_nombre in AGENDA_HEADERS:
-                if col_nombre not in encabezado_act:
-                    encabezado_act.append(col_nombre)
-            if encabezado_act != primera_fila:
-                worksheet.update("A1", [encabezado_act])
-    except Exception as e:
-        log_evento(f"AGENDA: no se pudo preparar el encabezado: {e}")
-    return worksheet
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    return _conectar_supabase_con_log()
+
+
+def _traducir_recordatorio_a_sheets(r):
+    """Traduce un registro de datos_supabase.py (claves en minuscula) al
+    formato de diccionario que el resto de esta app espera (mismas claves
+    que AGENDA_HEADERS). "_fila" y "_fecha_dt" ya vienen calculados por
+    datos_supabase.py (_enriquecer_recordatorio) - "_fila" ahora es el id
+    real de Postgres en vez de un numero de fila de hoja de calculo."""
+    return {
+        "Usuario": r.get("usuario", ""),
+        "Nombre del agente": r.get("nombre_agente", ""),
+        "Tipo de seguimiento": r.get("tipo_seguimiento", ""),
+        "Fecha y hora del evento": _fecha_supabase_a_texto_sheets(r.get("fecha_hora_evento")),
+        "Notas del evento": r.get("notas_evento", ""),
+        "Anticipacion (minutos)": r.get("anticipacion_minutos", 0),
+        "Fecha de creacion": _fecha_supabase_a_texto_sheets(r.get("fecha_creacion")),
+        "Notificado": "Si" if r.get("notificado") else "No",
+        "Status": r.get("status", ""),
+        "Enlace evidencia": r.get("enlace_evidencia", ""),
+        "Titulo": r.get("titulo", ""),
+        "Customer ID": r.get("customer_id", ""),
+        "Contacto": r.get("contacto", ""),  # sigue cifrado - se descifra en la UI al mostrar
+        "Asunto": r.get("asunto", ""),
+        "Nro de SOT": r.get("nro_sot", ""),
+        "Motivo": r.get("motivo", ""),
+        "Detalle": r.get("detalle", ""),
+        "Prioridad": r.get("prioridad", ""),
+        "Asignado por": r.get("asignado_por", ""),
+        "_fila": r.get("_fila", r.get("id")),
+        "_fecha_dt": r.get("_fecha_dt"),
+    }
 
 
 def crear_recordatorio(worksheet, usuario, nombre_agente, tipo_seguimiento,
                        fecha_hora_evento, anticipacion_min, titulo="",
                        customer_id="", contacto="", asunto="", sot="", motivo="", detalle="",
                        prioridad="", asignado_por=""):
-    """Crea un recordatorio. Los campos por escenario (customer_id, contacto,
-    asunto, sot, motivo, detalle) se escriben solo si vienen con valor, en la
-    columna real que les corresponda (via _col_agenda); "Notas del evento" ya
-    no se usa para recordatorios nuevos, se reemplazo por estos campos
-    estructurados para no volver a pedir/guardar datos de contacto del
-    cliente sin control. prioridad="Si" y asignado_por=<usuario supervisor>
-    quedan cuando un supervisor agenda un pendiente exclusivo para un agente
-    (se muestra como "Priorizado" en la vista del agente)."""
+    """Crea un recordatorio. prioridad="Si" y asignado_por=<usuario
+    supervisor> quedan cuando un supervisor agenda un pendiente exclusivo
+    para un agente (se muestra como "Priorizado" en la vista del agente)."""
     if worksheet is None:
         return False
-    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        res = worksheet.append_row([
-            usuario.strip(), nombre_agente.strip(), tipo_seguimiento.strip(),
-            fecha_hora_evento.strftime("%Y-%m-%d %H:%M:%S"), "",
-            str(int(anticipacion_min)), ahora, "No", "Pendiente", "",
-        ])
-        rango = (res or {}).get("updates", {}).get("updatedRange", "")
-        num_fila = int("".join(ch for ch in rango.split("!")[-1].split(":")[0] if ch.isdigit()) or 0) or None
-        if num_fila:
-            campos = {
-                "Titulo": titulo, "Customer ID": customer_id,
-                "Contacto": cifrar_texto(contacto),  # numero de telefono: nunca en claro en la hoja
-                "Asunto": asunto, "Nro de SOT": sot, "Motivo": motivo, "Detalle": detalle,
-                "Prioridad": prioridad, "Asignado por": asignado_por,
-            }
-            for nombre_col, valor in campos.items():
-                if (valor or "").strip():
-                    try:
-                        col = _col_agenda(worksheet, nombre_col)
-                        if col:
-                            worksheet.update_cell(num_fila, col, valor.strip())
-                    except Exception as e:
-                        log_evento(f"AGENDA: no se pudo escribir '{nombre_col}' del recordatorio: {e}")
-        return True
-    except Exception as e:
-        log_evento(f"AGENDA: error al crear recordatorio: {e}")
-        return False
+    return _datos_supabase.crear_recordatorio(worksheet, usuario, nombre_agente, tipo_seguimiento,
+                                              fecha_hora_evento, anticipacion_min, titulo=titulo,
+                                              customer_id=customer_id, contacto=contacto, asunto=asunto,
+                                              sot=sot, motivo=motivo, detalle=detalle,
+                                              prioridad=prioridad, asignado_por=asignado_por)
 
 
 def listar_recordatorios_usuario(worksheet, usuario):
     if worksheet is None:
         return []
-    try:
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"AGENDA: error al listar recordatorios: {e}")
-        return []
-    usuario_norm = usuario.strip().lower()
-    resultado = []
-    for i, r in enumerate(registros):
-        if str(r.get("Usuario", "")).strip().lower() != usuario_norm:
-            continue
-        r["_fila"] = i + 2
-        try:
-            r["_fecha_dt"] = datetime.strptime(
-                str(r.get("Fecha y hora del evento", "")).strip()[:19], "%Y-%m-%d %H:%M:%S"
-            )
-        except Exception:
-            r["_fecha_dt"] = None
-        resultado.append(r)
-    resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max)
-    return resultado
+    registros = _datos_supabase.listar_recordatorios_usuario(worksheet, usuario)
+    return [_traducir_recordatorio_a_sheets(r) for r in registros]
 
 
 def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
@@ -3077,82 +2807,36 @@ def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None,
     listar_agentes(..., campana=...) para obtener ese conjunto)."""
     if worksheet is None:
         return []
-    try:
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"AGENDA: error al listar todos los recordatorios: {e}")
-        return []
-    usuario_norm = (usuario or "").strip().lower()
-    status_norm = (status or "").strip().lower()
-    permitidos_norm = ({u.strip().lower() for u in usuarios_permitidos} if usuarios_permitidos is not None else None)
-    resultado = []
-    for i, r in enumerate(registros):
-        if usuario_norm and str(r.get("Usuario", "")).strip().lower() != usuario_norm:
-            continue
-        if permitidos_norm is not None and str(r.get("Usuario", "")).strip().lower() not in permitidos_norm:
-            continue
-        if status_norm and str(r.get("Status", "")).strip().lower() != status_norm:
-            continue
-        if fecha is not None:
-            try:
-                fdt = datetime.strptime(
-                    str(r.get("Fecha y hora del evento", "")).strip()[:19], "%Y-%m-%d %H:%M:%S"
-                ).date()
-                if fdt != fecha:
-                    continue
-            except Exception:
-                pass
-        r["_fila"] = i + 2
-        try:
-            r["_fecha_dt"] = datetime.strptime(
-                str(r.get("Fecha y hora del evento", "")).strip()[:19], "%Y-%m-%d %H:%M:%S"
-            )
-        except Exception:
-            r["_fecha_dt"] = None
-        resultado.append(r)
-    resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max)
-    return resultado
+    registros = _datos_supabase.listar_recordatorios_todos(worksheet, fecha=fecha, usuario=usuario,
+                                                            status=status,
+                                                            usuarios_permitidos=usuarios_permitidos)
+    return [_traducir_recordatorio_a_sheets(r) for r in registros]
 
 
 def reasignar_recordatorio(worksheet, fila, nuevo_usuario, nuevo_nombre_agente):
-    """Reasigna un recordatorio a otro agente (supervisor)."""
+    """Reasigna un recordatorio a otro agente (supervisor). 'fila' es el
+    id real de Postgres."""
     if worksheet is None or fila is None:
         return False
-    try:
-        worksheet.update_cell(fila, AGENDA_HEADERS.index("Usuario") + 1, nuevo_usuario.strip())
-        worksheet.update_cell(fila, AGENDA_HEADERS.index("Nombre del agente") + 1, nuevo_nombre_agente.strip())
-        worksheet.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "No")
-        worksheet.update_cell(fila, AGENDA_HEADERS.index("Status") + 1, "Pendiente")
-        return True
-    except Exception as e:
-        log_evento(f"AGENDA: error al reasignar: {e}")
-        return False
+    return _datos_supabase.reasignar_recordatorio(worksheet, fila, nuevo_usuario, nuevo_nombre_agente)
 
 
 def marcar_recordatorio_notificado(worksheet, fila):
     if worksheet is None or fila is None:
         return False
-    try:
-        worksheet.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "Si")
-        return True
-    except Exception as e:
-        log_evento(f"AGENDA: error al marcar notificado: {e}")
-        return False
+    return _datos_supabase.marcar_recordatorio_notificado(worksheet, fila)
 
 
 def actualizar_status_agenda(worksheet, fila, status, enlace_evidencia=None):
     if worksheet is None or fila is None:
         return False
-    try:
-        col_status = AGENDA_HEADERS.index("Status") + 1
-        worksheet.update_cell(fila, col_status, status)
-        if enlace_evidencia is not None:
-            col_enlace = AGENDA_HEADERS.index("Enlace evidencia") + 1
-            worksheet.update_cell(fila, col_enlace, enlace_evidencia)
-        return True
-    except Exception as e:
-        log_evento(f"AGENDA: error al actualizar status: {e}")
+    return _datos_supabase.actualizar_status_agenda(worksheet, fila, status, enlace_evidencia=enlace_evidencia)
+
+
+def posponer_recordatorio(worksheet, fila, nueva_fecha_hora):
+    if worksheet is None or fila is None:
         return False
+    return _datos_supabase.posponer_recordatorio(worksheet, fila, nueva_fecha_hora)
 
 
 # =====================================================
@@ -3162,60 +2846,29 @@ SEGUIMIENTO_HEADERS = ["Fila agenda", "Usuario", "Nombre del agente", "Fecha y h
 
 
 def conectar_hoja_seguimiento():
-    """Pestana 'AGENDA_SEGUIMIENTO' en el mismo libro que AGENDA. Un recordatorio
-    ya guardado no se edita ni se borra; en su lugar se agregan filas de
-    seguimiento (comentarios de avance) que referencian su numero de fila."""
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
-    except Exception as e:
-        log_evento(f"SEGUIMIENTO: error al conectar: {e}")
-        return None
-    try:
-        worksheet = libro.worksheet("AGENDA_SEGUIMIENTO")
-    except gspread.exceptions.WorksheetNotFound:
-        try:
-            worksheet = libro.add_worksheet(title="AGENDA_SEGUIMIENTO", rows=1000,
-                                            cols=len(SEGUIMIENTO_HEADERS) + 2)
-        except Exception as e:
-            log_evento(f"SEGUIMIENTO: no se pudo crear la pestana: {e}")
-            return None
-    except Exception as e:
-        log_evento(f"SEGUIMIENTO: error al abrir la pestana: {e}")
-        return None
-    try:
-        primera_fila = [c.strip() for c in worksheet.row_values(1)]
-        if [c for c in primera_fila] != SEGUIMIENTO_HEADERS:
-            worksheet.update("A1", [SEGUIMIENTO_HEADERS])
-    except Exception as e:
-        log_evento(f"SEGUIMIENTO: no se pudo preparar el encabezado: {e}")
-    return worksheet
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    return _conectar_supabase_con_log()
 
 
 def agregar_seguimiento(worksheet, fila_agenda, usuario, nombre_agente, comentario):
     if worksheet is None or not (comentario or "").strip():
         return False
-    try:
-        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        worksheet.append_row([str(fila_agenda), usuario or "", nombre_agente or "", ahora, comentario.strip()])
-        return True
-    except Exception as e:
-        log_evento(f"SEGUIMIENTO: error al agregar: {e}")
-        return False
+    return _datos_supabase.agregar_seguimiento(worksheet, fila_agenda, usuario, nombre_agente, comentario)
 
 
 def listar_seguimientos(worksheet, fila_agenda):
     if worksheet is None:
         return []
-    try:
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"SEGUIMIENTO: error al listar: {e}")
-        return []
-    fila_norm = str(fila_agenda)
-    resultado = [r for r in registros if str(r.get("Fila agenda", "")).strip() == fila_norm]
-    resultado.sort(key=lambda r: str(r.get("Fecha y hora", "")))
+    registros = _datos_supabase.listar_seguimientos(worksheet, fila_agenda)
+    resultado = [{
+        "Fila agenda": r.get("fila_agenda", ""),
+        "Usuario": r.get("usuario", ""),
+        "Nombre del agente": r.get("nombre_agente", ""),
+        "Fecha y hora": _fecha_supabase_a_texto_sheets(r.get("fecha_hora")),
+        "Comentario": r.get("comentario", ""),
+    } for r in registros]
     return resultado
 
 
@@ -3232,88 +2885,52 @@ ESTADO_EN_VIVO_HEADERS = ["Usuario", "Nombre del agente", "Campana", "En mute",
 UMBRAL_LATIDO_SEG = 60
 
 
+def _fecha_supabase_a_texto_sheets(valor):
+    """Convierte un timestamp devuelto por Supabase (ISO, ej.
+    '2026-09-16T02:43:50.070749+00:00') al formato de texto que usa el
+    resto de esta app ('%Y-%m-%d %H:%M:%S', el mismo que escribia
+    Sheets). Es un recorte de texto (primeros 19 caracteres, T->espacio),
+    NO una conversion real de huso horario: tanto al escribir
+    (datos_supabase.py usa datetime.now() sin zona) como al leer, la
+    sesion de Postgres asume UTC por defecto, asi que los digitos van y
+    vuelven identicos - se preserva la misma convencion de "hora local
+    sin TZ" que ya usaba Sheets, para no romper los calculos de tiempo
+    transcurrido que ya existen (_tiempo_transcurrido_desde, etc.)."""
+    if not valor:
+        return ""
+    return str(valor).strip()[:19].replace("T", " ")
+
+
 def conectar_hoja_estado_en_vivo():
-    """Pestana 'ESTADO_EN_VIVO' en el mismo libro que AGENDA. Una fila por
-    agente (upsert por Usuario, no append-only como agenda/seguimiento, ya
-    que es estado efimero que se sobrescribe)."""
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
-    except Exception as e:
-        log_evento(f"ESTADO_EN_VIVO: error al conectar: {e}")
-        return None
-    try:
-        worksheet = libro.worksheet("ESTADO_EN_VIVO")
-    except gspread.exceptions.WorksheetNotFound:
-        try:
-            worksheet = libro.add_worksheet(title="ESTADO_EN_VIVO", rows=500,
-                                            cols=len(ESTADO_EN_VIVO_HEADERS) + 2)
-        except Exception as e:
-            log_evento(f"ESTADO_EN_VIVO: no se pudo crear la pestana: {e}")
-            return None
-    except Exception as e:
-        log_evento(f"ESTADO_EN_VIVO: error al abrir la pestana: {e}")
-        return None
-    try:
-        primera_fila = [c.strip() for c in worksheet.row_values(1)]
-        if primera_fila != ESTADO_EN_VIVO_HEADERS:
-            worksheet.update("A1", [ESTADO_EN_VIVO_HEADERS])
-    except Exception as e:
-        log_evento(f"ESTADO_EN_VIVO: no se pudo preparar el encabezado: {e}")
-    return worksheet
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    return _conectar_supabase_con_log()
 
 
 def actualizar_estado_en_vivo(worksheet, usuario, nombre_agente, campana, en_mute, solo_latido=False):
-    """Upsert por Usuario: si ya existe una fila para ese usuario la
-    actualiza, si no la crea. 'Ultima actualizacion' solo se toca cuando el
-    estado de mute realmente cambia (marca el INICIO del mute actual, se usa
-    para calcular cuanto lleva muteado en el panel del supervisor). Cuando
-    solo_latido=True (llamado periodicamente por _latido_estado_en_vivo
-    mientras el agente sigue conectado, sin que haya cambiado el mute) unicamente
-    se refresca 'Ultimo latido', que es lo que le permite al supervisor
-    distinguir un agente realmente muteado ahora de una fila fantasma que
-    quedo asi porque el agente cerro la app sin volver a des-mutearse."""
     if worksheet is None:
         return False
-    try:
-        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        celdas_usuario = worksheet.col_values(1)
-        usuario_norm = (usuario or "").strip().lower()
-        fila_existente = None
-        for i, valor in enumerate(celdas_usuario):
-            if i == 0:
-                continue
-            if str(valor).strip().lower() == usuario_norm:
-                fila_existente = i + 1
-                break
-        if solo_latido and fila_existente:
-            worksheet.update_cell(fila_existente, 6, ahora)
-            return True
-        valores = [usuario or "", nombre_agente or "", campana or "",
-                  "Si" if en_mute else "No", ahora, ahora]
-        if fila_existente:
-            worksheet.update(f"A{fila_existente}:F{fila_existente}", [valores])
-        else:
-            worksheet.append_row(valores)
-        return True
-    except Exception as e:
-        log_evento(f"ESTADO_EN_VIVO: error al actualizar: {e}")
-        return False
+    return _datos_supabase.actualizar_estado_en_vivo(worksheet, usuario, nombre_agente, campana,
+                                                     en_mute, solo_latido=solo_latido)
+
+
+def _traducir_estado_en_vivo_a_sheets(r):
+    return {
+        "Usuario": r.get("usuario", ""),
+        "Nombre del agente": r.get("nombre_agente", ""),
+        "Campana": r.get("campana", ""),
+        "En mute": "Si" if r.get("en_mute") else "No",
+        "Ultima actualizacion": _fecha_supabase_a_texto_sheets(r.get("ultima_actualizacion")),
+        "Ultimo latido": _fecha_supabase_a_texto_sheets(r.get("ultimo_latido")),
+    }
 
 
 def listar_estado_en_vivo(worksheet, campana=None):
     if worksheet is None:
         return []
-    try:
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"ESTADO_EN_VIVO: error al listar: {e}")
-        return []
-    permitidas = _filtro_campanas_normalizado(campana)
-    if not permitidas:
-        return registros
-    return [r for r in registros if str(r.get("Campana", "")).strip().lower() in permitidas]
+    registros = _datos_supabase.listar_estado_en_vivo(worksheet, campana=campana)
+    return [_traducir_estado_en_vivo_a_sheets(r) for r in registros]
 
 
 # =====================================================
@@ -3323,102 +2940,36 @@ CONFIG_REMOTA_HEADERS = ["Usuario", "Config JSON", "Aplicado", "Fecha"]
 
 
 def conectar_hoja_config_remota():
-    """Pestana 'CONFIG_REMOTA' en el mismo libro que AGENDA/ESTADO_EN_VIVO:
-    canal para que un Supervisor/Ejecutivo/Master empuje configuracion a
-    agentes conectados ahora mismo (upsert por Usuario). El agente la
-    sondea periodicamente (ver _verificar_config_remota) y, si encuentra
-    una fila pendiente para su usuario, aplica solo los campos incluidos
-    en el JSON y la marca como aplicada."""
-    try:
-        creds = Credentials.from_service_account_file(JSON_KEY_FILE, scopes=SCOPES)
-        gc = gspread.authorize(creds)
-        libro = gc.open_by_key(AGENTS_SPREADSHEET_ID)
-    except Exception as e:
-        log_evento(f"CONFIG_REMOTA: error al conectar: {e}")
-        return None
-    try:
-        worksheet = libro.worksheet("CONFIG_REMOTA")
-    except gspread.exceptions.WorksheetNotFound:
-        try:
-            worksheet = libro.add_worksheet(title="CONFIG_REMOTA", rows=500,
-                                            cols=len(CONFIG_REMOTA_HEADERS) + 2)
-        except Exception as e:
-            log_evento(f"CONFIG_REMOTA: no se pudo crear la pestana: {e}")
-            return None
-    except Exception as e:
-        log_evento(f"CONFIG_REMOTA: error al abrir la pestana: {e}")
-        return None
-    try:
-        primera_fila = [c.strip() for c in worksheet.row_values(1)]
-        if primera_fila != CONFIG_REMOTA_HEADERS:
-            worksheet.update("A1", [CONFIG_REMOTA_HEADERS])
-    except Exception as e:
-        log_evento(f"CONFIG_REMOTA: no se pudo preparar el encabezado: {e}")
-    return worksheet
-
-
-def _fila_usuario_config_remota(worksheet, usuario):
-    usuario_norm = (usuario or "").strip().lower()
-    celdas_usuario = worksheet.col_values(1)
-    for i, valor in enumerate(celdas_usuario):
-        if i == 0:
-            continue
-        if str(valor).strip().lower() == usuario_norm:
-            return i + 1
-    return None
+    """Migracion a Supabase completa (ver MIGRACION_SUPABASE.md): ya no
+    conecta a Google Sheets, devuelve el cliente de Supabase compartido
+    (o None si no esta disponible)."""
+    return _conectar_supabase_con_log()
 
 
 def enviar_config_remota(worksheet, usuario, config_parcial):
-    """Deja pendiente (Aplicado=No) un diccionario PARCIAL de configuracion
-    (solo las claves de mdy_config.json que se quieren empujar) para que el
-    agente 'usuario' lo aplique en su proximo sondeo."""
+    """Deja pendiente (aplicado=False) un diccionario PARCIAL de
+    configuracion (solo las claves de mdy_config.json que se quieren
+    empujar) para que el agente 'usuario' lo aplique en su proximo
+    sondeo."""
     if worksheet is None:
         return False
-    try:
-        ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        valores = [usuario or "", json.dumps(config_parcial), "No", ahora]
-        fila_existente = _fila_usuario_config_remota(worksheet, usuario)
-        if fila_existente:
-            worksheet.update(f"A{fila_existente}:D{fila_existente}", [valores])
-        else:
-            worksheet.append_row(valores)
-        return True
-    except Exception as e:
-        log_evento(f"CONFIG_REMOTA: error al enviar: {e}")
-        return False
+    return _datos_supabase.enviar_config_remota(worksheet, usuario, config_parcial)
 
 
 def obtener_config_remota_pendiente(worksheet, usuario):
-    """Devuelve (fila, dict) si hay una configuracion pendiente (Aplicado=No)
-    para ese usuario, o (None, None) si no hay nada o hubo un error."""
+    """Devuelve (usuario, dict) si hay una configuracion pendiente para
+    ese usuario, o (None, None) si no hay nada o hubo un error. "usuario"
+    reemplaza al numero de fila de Sheets como identificador (config_remota
+    tiene "usuario" como clave primaria real en Supabase)."""
     if worksheet is None:
         return None, None
-    try:
-        usuario_norm = (usuario or "").strip().lower()
-        registros = _leer_con_candado_sheets(worksheet.get_all_records)
-    except Exception as e:
-        log_evento(f"CONFIG_REMOTA: error al listar: {e}")
-        return None, None
-    for i, r in enumerate(registros):
-        if str(r.get("Usuario", "")).strip().lower() != usuario_norm:
-            continue
-        if str(r.get("Aplicado", "")).strip().lower() in ("si", "sí", "yes", "true"):
-            continue
-        try:
-            datos = json.loads(r.get("Config JSON", "") or "{}")
-        except Exception:
-            datos = {}
-        return i + 2, datos  # fila 1 = encabezado; get_all_records es 0-based
-    return None, None
+    return _datos_supabase.obtener_config_remota_pendiente(worksheet, usuario)
 
 
 def marcar_config_remota_aplicada(worksheet, fila):
     if worksheet is None or not fila:
         return
-    try:
-        worksheet.update_cell(fila, 3, "Si")
-    except Exception as e:
-        log_evento(f"CONFIG_REMOTA: error al marcar aplicada: {e}")
+    _datos_supabase.marcar_config_remota_aplicada(worksheet, fila)
 
 
 # =====================================================
@@ -3548,7 +3099,6 @@ class MDYCallReminderApp:
         self.worksheet_seguimiento = None
         self.worksheet_estado_en_vivo = None
         self.worksheet_config_remota = None
-        self.cliente_supabase = None
         self._cache_agenda_todos = {}  # por campana: {clave: {"datos":..., "ts":...}}
         self._conectando_sheets = True
         self.usuario = ""
@@ -3851,7 +3401,7 @@ class MDYCallReminderApp:
     def _iniciar_conexion_sheets_en_segundo_plano(self):
         self._conectando_sheets = True
         if hasattr(self, "lbl_estado_conexion") and self.lbl_estado_conexion.winfo_exists():
-            self.lbl_estado_conexion.config(text="Conectando con Google Sheets...", fg=COLORS["text_muted"])
+            self.lbl_estado_conexion.config(text="Conectando...", fg=COLORS["text_muted"])
         if hasattr(self, "enlace_reintentar_conexion") and self.enlace_reintentar_conexion.winfo_exists():
             self.enlace_reintentar_conexion.pack_forget()
 
@@ -3872,7 +3422,7 @@ class MDYCallReminderApp:
             ws_agentes = resultados.get("ws_agentes")
             ws_bitacora = resultados.get("ws_bitacora")
             ws_agenda = resultados.get("ws_agenda")
-            log_evento(f"Conexion a las 4 hojas completada en {time.time() - t0:.1f}s")
+            log_evento(f"Conexion a Supabase completada en {time.time() - t0:.1f}s")
             def aplicar_resultado():
                 self.worksheet = ws
                 self.worksheet_agentes = ws_agentes
@@ -4004,7 +3554,7 @@ class MDYCallReminderApp:
 
         self.lbl_estado_conexion = tk.Label(
             marco,
-            text=("Conectando con Google Sheets..." if getattr(self, "_conectando_sheets", True) else "Conectado"),
+            text=("Conectando..." if getattr(self, "_conectando_sheets", True) else "Conectado"),
             bg=COLORS["bg"], fg=COLORS["text_muted"], font=("Archivo", 8)
         )
         self.lbl_estado_conexion.pack(pady=(12, 0))
@@ -4025,7 +3575,7 @@ class MDYCallReminderApp:
             messagebox.showwarning("Validación", "Ingrese usuario y contraseña.")
             return
         if getattr(self, "_conectando_sheets", False):
-            messagebox.showinfo("Un momento", "Todavía se está estableciendo la conexión con Google Sheets.")
+            messagebox.showinfo("Un momento", "Todavía se está estableciendo la conexión.")
             return
         if self.worksheet_agentes is None:
             messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agentes.")
@@ -4045,7 +3595,6 @@ class MDYCallReminderApp:
             if not nueva_clave:
                 return
             actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
-            self._escribir_agente_supabase_actualizar(self.usuario, password_plano=nueva_clave, debe_cambiar=False)
             messagebox.showinfo("Contraseña actualizada", "Tu nueva contraseña fue guardada correctamente.")
         if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER):
             self._construir_pantalla_supervisor()
@@ -4555,7 +4104,6 @@ class MDYCallReminderApp:
             if self.worksheet_estado_en_vivo is not None:
                 actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
                                           campana, en_mute, solo_latido=True)
-            self._escribir_estado_en_vivo_supabase(usuario, nombre_agente, campana, en_mute, solo_latido=True)
         threading.Thread(target=_trabajo, daemon=True).start()
         self.root.after(20000, self._latido_estado_en_vivo)
 
@@ -4577,7 +4125,6 @@ class MDYCallReminderApp:
             if fila is None or not datos:
                 return
             marcar_config_remota_aplicada(self.worksheet_config_remota, fila)
-            self._escribir_config_remota_supabase_marcar_aplicada(usuario)
             self.root.after(0, lambda: self._aplicar_config_remota(datos))
         threading.Thread(target=_trabajo, daemon=True).start()
         self.root.after(25000, self._verificar_config_remota)
@@ -4793,7 +4340,6 @@ class MDYCallReminderApp:
             if self.worksheet_estado_en_vivo is not None:
                 actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
                                           campana, esta_muteado)
-            self._escribir_estado_en_vivo_supabase(usuario, nombre_agente, campana, esta_muteado)
         threading.Thread(target=_trabajo, daemon=True).start()
 
     # -------------------------------------------------
@@ -5100,9 +4646,7 @@ class MDYCallReminderApp:
             worksheet_bitacora=self.worksheet_bitacora,
             usuario=self.usuario, nombre_agente=self.nombre_agente)
         if ok_sheets:
-            self._escribir_bitacora_supabase_crear(sn_llamada, customer_id, cliente, motivo, notas,
-                                                   solucion, self.usuario, self.nombre_agente)
-            messagebox.showinfo("Bitácora", "Datos guardados en Google Sheets.")
+            messagebox.showinfo("Bitácora", "Datos guardados correctamente.")
             self._actualizar_vista_previa_bitacora()
         else:
             messagebox.showerror("Bitácora", "No se pudo guardar la bitácora. Verifica la conexion e intenta de nuevo.")
@@ -5281,23 +4825,8 @@ class MDYCallReminderApp:
     def _registrar_evento(self, tipo_evento, duracion_seg):
         if self.worksheet is None:
             return None
-        fecha_hora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        estado_inicial = "PENDIENTE" if tipo_evento == "ESPERA" else ""
-        try:
-            self.worksheet.append_row([
-                self.usuario, self.nombre_agente, self.campana, fecha_hora,
-                tipo_evento, duracion_seg, estado_inicial, "",
-            ])
-            self._escribir_evento_supabase(self.usuario, self.nombre_agente, self.campana,
-                                           tipo_evento, duracion_seg)
-            try:
-                todas = self.worksheet.get_all_values()
-                return len(todas)
-            except Exception:
-                return None
-        except Exception as e:
-            print("Error al registrar en Google Sheets:", e)
-            return None
+        return _datos_supabase.registrar_evento(self.worksheet, self.usuario, self.nombre_agente,
+                                                 self.campana, tipo_evento, duracion_seg)
 
     # -------------------------------------------------
     # ADMIN
@@ -6034,7 +5563,6 @@ class MDYCallReminderApp:
             if not nombre or not nombre.strip():
                 return
             if crear_campana(self.worksheet_campanas, nombre.strip()):
-                self._escribir_campana_supabase(nombre.strip())
                 _refrescar(seleccionar=nombre.strip())
             else:
                 messagebox.showwarning("Campaña existente",
@@ -6244,8 +5772,6 @@ class MDYCallReminderApp:
                     ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v,
                                       campanas_asignadas=campanas_asignadas_v)
                     if ok:
-                        self._escribir_agente_supabase_crear(usuario, nombre, campana_v, clave, rol_v,
-                                                             campanas_asignadas_v)
                         messagebox.showinfo("Agente creado",
                                             f"Agente creado.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
                                             parent=win)
@@ -6256,11 +5782,6 @@ class MDYCallReminderApp:
                                            password_plano=(clave if clave else None),
                                            debe_cambiar=("Si" if clave else None), rol=rol_v,
                                            campanas_asignadas=campanas_asignadas_v)
-                    if ok:
-                        self._escribir_agente_supabase_actualizar(usuario, nombre=nombre, campana=campana_v,
-                                                                  password_plano=(clave if clave else None),
-                                                                  debe_cambiar=(True if clave else None),
-                                                                  rol=rol_v, campanas_asignadas=campanas_asignadas_v)
                     if ok and clave:
                         messagebox.showinfo("Contraseña restablecida",
                                             f"Nueva contraseña para {usuario}: {clave}", parent=win)
@@ -6305,7 +5826,6 @@ class MDYCallReminderApp:
                 return
             fila, _ = buscar_agente(self.worksheet_agentes, usuario)
             if fila and eliminar_agente(self.worksheet_agentes, fila):
-                self._escribir_agente_supabase_eliminar(usuario)
                 refrescar_tabla()
             else:
                 messagebox.showerror("Error", "No se pudo eliminar el agente.", parent=win)
@@ -6689,7 +6209,6 @@ class MDYCallReminderApp:
                     for u in usuarios:
                         if enviar_config_remota(self.worksheet_config_remota, u, cambios):
                             enviados += 1
-                            self._escribir_config_remota_supabase_enviar(u, cambios)
                 self.root.after(0, lambda: _terminado(enviados))
             def _terminado(enviados):
                 _al_cerrar()
@@ -6867,11 +6386,6 @@ class MDYCallReminderApp:
                                                   notas=t_notas.get("1.0", "end").strip(),
                                                   remedio=t_solucion.get("1.0", "end").strip())
                 if ok:
-                    self._escribir_bitacora_supabase_actualizar(registro["_fila"], motivo=e_motivo.get(),
-                                                                notas=t_notas.get("1.0", "end").strip(),
-                                                                remedio=t_solucion.get("1.0", "end").strip(),
-                                                                sn_llamada=e_llamante.get(),
-                                                                customer_id=e_customer_id.get())
                     messagebox.showinfo("Bitácora", "Registro actualizado.", parent=win)
                     dlg.destroy()
                     refrescar_tabla()
@@ -7100,7 +6614,6 @@ class MDYCallReminderApp:
                 r["Notificado"] = "Si"
                 threading.Thread(target=marcar_recordatorio_notificado,
                                  args=(self.worksheet_agenda, r.get("_fila")), daemon=True).start()
-                self._escribir_recordatorio_supabase_notificado(r.get("_fila"))
 
     def _mostrar_alerta_agenda(self, registro):
         if self.cfg.get("sonido_activado", True):
@@ -7138,11 +6651,7 @@ class MDYCallReminderApp:
             def _actualizar():
                 try:
                     if ws and fila:
-                        ws.update_cell(fila, AGENDA_HEADERS.index("Fecha y hora del evento") + 1,
-                                       nueva_hora.strftime("%Y-%m-%d %H:%M:%S"))
-                        ws.update_cell(fila, AGENDA_HEADERS.index("Anticipacion (minutos)") + 1, "0")
-                        ws.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "No")
-                        ws.update_cell(fila, AGENDA_HEADERS.index("Status") + 1, "Pendiente")
+                        posponer_recordatorio(ws, fila, nueva_hora)
                     registro["_fecha_dt"] = nueva_hora
                     registro["Anticipacion (minutos)"] = 0
                     registro["Notificado"] = "No"
@@ -7217,9 +6726,7 @@ class MDYCallReminderApp:
                 try:
                     if ws and fila:
                         actualizar_status_agenda(ws, fila, status, enlace_tipificacion)
-                        ws.update_cell(fila, AGENDA_HEADERS.index("Notificado") + 1, "Si")
-                        self._escribir_recordatorio_supabase_status(fila, status, enlace_tipificacion)
-                        self._escribir_recordatorio_supabase_notificado(fila)
+                        marcar_recordatorio_notificado(ws, fila)
                 except Exception as e:
                     log_evento(f"AGENDA: error al confirmar atencion: {e}")
             threading.Thread(target=_sheets, daemon=True).start()
@@ -7453,10 +6960,6 @@ class MDYCallReminderApp:
                                     sot=sot, motivo=motivo, detalle=detalle,
                                     prioridad=prioridad, asignado_por=asignado_por)
             if ok:
-                self._escribir_recordatorio_supabase_crear(usuario_destino, nombre_destino, tipo,
-                                                           fecha_evento, anticipacion, titulo,
-                                                           customer_id, contacto, asunto, sot,
-                                                           motivo, detalle, prioridad, asignado_por)
                 dlg.destroy()
                 if modo_supervisor:
                     self._cache_agenda_todos.clear()
@@ -7556,7 +7059,6 @@ class MDYCallReminderApp:
                 return
             ok = agregar_seguimiento(ws_seguimiento_holder["ws"], fila, self.usuario, self.nombre_agente, comentario)
             if ok:
-                self._escribir_seguimiento_supabase_agregar(fila, self.usuario, self.nombre_agente, comentario)
                 t_nuevo.delete("1.0", "end")
                 _refrescar_seguimientos()
             else:
@@ -7902,274 +7404,6 @@ class MDYCallReminderApp:
         boton_moderno(contenido, "Entendido", popup.destroy, primario=True, ancho=14).pack(anchor="e")
         self._programar_desvanecimiento(popup, 8000)
 
-    def _cliente_supabase(self):
-        """Cliente Supabase compartido para los dominios ya migrados (ver
-        MIGRACION_SUPABASE.md). Devuelve None sin lanzar error si falta la
-        libreria, el archivo datos_supabase.py, o supabase_config.json -
-        en ese caso, cada dominio migrado sigue funcionando solo con
-        Sheets, exactamente como hasta ahora. Deja un rastro en el log en
-        ambos casos (sin conexion / conexion lograda) para poder
-        diagnosticar sin adivinar si la doble escritura ni se intento."""
-        if not DATOS_SUPABASE_DISPONIBLE:
-            log_evento("SUPABASE: no se pudo importar datos_supabase.py (falta el archivo en este build, "
-                      "o la libreria 'supabase' no esta instalada) - se sigue usando solo Sheets.")
-            return None
-        if self.cliente_supabase is not None:
-            return self.cliente_supabase
-        self.cliente_supabase = _datos_supabase.conectar_supabase()
-        if self.cliente_supabase is None:
-            log_evento("SUPABASE: conectar_supabase() devolvio None (revisar que exista "
-                      "supabase_config.json junto al .exe, bien formado) - se sigue usando solo Sheets.")
-        else:
-            log_evento("SUPABASE: conexion establecida correctamente.")
-        return self.cliente_supabase
-
-    def _escribir_campana_supabase(self, nombre):
-        """Doble escritura del dominio Campañas (ver MIGRACION_SUPABASE.md,
-        seccion 4, paso 3): Sheets sigue siendo la fuente de lectura y la
-        que manda si esto falla - esto es best-effort, nunca bloquea ni
-        muestra error al usuario si Supabase no esta disponible o falla."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.crear_campana(cliente, nombre)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura de la campaña '{nombre}': {e}")
-
-    def _escribir_agente_supabase_crear(self, usuario, nombre, campana, password_plano, rol, campanas_asignadas):
-        """Doble escritura del dominio Agentes (2do dominio, ver
-        MIGRACION_SUPABASE.md): igual que Campañas, best-effort, nunca
-        bloquea ni le muestra un error al usuario. El login y las listas
-        de agentes siguen leyendo de Sheets a proposito, hasta el backfill
-        y la ventana de verificacion (ver backfill_agentes.py)."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.crear_agente(cliente, usuario, nombre, campana, password_plano,
-                                         rol=rol, campanas_asignadas=campanas_asignadas)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura al crear el agente '{usuario}': {e}")
-
-    def _escribir_agente_supabase_actualizar(self, usuario, nombre=None, campana=None,
-                                             password_plano=None, debe_cambiar=None, rol=None,
-                                             campanas_asignadas=None):
-        """debe_cambiar es un bool (o None), a diferencia de la version de
-        Sheets que usa "Si"/"No" - el llamador tiene que convertirlo, ya
-        que aca abajo se manda tal cual a una columna boolean de Postgres."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.actualizar_agente(cliente, usuario, nombre=nombre, campana=campana,
-                                              password_plano=password_plano, debe_cambiar=debe_cambiar,
-                                              rol=rol, campanas_asignadas=campanas_asignadas)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura al actualizar el agente '{usuario}': {e}")
-
-    def _escribir_agente_supabase_eliminar(self, usuario):
-        """Al ser borrado logico del lado de Supabase (activo=false, ver
-        MIGRACION_SUPABASE.md), esto NO replica exactamente lo que hace
-        eliminar_agente() en Sheets (que borra la fila sin condiciones) -
-        es la diferencia de comportamiento ya documentada y aceptada."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.eliminar_agente(cliente, usuario)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura al eliminar el agente '{usuario}': {e}")
-
-    def _escribir_config_remota_supabase_enviar(self, usuario, config_parcial):
-        """Doble escritura del dominio Config remota (3er dominio, ver
-        MIGRACION_SUPABASE.md) - un Master empujando configuracion a un
-        agente conectado. Best-effort, igual que los demas dominios."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.enviar_config_remota(cliente, usuario, config_parcial)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura al enviar config remota a '{usuario}': {e}")
-
-    def _escribir_config_remota_supabase_marcar_aplicada(self, usuario):
-        """El lado del agente: cuando encuentra una config pendiente en
-        Sheets y la marca aplicada, tambien la marca aplicada en Supabase -
-        asume que la fila ya existe ahi por la doble escritura de arriba."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.marcar_config_remota_aplicada(cliente, usuario)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura al marcar config remota aplicada de '{usuario}': {e}")
-
-    def _escribir_estado_en_vivo_supabase(self, usuario, nombre_agente, campana, en_mute, solo_latido=False):
-        """Doble escritura del dominio Estado en vivo (4to dominio, ver
-        MIGRACION_SUPABASE.md). A diferencia de los dominios anteriores,
-        el latido se llama cada 20s mientras dure la sesion - si Supabase
-        esta caido, esto puede repetir el mismo mensaje de error cada 20s
-        en el log, igual que ya pasa hoy con los errores de Sheets en este
-        mismo ciclo (ver ESTADO_EN_VIVO: error al listar)."""
-        cliente = self._cliente_supabase()
-        if cliente is None:
-            return
-        try:
-            _datos_supabase.actualizar_estado_en_vivo(cliente, usuario, nombre_agente, campana,
-                                                       en_mute, solo_latido=solo_latido)
-        except Exception as e:
-            log_evento(f"SUPABASE: fallo la doble escritura de estado en vivo para '{usuario}': {e}")
-
-    # --- AGENDA + AGENDA_SEGUIMIENTO (5to dominio, ver MIGRACION_SUPABASE.md) ---
-    # Unico dominio donde Sheets y Supabase identifican una fila de forma
-    # distinta (numero de fila vs id real de Postgres) - por eso, a
-    # diferencia de los demas dominios, reasignar/marcar notificado/
-    # actualizar status/agregar seguimiento necesitan resolver primero el
-    # id real de Supabase a partir del numero de fila de Sheets (columna
-    # puente "sheets_fila", ver datos_supabase.py). Si esa resolucion no
-    # encuentra nada (ej. el recordatorio se creo antes de esta migracion,
-    # o algo fallo en su momento), la operacion se salta en silencio sin
-    # loguear error - no es un fallo, es esperable para datos viejos.
-
-    def _escribir_recordatorio_supabase_crear(self, usuario, nombre_agente, tipo_seguimiento,
-                                              fecha_hora_evento, anticipacion_min, titulo,
-                                              customer_id, contacto, asunto, sot, motivo, detalle,
-                                              prioridad, asignado_por):
-        """Vuelve a leer la agenda de 'usuario' desde Sheets para encontrar
-        el numero de fila del recordatorio recien creado (crear_recordatorio
-        de Sheets no lo devuelve, y no vale la pena tocar esa funcion ya
-        probada en produccion solo por esto) - la fila con el _fila mas alto
-        es la recien agregada, ya que Sheets siempre agrega al final."""
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            propios = listar_recordatorios_usuario(self.worksheet_agenda, usuario)
-            fila_sheets = max((r["_fila"] for r in propios), default=None)
-            try:
-                _datos_supabase.crear_recordatorio(cliente, usuario, nombre_agente, tipo_seguimiento,
-                                                   fecha_hora_evento, anticipacion_min, titulo=titulo,
-                                                   customer_id=customer_id, contacto=contacto, asunto=asunto,
-                                                   sot=sot, motivo=motivo, detalle=detalle,
-                                                   prioridad=prioridad, asignado_por=asignado_por,
-                                                   sheets_fila=fila_sheets)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al crear un recordatorio para '{usuario}': {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    def _escribir_recordatorio_supabase_reasignar(self, fila_sheets, nuevo_usuario, nuevo_nombre_agente):
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            id_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
-            if id_supabase is None:
-                return
-            try:
-                _datos_supabase.reasignar_recordatorio(cliente, id_supabase, nuevo_usuario, nuevo_nombre_agente)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al reasignar el recordatorio (fila {fila_sheets}): {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    def _escribir_recordatorio_supabase_notificado(self, fila_sheets):
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            id_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
-            if id_supabase is None:
-                return
-            try:
-                _datos_supabase.marcar_recordatorio_notificado(cliente, id_supabase)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al marcar notificado (fila {fila_sheets}): {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    def _escribir_recordatorio_supabase_status(self, fila_sheets, status, enlace_evidencia=None):
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            id_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
-            if id_supabase is None:
-                return
-            try:
-                _datos_supabase.actualizar_status_agenda(cliente, id_supabase, status,
-                                                         enlace_evidencia=enlace_evidencia)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al actualizar status (fila {fila_sheets}): {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    def _escribir_seguimiento_supabase_agregar(self, fila_sheets, usuario, nombre_agente, comentario):
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            id_agenda_supabase = _datos_supabase.buscar_id_agenda_por_sheets_fila(cliente, fila_sheets)
-            if id_agenda_supabase is None:
-                return
-            try:
-                _datos_supabase.agregar_seguimiento(cliente, id_agenda_supabase, usuario, nombre_agente, comentario)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al agregar seguimiento (fila {fila_sheets}): {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    # --- BITACORA (6to dominio, ver MIGRACION_SUPABASE.md) - mismo problema
-    # de correlacion fila/id que Agenda, mismo puente "sheets_fila". ---
-
-    def _escribir_bitacora_supabase_crear(self, sn_llamada, customer_id, nombre_cliente, motivo,
-                                          notas, remedio, usuario, nombre_agente):
-        """Vuelve a leer la bitacora de 'usuario' para encontrar el numero
-        de fila recien creado (agregar_bloque_bitacora de Sheets no lo
-        devuelve), igual que _escribir_recordatorio_supabase_crear."""
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            propios = listar_bitacora_usuario(self.worksheet_bitacora, usuario)
-            fila_sheets = max((r["_fila"] for r in propios), default=None)
-            try:
-                _datos_supabase.agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente,
-                                                        motivo, notas, remedio, usuario=usuario,
-                                                        nombre_agente=nombre_agente, sheets_fila=fila_sheets)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al crear bitacora para '{usuario}': {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    def _escribir_bitacora_supabase_actualizar(self, fila_sheets, motivo=None, notas=None,
-                                               remedio=None, sn_llamada=None, customer_id=None):
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            id_supabase = _datos_supabase.buscar_id_bitacora_por_sheets_fila(cliente, fila_sheets)
-            if id_supabase is None:
-                return
-            try:
-                _datos_supabase.actualizar_registro_bitacora(cliente, id_supabase, motivo=motivo, notas=notas,
-                                                             remedio=remedio, sn_llamada=sn_llamada,
-                                                             customer_id=customer_id)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura al actualizar bitacora (fila {fila_sheets}): {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
-
-    # --- EVENTOS / TME (7mo y ultimo dominio, ver MIGRACION_SUPABASE.md) ---
-    # Append-only, sin operaciones de edicion posteriores (_ultima_fila_
-    # espera se guarda pero no se usa en ningun lado, igual que en Sheets)
-    # - no hace falta ningun puente sheets_fila/id como en Agenda/Bitacora.
-
-    def _escribir_evento_supabase(self, usuario, nombre_agente, campana, tipo_evento, duracion_seg):
-        def _trabajo():
-            cliente = self._cliente_supabase()
-            if cliente is None:
-                return
-            try:
-                _datos_supabase.registrar_evento(cliente, usuario, nombre_agente, campana,
-                                                 tipo_evento, duracion_seg)
-            except Exception as e:
-                log_evento(f"SUPABASE: fallo la doble escritura de un evento '{tipo_evento}' para '{usuario}': {e}")
-        threading.Thread(target=_trabajo, daemon=True).start()
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:
@@ -9039,8 +8273,6 @@ class MDYCallReminderApp:
             ok = crear_agente(self.worksheet_agentes, usuario, nombre, campana_v, clave, rol=rol_v,
                               campanas_asignadas=campanas_asignadas_v)
             if ok:
-                self._escribir_agente_supabase_crear(usuario, nombre, campana_v, clave, rol_v,
-                                                     campanas_asignadas_v)
                 messagebox.showinfo("Personal creado",
                                     f"Cuenta creada.\nUsuario: {usuario}\nContrasena: {clave}\nRol: {rol_v}",
                                     parent=dlg)
@@ -9299,7 +8531,6 @@ class MDYCallReminderApp:
             ok = reasignar_recordatorio(self.worksheet_agenda, registro.get("_fila"),
                                         nuevo_usuario, nuevo_nombre)
             if ok:
-                self._escribir_recordatorio_supabase_reasignar(registro.get("_fila"), nuevo_usuario, nuevo_nombre)
                 log_evento(f"AGENDA: reasignado de {registro.get('Usuario')} a {nuevo_usuario} (fila {registro.get('_fila')})")
                 messagebox.showinfo("Reasignación exitosa",
                                     f"Pendiente reasignado a {nuevo_usuario}.", parent=dlg)
@@ -9388,8 +8619,6 @@ class MDYCallReminderApp:
             ok = actualizar_status_agenda(self.worksheet_agenda, registro.get("_fila"),
                                           "Atencion confirmada", "Marcado por supervisor")
             if ok:
-                self._escribir_recordatorio_supabase_status(registro.get("_fila"), "Atencion confirmada",
-                                                            "Marcado por supervisor")
                 messagebox.showinfo("OK", "Pendiente marcado como atendido.", parent=dlg)
                 dlg.destroy()
                 self._cache_agenda_todos.clear()

@@ -594,6 +594,24 @@ def actualizar_status_agenda(cliente, fila, status, enlace_evidencia=None):
         return False
 
 
+def posponer_recordatorio(cliente, fila, nueva_fecha_hora):
+    """Pospone un recordatorio a una nueva fecha/hora, reseteando
+    anticipacion/notificado/status como una alerta nueva (mismo
+    comportamiento que el "posponer" de la app: 1/5/10/15/30 min o 1h)."""
+    if cliente is None or fila is None:
+        return False
+    try:
+        cliente.table("agenda").update({
+            "fecha_hora_evento": nueva_fecha_hora.isoformat(),
+            "anticipacion_minutos": 0,
+            "notificado": False,
+            "status": "Pendiente",
+        }).eq("id", fila).execute()
+        return True
+    except Exception:
+        return False
+
+
 def agregar_seguimiento(cliente, fila_agenda, usuario, nombre_agente, comentario):
     if cliente is None or not (comentario or "").strip():
         return False

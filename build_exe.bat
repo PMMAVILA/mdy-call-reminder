@@ -20,14 +20,13 @@ REM intermitente ("invalid command name") al reconstruir pantallas
 REM completas (login, dashboard) justo despues de destruir muchos widgets
 REM de la pantalla anterior - version elegida por ser una release estable
 REM y ampliamente usada de la serie 5.x.
-pip install pyinstaller "customtkinter==5.2.2" gspread google-auth sounddevice numpy pystray pillow pywin32 psutil pycaw comtypes PyAudioWPatch cryptography supabase
+pip install pyinstaller "customtkinter==5.2.2" sounddevice numpy pystray pillow pywin32 psutil pycaw comtypes PyAudioWPatch cryptography supabase
 
 echo.
 echo Compilando mdy_call_reminder.py ...
 pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYCallReminder" ^
   --icon "assets\icon.ico" ^
-  --add-data "call_reminder_auth.json;." ^
   --add-data "crypto.key;." ^
   --add-data "assets\tabler-icons.ttf;assets" ^
   --add-data "assets\icon.ico;assets" ^
