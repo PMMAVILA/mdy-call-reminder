@@ -29,6 +29,7 @@ except Exception:
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SUPABASE_CONFIG_FILE = os.path.join(BASE_DIR, "supabase_config.json")
+CRYPTO_KEY_FILE = os.path.join(BASE_DIR, "crypto.key")
 
 ROL_AGENTE = "Agente"
 
@@ -39,6 +40,53 @@ def hash_password(texto):
     Sheets siga siendo valido despues de cortar a Supabase, sin tener que
     re-hashear contraseñas existentes."""
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+# Cifrado de datos sensibles (ej. "Contacto" en Agenda) - IDENTICO al de
+# mdy_call_reminder.py (misma libreria, mismo crypto.key), para que un
+# valor cifrado hoy en Sheets se pueda seguir descifrando despues de
+# cortar a Supabase sin volver a cifrar nada.
+try:
+    with open(CRYPTO_KEY_FILE, "rb") as _f:
+        _CIFRADO_CLAVE = _f.read().strip()
+    from cryptography.fernet import Fernet as _Fernet, InvalidToken as _InvalidToken
+    _fernet = _Fernet(_CIFRADO_CLAVE)
+    CIFRADO_DISPONIBLE = True
+except Exception:
+    _fernet = None
+    _InvalidToken = Exception
+    CIFRADO_DISPONIBLE = False
+
+
+def cifrar_texto(valor):
+    valor = (valor or "").strip()
+    if not valor or not CIFRADO_DISPONIBLE:
+        return valor
+    return _fernet.encrypt(valor.encode("utf-8")).decode("ascii")
+
+
+def descifrar_texto(valor):
+    valor = str(valor or "").strip()
+    if not valor or not CIFRADO_DISPONIBLE:
+        return valor
+    try:
+        return _fernet.decrypt(valor.encode("ascii")).decode("utf-8")
+    except (_InvalidToken, ValueError, Exception):
+        return valor
+
+
+def _parsear_fecha(valor):
+    """Postgres/Supabase devuelve timestamptz como texto ISO 8601 (ej.
+    '2026-09-16T01:00:21.754626+00:00'), a diferencia del
+    '%Y-%m-%d %H:%M:%S' que se parseaba desde Sheets. datetime.fromisoformat
+    lo entiende directo (Python 3.11+; en 3.10 o anterior no acepta 'Z' pero
+    si el offset +00:00 que devuelve Supabase, asi que alcanza)."""
+    if not valor:
+        return None
+    try:
+        return datetime.fromisoformat(str(valor))
+    except Exception:
+        return None
 
 _cliente_cacheado = None
 
@@ -324,3 +372,168 @@ def listar_estado_en_vivo(cliente, campana=None):
         return registros
     campana_norm = campana.strip().lower()
     return [r for r in registros if str(r.get("campana", "")).strip().lower() == campana_norm]
+
+
+# =====================================================
+# AGENDA + AGENDA_SEGUIMIENTO (5to dominio migrado - el que mas cambia de
+# contrato: en Sheets "fila" era un numero de fila de hoja de calculo que
+# habia que recalcular a mano; aca "fila" (se sigue llamando asi en las
+# firmas, por consistencia con el resto de este modulo) es el "id" real
+# que Postgres asigna solo al insertar - reasignar_recordatorio,
+# marcar_recordatorio_notificado y actualizar_status_agenda lo reciben
+# igual que antes, solo que ahora es una clave real en vez de una
+# posicion fisica en una hoja.
+#
+# Igual que en Sheets: estas funciones NO descifran "contacto" al leer -
+# esa parte queda para el momento de mostrarlo en pantalla
+# (_formatear_detalle_recordatorio en mdy_call_reminder.py), no en la capa
+# de datos. crear_recordatorio() si cifra "contacto" antes de guardar
+# (Customer ID se guarda plano, igual que hoy - no todo dato de agenda
+# esta cifrado, solo el numero de contacto).
+# =====================================================
+
+def crear_recordatorio(cliente, usuario, nombre_agente, tipo_seguimiento,
+                       fecha_hora_evento, anticipacion_min, titulo="",
+                       customer_id="", contacto="", asunto="", sot="", motivo="", detalle="",
+                       prioridad="", asignado_por=""):
+    if cliente is None:
+        return False
+    try:
+        cliente.table("agenda").insert({
+            "usuario": usuario.strip(),
+            "nombre_agente": nombre_agente.strip(),
+            "tipo_seguimiento": tipo_seguimiento.strip(),
+            "fecha_hora_evento": fecha_hora_evento.isoformat(),
+            "notas_evento": "",
+            "anticipacion_minutos": int(anticipacion_min),
+            "fecha_creacion": datetime.now().isoformat(),
+            "notificado": False,
+            "status": "Pendiente",
+            "enlace_evidencia": "",
+            "titulo": titulo or "",
+            "customer_id": customer_id or "",
+            "contacto": cifrar_texto(contacto),
+            "asunto": asunto or "",
+            "nro_sot": sot or "",
+            "motivo": motivo or "",
+            "detalle": detalle or "",
+            "prioridad": prioridad or "",
+            "asignado_por": asignado_por or "",
+        }).execute()
+        return True
+    except Exception:
+        return False
+
+
+def _enriquecer_recordatorio(r):
+    """Agrega las mismas claves auxiliares que Sheets calculaba al vuelo:
+    _fila (ahora el id real) y _fecha_dt (datetime ya parseado)."""
+    r["_fila"] = r.get("id")
+    r["_fecha_dt"] = _parsear_fecha(r.get("fecha_hora_evento"))
+    return r
+
+
+def listar_recordatorios_usuario(cliente, usuario):
+    usuario = (usuario or "").strip()
+    if cliente is None or not usuario:
+        return []
+    try:
+        resp = cliente.table("agenda").select("*").ilike("usuario", usuario).execute()
+    except Exception:
+        return []
+    resultado = [_enriquecer_recordatorio(r) for r in (resp.data or [])]
+    resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max.replace(tzinfo=None))
+    return resultado
+
+
+def listar_recordatorios_todos(cliente, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
+    if cliente is None:
+        return []
+    try:
+        query = cliente.table("agenda").select("*")
+        if usuario:
+            query = query.ilike("usuario", usuario.strip())
+        if status:
+            query = query.eq("status", status.strip())
+        if usuarios_permitidos is not None:
+            permitidos = list(usuarios_permitidos)
+            if not permitidos:
+                return []
+            query = query.in_("usuario", permitidos)
+        resp = query.execute()
+    except Exception:
+        return []
+    resultado = [_enriquecer_recordatorio(r) for r in (resp.data or [])]
+    if fecha is not None:
+        resultado = [r for r in resultado if r["_fecha_dt"] and r["_fecha_dt"].date() == fecha]
+    resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max.replace(tzinfo=None))
+    return resultado
+
+
+def reasignar_recordatorio(cliente, fila, nuevo_usuario, nuevo_nombre_agente):
+    if cliente is None or fila is None:
+        return False
+    try:
+        cliente.table("agenda").update({
+            "usuario": nuevo_usuario.strip(),
+            "nombre_agente": nuevo_nombre_agente.strip(),
+            "notificado": False,
+            "status": "Pendiente",
+        }).eq("id", fila).execute()
+        return True
+    except Exception:
+        return False
+
+
+def marcar_recordatorio_notificado(cliente, fila):
+    if cliente is None or fila is None:
+        return False
+    try:
+        cliente.table("agenda").update({"notificado": True}).eq("id", fila).execute()
+        return True
+    except Exception:
+        return False
+
+
+def actualizar_status_agenda(cliente, fila, status, enlace_evidencia=None):
+    if cliente is None or fila is None:
+        return False
+    cambios = {"status": status}
+    if enlace_evidencia is not None:
+        cambios["enlace_evidencia"] = enlace_evidencia
+    try:
+        cliente.table("agenda").update(cambios).eq("id", fila).execute()
+        return True
+    except Exception:
+        return False
+
+
+def agregar_seguimiento(cliente, fila_agenda, usuario, nombre_agente, comentario):
+    if cliente is None or not (comentario or "").strip():
+        return False
+    try:
+        cliente.table("agenda_seguimiento").insert({
+            "fila_agenda": fila_agenda,
+            "usuario": usuario or "",
+            "nombre_agente": nombre_agente or "",
+            "fecha_hora": datetime.now().isoformat(),
+            "comentario": comentario.strip(),
+        }).execute()
+        return True
+    except Exception:
+        return False
+
+
+def listar_seguimientos(cliente, fila_agenda):
+    if cliente is None:
+        return []
+    try:
+        resp = (cliente.table("agenda_seguimiento")
+                .select("*")
+                .eq("fila_agenda", fila_agenda)
+                .execute())
+    except Exception:
+        return []
+    resultado = resp.data or []
+    resultado.sort(key=lambda r: str(r.get("fecha_hora", "")))
+    return resultado

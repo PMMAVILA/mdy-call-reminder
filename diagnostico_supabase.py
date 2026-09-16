@@ -2,8 +2,9 @@
 # DIAGNOSTICO SUPABASE - script independiente (migracion en curso)
 # =====================================================
 # Que hace: prueba la conexion real a Supabase de punta a punta (lectura y
-# escritura) contra los 4 dominios migrados hasta ahora: Campanas, Agentes,
-# Config remota y Estado en vivo (ver MIGRACION_SUPABASE.md). Al final borra todo lo que
+# escritura) contra los 5 dominios migrados hasta ahora: Campanas, Agentes,
+# Config remota, Estado en vivo y Agenda/Agenda_seguimiento (ver
+# MIGRACION_SUPABASE.md). Al final borra todo lo que
 # escribio de prueba, asi se puede correr las veces que haga falta sin
 # dejar basura. Pensado para correr desde una maquina con salida a
 # internet normal (el entorno de desarrollo donde se escribio
@@ -29,6 +30,7 @@
 # =====================================================
 import sys
 import os
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import datos_supabase as ds
@@ -129,16 +131,80 @@ def main():
     print(f"   [Estado en vivo] OK - latido actualizado (antes: {latido_antes}, "
          f"ahora: {fila_estado2['ultimo_latido']}).")
 
+    # --- AGENDA + AGENDA_SEGUIMIENTO ---
+    print("\n8) [Agenda] creando un recordatorio de prueba (con contacto cifrado)...")
+    fecha_evento = datetime.now() + timedelta(hours=2)
+    if not ds.crear_recordatorio(cliente, USUARIO_PRUEBA, "Agente de Prueba", "Llamada",
+                                 fecha_evento, anticipacion_min=15, titulo="Recordatorio de prueba",
+                                 customer_id="1234567890", contacto="0999999999",
+                                 motivo="Motivo de prueba"):
+        fallar("crear_recordatorio devolvio False.")
+
+    print("   [Agenda] buscando el recordatorio via listar_recordatorios_usuario...")
+    propios = ds.listar_recordatorios_usuario(cliente, USUARIO_PRUEBA)
+    recordatorio = next((r for r in propios if r.get("titulo") == "Recordatorio de prueba"), None)
+    if recordatorio is None:
+        fallar("listar_recordatorios_usuario no encontro el recordatorio recien creado.")
+    fila_agenda = recordatorio["_fila"]
+    print(f"   [Agenda] OK - encontrado (id={fila_agenda}), _fecha_dt={recordatorio['_fecha_dt']}")
+
+    if ds.CIFRADO_DISPONIBLE:
+        contacto_guardado = recordatorio.get("contacto", "")
+        if contacto_guardado == "0999999999":
+            fallar("el contacto se guardo en texto plano - deberia estar cifrado (hay crypto.key disponible).")
+        if ds.descifrar_texto(contacto_guardado) != "0999999999":
+            fallar(f"el contacto no descifra al valor original, se leyo: {contacto_guardado}")
+        print("   [Agenda] OK - 'contacto' esta cifrado y descifra correctamente.")
+    else:
+        print("   [Agenda] AVISO: no hay crypto.key en esta carpeta, no se puede probar el cifrado de 'contacto'"
+             " (el resto de la prueba sigue igual, esto no es un error del codigo).")
+
+    print("   [Agenda] probando listar_recordatorios_todos (filtros de fecha/status/usuarios_permitidos)...")
+    todos = ds.listar_recordatorios_todos(cliente, fecha=fecha_evento.date(),
+                                          status="Pendiente", usuarios_permitidos=[USUARIO_PRUEBA])
+    if not any(r["_fila"] == fila_agenda for r in todos):
+        fallar("listar_recordatorios_todos (con filtros) no encontro el recordatorio.")
+    print("   [Agenda] OK.")
+
+    print("   [Agenda] reasignando a otro agente...")
+    if not ds.reasignar_recordatorio(cliente, fila_agenda, USUARIO_PRUEBA, "Agente de Prueba (reasignado)"):
+        fallar("reasignar_recordatorio devolvio False.")
+
+    print("   [Agenda] marcando como notificado...")
+    if not ds.marcar_recordatorio_notificado(cliente, fila_agenda):
+        fallar("marcar_recordatorio_notificado devolvio False.")
+
+    print("   [Agenda] actualizando status a 'Atencion confirmada'...")
+    if not ds.actualizar_status_agenda(cliente, fila_agenda, "Atencion confirmada", enlace_evidencia="TICKET-123"):
+        fallar("actualizar_status_agenda devolvio False.")
+    propios_recargados = ds.listar_recordatorios_usuario(cliente, USUARIO_PRUEBA)
+    recargado = next((r for r in propios_recargados if r["_fila"] == fila_agenda), None)
+    if recargado is None or recargado.get("status") != "Atencion confirmada" or not recargado.get("notificado"):
+        fallar(f"el recordatorio no quedo con los cambios esperados: {recargado}")
+    print(f"   [Agenda] OK - status/notificado/reasignacion confirmados: {recargado}")
+
+    print("\n9) [Agenda_seguimiento] agregando un comentario de seguimiento...")
+    if not ds.agregar_seguimiento(cliente, fila_agenda, USUARIO_PRUEBA, "Agente de Prueba",
+                                  "Comentario de prueba de diagnostico"):
+        fallar("agregar_seguimiento devolvio False.")
+    seguimientos = ds.listar_seguimientos(cliente, fila_agenda)
+    if not any(s.get("comentario") == "Comentario de prueba de diagnostico" for s in seguimientos):
+        fallar("listar_seguimientos no encontro el comentario recien agregado.")
+    print(f"   [Agenda_seguimiento] OK - seguimientos encontrados: {seguimientos}")
+
     # --- LIMPIEZA (para poder correr este script de nuevo sin dejar basura) ---
-    print("\n8) Limpiando los datos de prueba...")
+    print("\n10) Limpiando los datos de prueba...")
+    cliente.table("agenda_seguimiento").delete().eq("fila_agenda", fila_agenda).execute()
+    cliente.table("agenda").delete().eq("id", fila_agenda).execute()
     cliente.table("estado_en_vivo").delete().eq("usuario", USUARIO_PRUEBA).execute()
     cliente.table("config_remota").delete().eq("usuario", USUARIO_PRUEBA).execute()
     ds.eliminar_agente(cliente, USUARIO_PRUEBA)
     cliente.table("campanas").delete().eq("nombre", "Prueba de diagnostico").execute()
     print("   Listo.")
 
-    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes, Config remota y Estado en vivo funcionan de punta a punta.")
-    print("Podes seguir con el siguiente dominio del plan (Agenda + Agenda_seguimiento).")
+    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes, Config remota, Estado en vivo y "
+         "Agenda/Agenda_seguimiento funcionan de punta a punta.")
+    print("Podes seguir con el siguiente dominio del plan (Bitacora).")
 
 
 if __name__ == "__main__":
