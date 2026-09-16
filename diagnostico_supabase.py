@@ -2,8 +2,8 @@
 # DIAGNOSTICO SUPABASE - script independiente (migracion en curso)
 # =====================================================
 # Que hace: prueba la conexion real a Supabase de punta a punta (lectura y
-# escritura) contra los 5 dominios migrados hasta ahora: Campanas, Agentes,
-# Config remota, Estado en vivo y Agenda/Agenda_seguimiento (ver
+# escritura) contra los 6 dominios migrados hasta ahora: Campanas, Agentes,
+# Config remota, Estado en vivo, Agenda/Agenda_seguimiento y Bitacora (ver
 # MIGRACION_SUPABASE.md). Al final borra todo lo que
 # escribio de prueba, asi se puede correr las veces que haga falta sin
 # dejar basura. Pensado para correr desde una maquina con salida a
@@ -192,8 +192,40 @@ def main():
         fallar("listar_seguimientos no encontro el comentario recien agregado.")
     print(f"   [Agenda_seguimiento] OK - seguimientos encontrados: {seguimientos}")
 
+    # --- BITACORA ---
+    print("\n10) [Bitacora] guardando un registro de prueba...")
+    if not ds.agregar_bloque_bitacora(cliente, "SN-PRUEBA-001", "1234567890", "Cliente de prueba",
+                                      "Motivo de prueba", "Notas de prueba", "Solucion de prueba",
+                                      usuario=USUARIO_PRUEBA, nombre_agente="Agente de Prueba"):
+        fallar("agregar_bloque_bitacora devolvio False.")
+
+    print("   [Bitacora] buscando el registro via listar_bitacora_usuario...")
+    propios_bitacora = ds.listar_bitacora_usuario(cliente, USUARIO_PRUEBA, sn_llamada="PRUEBA-001")
+    registro_bitacora = next((r for r in propios_bitacora if r.get("sn_llamada") == "SN-PRUEBA-001"), None)
+    if registro_bitacora is None:
+        fallar("listar_bitacora_usuario no encontro el registro recien creado.")
+    fila_bitacora = registro_bitacora["_fila"]
+    print(f"   [Bitacora] OK - encontrado (id={fila_bitacora}): {registro_bitacora}")
+
+    print("   [Bitacora] probando listar_bitacora_todos (con usuarios_permitidos)...")
+    todos_bitacora = ds.listar_bitacora_todos(cliente, usuarios_permitidos=[USUARIO_PRUEBA])
+    if not any(r["_fila"] == fila_bitacora for r in todos_bitacora):
+        fallar("listar_bitacora_todos no encontro el registro.")
+    print("   [Bitacora] OK.")
+
+    print("   [Bitacora] editando el registro (motivo, notas, solucion)...")
+    if not ds.actualizar_registro_bitacora(cliente, fila_bitacora, motivo="Motivo editado",
+                                           notas="Notas editadas", remedio="Solucion editada"):
+        fallar("actualizar_registro_bitacora devolvio False.")
+    propios_bitacora2 = ds.listar_bitacora_usuario(cliente, USUARIO_PRUEBA)
+    editado = next((r for r in propios_bitacora2 if r["_fila"] == fila_bitacora), None)
+    if editado is None or editado.get("motivo") != "Motivo editado" or editado.get("solucion") != "Solucion editada":
+        fallar(f"el registro no quedo con los cambios esperados: {editado}")
+    print(f"   [Bitacora] OK - edicion confirmada: {editado}")
+
     # --- LIMPIEZA (para poder correr este script de nuevo sin dejar basura) ---
-    print("\n10) Limpiando los datos de prueba...")
+    print("\n11) Limpiando los datos de prueba...")
+    cliente.table("bitacora").delete().eq("id", fila_bitacora).execute()
     cliente.table("agenda_seguimiento").delete().eq("fila_agenda", fila_agenda).execute()
     cliente.table("agenda").delete().eq("id", fila_agenda).execute()
     cliente.table("estado_en_vivo").delete().eq("usuario", USUARIO_PRUEBA).execute()
@@ -202,9 +234,9 @@ def main():
     cliente.table("campanas").delete().eq("nombre", "Prueba de diagnostico").execute()
     print("   Listo.")
 
-    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes, Config remota, Estado en vivo y "
-         "Agenda/Agenda_seguimiento funcionan de punta a punta.")
-    print("Podes seguir con el siguiente dominio del plan (Bitacora).")
+    print("\nDIAGNOSTICO COMPLETO: Campanas, Agentes, Config remota, Estado en vivo, "
+         "Agenda/Agenda_seguimiento y Bitacora funcionan de punta a punta.")
+    print("Podes seguir con el siguiente dominio del plan (Eventos/TME) - el ultimo.")
 
 
 if __name__ == "__main__":

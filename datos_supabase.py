@@ -537,3 +537,126 @@ def listar_seguimientos(cliente, fila_agenda):
     resultado = resp.data or []
     resultado.sort(key=lambda r: str(r.get("fecha_hora", "")))
     return resultado
+
+
+# =====================================================
+# BITACORA (6to dominio migrado)
+# =====================================================
+# IMPORTANTE - correccion a una suposicion equivocada del plan original
+# (seccion 2 de MIGRACION_SUPABASE.md decia que Bitacora usaba el mismo
+# cifrado Fernet que "Contacto" en Agenda): revisando agregar_bloque_
+# bitacora() en mdy_call_reminder.py, NINGUN campo de Bitacora pasa por
+# cifrar_texto() hoy - sn_llamada, customer_id, motivo, notas y solucion
+# se guardan en texto plano en Sheets. Esta version replica ESO (texto
+# plano), no lo que el plan original asumia sin haberlo verificado. Si
+# se quiere agregar cifrado real a estos campos, es una mejora de
+# seguridad a decidir aparte (no algo que se cuela solo, sin que se
+# pida, durante una migracion que deberia preservar el comportamiento
+# actual tal cual).
+#
+# Diferencia de firma respecto de Sheets: aca el cliente de Supabase va
+# PRIMERO, igual que en el resto de este modulo (en Sheets,
+# "worksheet_bitacora" era un kwarg al final, algo inusual que no vale
+# la pena replicar tal cual). El parametro "cliente" de la version de
+# Sheets (el NOMBRE del cliente que llamo, no la conexion a la base) se
+# renombra aca a "nombre_cliente" para no chocar con el nombre de la
+# variable "cliente" (conexion a Supabase) en todo el resto de este
+# modulo - ese campo nunca se guarda en ninguna columna, ni en Sheets ni
+# aca (queda de un formulario viejo), se mantiene solo por compatibilidad
+# de firma con el llamador.
+
+def agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente, motivo, notas, remedio,
+                            usuario="", nombre_agente=""):
+    if cliente is None:
+        return False
+    ahora = datetime.now().isoformat()
+    try:
+        cliente.table("bitacora").insert({
+            "fecha_guardado": ahora,
+            "fecha_modificacion": ahora,
+            "usuario": usuario or "",
+            "nombre_agente": nombre_agente or "",
+            "sn_llamada": sn_llamada or "",
+            "motivo": motivo or "",
+            "notas": notas or "",
+            "solucion": remedio or "",
+            "customer_id": customer_id or "",
+        }).execute()
+        return True
+    except Exception:
+        return False
+
+
+def _enriquecer_bitacora(r):
+    r["_fila"] = r.get("id")
+    return r
+
+
+def _coincide_filtros_bitacora(registro, fecha, sn_norm):
+    if fecha is not None:
+        fecha_guardado = _parsear_fecha(registro.get("fecha_guardado"))
+        if fecha_guardado is None or fecha_guardado.date() != fecha:
+            return False
+    if sn_norm and sn_norm not in str(registro.get("sn_llamada", "")).strip().lower():
+        return False
+    return True
+
+
+def listar_bitacora_usuario(cliente, usuario, fecha=None, sn_llamada=None):
+    usuario = (usuario or "").strip()
+    if cliente is None or not usuario:
+        return []
+    try:
+        resp = cliente.table("bitacora").select("*").ilike("usuario", usuario).execute()
+    except Exception:
+        return []
+    sn_norm = (sn_llamada or "").strip().lower()
+    resultado = [_enriquecer_bitacora(r) for r in (resp.data or [])
+                if _coincide_filtros_bitacora(r, fecha, sn_norm)]
+    resultado.sort(key=lambda r: str(r.get("fecha_guardado", "")), reverse=True)
+    return resultado
+
+
+def listar_bitacora_todos(cliente, fecha=None, usuario=None, sn_llamada=None, usuarios_permitidos=None):
+    if cliente is None:
+        return []
+    try:
+        query = cliente.table("bitacora").select("*")
+        if usuario:
+            query = query.ilike("usuario", usuario.strip())
+        if usuarios_permitidos is not None:
+            permitidos = list(usuarios_permitidos)
+            if not permitidos:
+                return []
+            query = query.in_("usuario", permitidos)
+        resp = query.execute()
+    except Exception:
+        return []
+    sn_norm = (sn_llamada or "").strip().lower()
+    resultado = [_enriquecer_bitacora(r) for r in (resp.data or [])
+                if _coincide_filtros_bitacora(r, fecha, sn_norm)]
+    resultado.sort(key=lambda r: str(r.get("fecha_guardado", "")), reverse=True)
+    return resultado
+
+
+def actualizar_registro_bitacora(cliente, fila, motivo=None, notas=None,
+                                 remedio=None, sn_llamada=None, customer_id=None):
+    if cliente is None or fila is None:
+        return False
+    cambios = {}
+    if sn_llamada is not None:
+        cambios["sn_llamada"] = sn_llamada.strip()
+    if customer_id is not None:
+        cambios["customer_id"] = customer_id.strip()
+    if motivo is not None:
+        cambios["motivo"] = motivo.strip()
+    if notas is not None:
+        cambios["notas"] = notas.strip()
+    if remedio is not None:
+        cambios["solucion"] = remedio.strip()
+    cambios["fecha_modificacion"] = datetime.now().isoformat()
+    try:
+        cliente.table("bitacora").update(cambios).eq("id", fila).execute()
+        return True
+    except Exception:
+        return False
