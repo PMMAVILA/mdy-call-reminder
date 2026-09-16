@@ -344,7 +344,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.27 (migracion-supabase: doble escritura Campanas + Agentes + Config remota)"
+APP_BUILD = "2026-09-16.28 (migracion-supabase: doble escritura Campanas + Agentes + Config remota + Estado en vivo)"
 
 
 SCOPES = [
@@ -4540,6 +4540,7 @@ class MDYCallReminderApp:
             if self.worksheet_estado_en_vivo is not None:
                 actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
                                           campana, en_mute, solo_latido=True)
+            self._escribir_estado_en_vivo_supabase(usuario, nombre_agente, campana, en_mute, solo_latido=True)
         threading.Thread(target=_trabajo, daemon=True).start()
         self.root.after(20000, self._latido_estado_en_vivo)
 
@@ -4777,6 +4778,7 @@ class MDYCallReminderApp:
             if self.worksheet_estado_en_vivo is not None:
                 actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
                                           campana, esta_muteado)
+            self._escribir_estado_en_vivo_supabase(usuario, nombre_agente, campana, esta_muteado)
         threading.Thread(target=_trabajo, daemon=True).start()
 
     # -------------------------------------------------
@@ -7964,6 +7966,22 @@ class MDYCallReminderApp:
             _datos_supabase.marcar_config_remota_aplicada(cliente, usuario)
         except Exception as e:
             log_evento(f"SUPABASE: fallo la doble escritura al marcar config remota aplicada de '{usuario}': {e}")
+
+    def _escribir_estado_en_vivo_supabase(self, usuario, nombre_agente, campana, en_mute, solo_latido=False):
+        """Doble escritura del dominio Estado en vivo (4to dominio, ver
+        MIGRACION_SUPABASE.md). A diferencia de los dominios anteriores,
+        el latido se llama cada 20s mientras dure la sesion - si Supabase
+        esta caido, esto puede repetir el mismo mensaje de error cada 20s
+        en el log, igual que ya pasa hoy con los errores de Sheets en este
+        mismo ciclo (ver ESTADO_EN_VIVO: error al listar)."""
+        cliente = self._cliente_supabase()
+        if cliente is None:
+            return
+        try:
+            _datos_supabase.actualizar_estado_en_vivo(cliente, usuario, nombre_agente, campana,
+                                                       en_mute, solo_latido=solo_latido)
+        except Exception as e:
+            log_evento(f"SUPABASE: fallo la doble escritura de estado en vivo para '{usuario}': {e}")
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:
