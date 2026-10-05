@@ -352,7 +352,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.31 (migracion-supabase: CORTE COMPLETO - Google Sheets desconectado del todo)"
+APP_BUILD = "2026-10-05.32 (migracion-supabase: menos consultas - latido 60s, config remota 5min, agenda incremental)"
 
 
 SCOPES = [
@@ -2773,6 +2773,7 @@ def _traducir_recordatorio_a_sheets(r):
         "Asignado por": r.get("asignado_por", ""),
         "_fila": r.get("_fila", r.get("id")),
         "_fecha_dt": r.get("_fecha_dt"),
+        "_actualizado_en": r.get("_actualizado_en"),
     }
 
 
@@ -2792,14 +2793,48 @@ def crear_recordatorio(worksheet, usuario, nombre_agente, tipo_seguimiento,
                                               prioridad=prioridad, asignado_por=asignado_por)
 
 
-def listar_recordatorios_usuario(worksheet, usuario):
+def listar_recordatorios_usuario(worksheet, usuario, **filtros):
+    """filtros: desde/hasta/incluir_sin_notificar/lanzar_error, ver
+    datos_supabase.listar_recordatorios_usuario."""
     if worksheet is None:
         return []
-    registros = _datos_supabase.listar_recordatorios_usuario(worksheet, usuario)
+    registros = _datos_supabase.listar_recordatorios_usuario(worksheet, usuario, **filtros)
     return [_traducir_recordatorio_a_sheets(r) for r in registros]
 
 
-def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
+def listar_recordatorios_cambiados(worksheet, desde_actualizado, usuario=None, usuarios_permitidos=None):
+    """Sincronizacion incremental de agenda (ver
+    datos_supabase.listar_recordatorios_cambiados). Lanza la excepcion si
+    falla, para no confundir 'sin cambios' con 'error de red'."""
+    if worksheet is None:
+        return []
+    registros = _datos_supabase.listar_recordatorios_cambiados(worksheet, desde_actualizado,
+                                                               usuario=usuario,
+                                                               usuarios_permitidos=usuarios_permitidos)
+    return [_traducir_recordatorio_a_sheets(r) for r in registros]
+
+
+# Margen al pedir cambios incrementales: actualizado_en lo fija now() al
+# inicio de cada transaccion, asi que una escritura que confirma unos
+# instantes despues de otra puede quedar con una marca un poco anterior.
+# Se vuelve a pedir esta ventana; repetir filas no hace dano (se pisan por id).
+MARGEN_SINCRONIZACION_AGENDA = timedelta(seconds=10)
+
+
+def _cursor_agenda(registros, cursor_anterior=None):
+    """Mayor _actualizado_en visto (o el anterior si no llego nada nuevo)."""
+    marcas = [r.get("_actualizado_en") for r in registros if r.get("_actualizado_en")]
+    if cursor_anterior is not None:
+        marcas.append(cursor_anterior)
+    return max(marcas) if marcas else None
+
+
+def _ordenar_agenda(registros):
+    return sorted(registros, key=lambda r: r.get("_fecha_dt") or datetime.max)
+
+
+def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None, usuarios_permitidos=None,
+                               desde=None, lanzar_error=False):
     """Lista recordatorios de TODOS los agentes (para supervisor).
     usuarios_permitidos: si se pasa (set/lista de nombres de usuario), solo se
     devuelven recordatorios de esos usuarios - la agenda no tiene columna
@@ -2809,7 +2844,8 @@ def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None,
         return []
     registros = _datos_supabase.listar_recordatorios_todos(worksheet, fecha=fecha, usuario=usuario,
                                                             status=status,
-                                                            usuarios_permitidos=usuarios_permitidos)
+                                                            usuarios_permitidos=usuarios_permitidos,
+                                                            desde=desde, lanzar_error=lanzar_error)
     return [_traducir_recordatorio_a_sheets(r) for r in registros]
 
 
@@ -2880,9 +2916,10 @@ ESTADO_EN_VIVO_HEADERS = ["Usuario", "Nombre del agente", "Campana", "En mute",
 # Umbral de "conectado ahora": si el ultimo latido de un agente es mas viejo
 # que esto, se asume que cerro la app (o crasheo) y se ignora su fila de
 # ESTADO_EN_VIVO aunque diga "En mute=Si" - evita agentes fantasma muteados
-# para siempre por una fila que quedo sin actualizar. 3x el intervalo de
-# latido (ver _latido_estado_en_vivo) para tolerar jitter normal.
-UMBRAL_LATIDO_SEG = 60
+# para siempre por una fila que quedo sin actualizar. 2x el intervalo de
+# latido (ver _latido_estado_en_vivo) para tolerar un latido perdido.
+INTERVALO_LATIDO_MS = 60000
+UMBRAL_LATIDO_SEG = 120
 
 
 def _fecha_supabase_a_texto_sheets(valor):
@@ -2926,10 +2963,12 @@ def _traducir_estado_en_vivo_a_sheets(r):
     }
 
 
-def listar_estado_en_vivo(worksheet, campana=None):
+def listar_estado_en_vivo(worksheet, campana=None, solo_en_mute=False, latido_desde=None):
     if worksheet is None:
         return []
-    registros = _datos_supabase.listar_estado_en_vivo(worksheet, campana=campana)
+    registros = _datos_supabase.listar_estado_en_vivo(worksheet, campana=campana,
+                                                      solo_en_mute=solo_en_mute,
+                                                      latido_desde=latido_desde)
     return [_traducir_estado_en_vivo_a_sheets(r) for r in registros]
 
 
@@ -2954,6 +2993,21 @@ def enviar_config_remota(worksheet, usuario, config_parcial):
     if worksheet is None:
         return False
     return _datos_supabase.enviar_config_remota(worksheet, usuario, config_parcial)
+
+
+def enviar_config_remota_lote(worksheet, usuarios, config_parcial):
+    """Envia la misma configuracion a varios agentes en una sola peticion.
+    Devuelve cuantos se enviaron."""
+    if worksheet is None:
+        return 0
+    return _datos_supabase.enviar_config_remota_lote(worksheet, usuarios, config_parcial)
+
+
+# Configuracion remota: el agente revisa al iniciar sesion y despues cada
+# 5 minutos (antes cada 25s - era ~40% de las consultas de toda la app).
+INTERVALO_CONFIG_REMOTA_MS = 300000
+# Tope de envios de configuracion remota por supervisor/lider.
+MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO = 10
 
 
 def obtener_config_remota_pendiente(worksheet, usuario):
@@ -3100,6 +3154,10 @@ class MDYCallReminderApp:
         self.worksheet_estado_en_vivo = None
         self.worksheet_config_remota = None
         self._cache_agenda_todos = {}  # por campana: {clave: {"datos":..., "ts":...}}
+        # Varias pantallas leen la agenda de supervisor desde hilos en paralelo
+        # (ej. Cumplimiento lanza 3 a la vez): el candado evita descargas
+        # duplicadas y que dos hilos mezclen cambios sobre el mismo cache.
+        self._lock_agenda_todos = threading.Lock()
         self._conectando_sheets = True
         self.usuario = ""
         self.nombre_agente = ""
@@ -4088,7 +4146,7 @@ class MDYCallReminderApp:
         self._verificar_config_remota()
 
     def _latido_estado_en_vivo(self):
-        """Se reprograma cada 20s mientras la sesion de agente siga abierta,
+        """Se reprograma cada 60s (INTERVALO_LATIDO_MS) mientras la sesion de agente siga abierta,
         y refresca 'Ultimo latido' en ESTADO_EN_VIVO - es lo que le permite
         al supervisor distinguir un mute real de una fila fantasma que quedo
         con 'En mute=Si' porque el agente cerro la app (o crasheo) sin volver
@@ -4105,10 +4163,11 @@ class MDYCallReminderApp:
                 actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
                                           campana, en_mute, solo_latido=True)
         threading.Thread(target=_trabajo, daemon=True).start()
-        self.root.after(20000, self._latido_estado_en_vivo)
+        self.root.after(INTERVALO_LATIDO_MS, self._latido_estado_en_vivo)
 
     def _verificar_config_remota(self):
-        """Se reprograma cada 25s mientras la sesion de agente siga abierta:
+        """Se ejecuta al iniciar sesion y despues cada 5 minutos
+        (INTERVALO_CONFIG_REMOTA_MS) mientras la sesion de agente siga abierta:
         sondea si un Supervisor/Ejecutivo/Master le empujo una configuracion
         desde 'Agentes conectados -> Aplicar configuracion' y, si hay una
         pendiente para este usuario, la aplica sola y avisa con un toast
@@ -4127,7 +4186,21 @@ class MDYCallReminderApp:
             marcar_config_remota_aplicada(self.worksheet_config_remota, fila)
             self.root.after(0, lambda: self._aplicar_config_remota(datos))
         threading.Thread(target=_trabajo, daemon=True).start()
-        self.root.after(25000, self._verificar_config_remota)
+        self.root.after(INTERVALO_CONFIG_REMOTA_MS, self._verificar_config_remota)
+
+    def _registrar_envio_config_remota(self):
+        """Tope de MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO envios por minuto
+        (ventana deslizante) para el supervisor/lider de esta sesion.
+        Devuelve 0 y registra el envio si se permite, o los segundos que
+        faltan para poder enviar otra vez."""
+        ahora = time.time()
+        envios = [t for t in getattr(self, "_envios_config_remota", []) if ahora - t < 60]
+        if len(envios) >= MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO:
+            self._envios_config_remota = envios
+            return max(1, int(60 - (ahora - envios[0])) + 1)
+        envios.append(ahora)
+        self._envios_config_remota = envios
+        return 0
 
     def _aplicar_config_remota(self, datos):
         """Aplica en esta sesion (ya en el hilo de la UI) el subconjunto de
@@ -6198,24 +6271,31 @@ class MDYCallReminderApp:
                     f"Se enviara a {len(usuarios)} agente(s) conectado(s):\n\n"
                     + ", ".join(usuarios)
                     + f"\n\n{len(cambios)} campo(s) seleccionado(s). Cada agente lo aplicará solo en los "
-                      "próximos segundos. ¿Continuar?",
+                      "próximos 5 minutos (o al iniciar sesión). ¿Continuar?",
                     parent=dlg):
+                return
+            espera = self._registrar_envio_config_remota()
+            if espera:
+                messagebox.showwarning(
+                    "Demasiados envíos",
+                    f"Se permite un máximo de {MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO} envíos de configuración "
+                    f"por minuto. Intenta de nuevo en {espera} segundo(s).",
+                    parent=dlg)
                 return
             def _trabajo():
                 if self.worksheet_config_remota is None:
                     self.worksheet_config_remota = conectar_hoja_config_remota()
                 enviados = 0
                 if self.worksheet_config_remota is not None:
-                    for u in usuarios:
-                        if enviar_config_remota(self.worksheet_config_remota, u, cambios):
-                            enviados += 1
+                    # Una sola peticion para todos los agentes seleccionados.
+                    enviados = enviar_config_remota_lote(self.worksheet_config_remota, usuarios, cambios)
                 self.root.after(0, lambda: _terminado(enviados))
             def _terminado(enviados):
                 _al_cerrar()
                 messagebox.showinfo(
                     "Configuración enviada",
                     f"Se envió a {enviados} de {len(usuarios)} agente(s). Cada uno la aplicará sola "
-                    "en los próximos segundos.",
+                    "en los próximos 5 minutos (o al iniciar sesión).",
                     parent=ventana_padre)
             threading.Thread(target=_trabajo, daemon=True).start()
 
@@ -6408,6 +6488,8 @@ class MDYCallReminderApp:
     def _iniciar_ciclo_agenda(self):
         if not hasattr(self, "recordatorios_cache"):
             self.recordatorios_cache = []
+        # Nueva sesion -> la primera lectura de agenda es completa (ventana).
+        self._agenda_sync = None
         self._refrescar_agenda_desde_sheet()
         self._programar_refresco_agenda()
         self._programar_chequeo_alarmas_agenda()
@@ -6431,15 +6513,82 @@ class MDYCallReminderApp:
         self._programar_chequeo_alarmas_agenda()
 
     def _refrescar_agenda_desde_sheet(self):
+        """Agenda del agente con sincronizacion incremental: al iniciar sesion
+        se descarga desde el primer dia del mes anterior en adelante (mas los
+        que siguen sin notificar, que las alarmas necesitan); despues solo se
+        piden los recordatorios que cambiaron (actualizado_en), incluidos los
+        que le reasignaron a otro agente (usuario_anterior) para sacarlos.
+        Antes se descargaba toda su agenda historica cada 15 min. Los meses
+        anteriores a la ventana se cargan a pedido al navegar el calendario
+        (_cargar_mes_agenda_si_falta)."""
         if self.worksheet_agenda is None:
             self.worksheet_agenda = conectar_hoja_agenda()
+        usuario = self.usuario
         def trabajo():
-            datos = listar_recordatorios_usuario(self.worksheet_agenda, self.usuario)
+            sync = getattr(self, "_agenda_sync", None)
+            try:
+                if sync is None or sync.get("usuario") != usuario or sync.get("cursor") is None:
+                    hoy = date.today()
+                    mes_ant = date(hoy.year - 1, 12, 1) if hoy.month == 1 else date(hoy.year, hoy.month - 1, 1)
+                    desde = datetime(mes_ant.year, mes_ant.month, 1)
+                    filas = listar_recordatorios_usuario(self.worksheet_agenda, usuario, desde=desde,
+                                                         incluir_sin_notificar=True, lanzar_error=True)
+                    nuevo = {"usuario": usuario, "desde": desde, "meses_cargados": set(),
+                             "por_id": {r["_fila"]: r for r in filas}, "cursor": _cursor_agenda(filas)}
+                else:
+                    cambios = listar_recordatorios_cambiados(self.worksheet_agenda,
+                                                             sync["cursor"] - MARGEN_SINCRONIZACION_AGENDA,
+                                                             usuario=usuario)
+                    por_id = dict(sync["por_id"])
+                    for r in cambios:
+                        if str(r.get("Usuario", "")).strip().lower() == usuario.strip().lower():
+                            por_id[r["_fila"]] = r
+                        else:
+                            por_id.pop(r["_fila"], None)  # se lo reasignaron a otro agente
+                    nuevo = dict(sync, por_id=por_id, cursor=_cursor_agenda(cambios, sync["cursor"]))
+            except Exception:
+                return  # sin conexion: se mantiene lo que ya habia en pantalla
+            datos = _ordenar_agenda(nuevo["por_id"].values())
             def aplicar():
+                if self.usuario != usuario:
+                    return  # cambio la sesion mientras se descargaba
+                self._agenda_sync = nuevo
                 self.recordatorios_cache = datos
                 self._renderizar_lista_agenda()
                 self._renderizar_pendientes_hoy()
                 self._actualizar_donut_asesor_periodo(getattr(self, "_donut_periodo_actual", "dia"))
+            self.root.after(0, aplicar)
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _cargar_mes_agenda_si_falta(self, anio, mes):
+        """Al navegar el calendario a un mes anterior a la ventana cargada al
+        iniciar sesion, lo descarga una sola vez y lo suma al cache (despues
+        lo mantiene al dia la sincronizacion incremental)."""
+        sync = getattr(self, "_agenda_sync", None)
+        if sync is None:
+            return
+        inicio = datetime(anio, mes, 1)
+        if inicio >= sync["desde"] or (anio, mes) in sync["meses_cargados"]:
+            return
+        sync["meses_cargados"].add((anio, mes))
+        fin = datetime(anio + 1, 1, 1) if mes == 12 else datetime(anio, mes + 1, 1)
+        usuario = self.usuario
+        def trabajo():
+            try:
+                filas = listar_recordatorios_usuario(self.worksheet_agenda, usuario, desde=inicio, hasta=fin,
+                                                     lanzar_error=True)
+            except Exception:
+                sync["meses_cargados"].discard((anio, mes))  # reintentar la proxima vez
+                return
+            def aplicar():
+                actual = getattr(self, "_agenda_sync", None)
+                if actual is not sync or self.usuario != usuario:
+                    return
+                for r in filas:
+                    sync["por_id"].setdefault(r["_fila"], r)
+                self.recordatorios_cache = _ordenar_agenda(sync["por_id"].values())
+                self._renderizar_lista_agenda()
+                self._renderizar_pendientes_hoy()
             self.root.after(0, aplicar)
         threading.Thread(target=trabajo, daemon=True).start()
 
@@ -6583,6 +6732,7 @@ class MDYCallReminderApp:
             if m == 1: estado["mes"], estado["anio"] = 12, a - 1
             else: estado["mes"] = m - 1
             estado["dia_sel"] = None
+            self._cargar_mes_agenda_si_falta(estado["anio"], estado["mes"])
             self._renderizar_pendientes_hoy()
             _redibujar()
         def _mes_siguiente():
@@ -6962,7 +7112,7 @@ class MDYCallReminderApp:
             if ok:
                 dlg.destroy()
                 if modo_supervisor:
-                    self._cache_agenda_todos.clear()
+                    self._invalidar_agenda_todos()
                     if callback_refrescar:
                         callback_refrescar()
                 else:
@@ -7301,7 +7451,11 @@ class MDYCallReminderApp:
         def _trabajo():
             if self.worksheet_estado_en_vivo is None:
                 self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
-            estados = (listar_estado_en_vivo(self.worksheet_estado_en_vivo, campana=campana)
+            # Solo los agentes en mute con latido reciente: casi siempre vuelve
+            # vacio (antes traia todos los agentes cada 7s).
+            latido_desde = datetime.now() - timedelta(seconds=UMBRAL_LATIDO_SEG)
+            estados = (listar_estado_en_vivo(self.worksheet_estado_en_vivo, campana=campana,
+                                             solo_en_mute=True, latido_desde=latido_desde)
                       if self.worksheet_estado_en_vivo else [])
             self.root.after(0, lambda: self._procesar_estados_mute(estados))
         threading.Thread(target=_trabajo, daemon=True).start()
@@ -7446,25 +7600,68 @@ class MDYCallReminderApp:
 
     def _obtener_agenda_todos(self, forzar=False, ttl_seg=25):
         """Trae los recordatorios visibles para la campana activa (todos si
-        no hay filtro), pero reutiliza el resultado por unos segundos en vez
-        de volver a leer la hoja completa cada vez que se abre/refresca una
-        pantalla. Esto evita golpear la cuota de la API de Sheets con
-        lecturas repetidas en poco tiempo, que es lo que hace que TODA
-        conexion con Sheets se sienta lenta. El cache es por campana para que
-        cambiar de campana (Ejecutivo) no muestre datos de otra."""
+        no hay filtro), con cache por campana para que cambiar de campana
+        (Ejecutivo) no muestre datos de otra.
+
+        Sincronizacion incremental (ver MIGRACION_SUPABASE.md): la primera
+        vez se descarga solo la ventana que usan las pantallas de supervisor
+        (desde el inicio del mes en curso o de la semana actual, lo que sea
+        antes); despues, cada refresco pide unicamente los recordatorios que
+        cambiaron desde el anterior (columna actualizado_en, la mantiene un
+        trigger en Postgres) y los mezcla con lo que ya habia. Antes se
+        descargaba la agenda historica completa cada 60s."""
+        with self._lock_agenda_todos:
+            return self._obtener_agenda_todos_sin_lock(forzar, ttl_seg)
+
+    def _obtener_agenda_todos_sin_lock(self, forzar, ttl_seg):
         clave = self._campana_activa() or "__todas__"
         ahora = time.time()
         cache = self._cache_agenda_todos.setdefault(clave, {"datos": None, "ts": 0.0})
         if not forzar and cache["datos"] is not None and (ahora - cache["ts"]) < ttl_seg:
             return cache["datos"]
+        hoy = date.today()
+        inicio = min(date(hoy.year, hoy.month, 1), hoy - timedelta(days=hoy.weekday()))
+        desde = datetime(inicio.year, inicio.month, inicio.day)
+        # El conjunto de usuarios de la campana se reconsulta cada 10 min, no
+        # en cada refresco (antes era otra consulta completa de agentes cada 60s).
+        if "permitidos" not in cache or (ahora - cache.get("ts_permitidos", 0.0)) > 600:
+            cache["permitidos"] = self._usuarios_permitidos_activos()
+            cache["ts_permitidos"] = ahora
+        permitidos = cache["permitidos"]
+        completa = (cache["datos"] is None or cache.get("cursor") is None
+                    or cache.get("desde") != desde or cache.get("permitidos_cargados") != permitidos)
         try:
-            datos = listar_recordatorios_todos(self.worksheet_agenda,
-                                               usuarios_permitidos=self._usuarios_permitidos_activos())
+            if completa:
+                filas = listar_recordatorios_todos(self.worksheet_agenda, usuarios_permitidos=permitidos,
+                                                   desde=desde, lanzar_error=True)
+                por_id = {r["_fila"]: r for r in filas}
+                cursor = _cursor_agenda(filas)
+            else:
+                cambios = listar_recordatorios_cambiados(self.worksheet_agenda,
+                                                         cache["cursor"] - MARGEN_SINCRONIZACION_AGENDA,
+                                                         usuarios_permitidos=permitidos)
+                por_id = dict(cache["por_id"])
+                for r in cambios:
+                    pertenece = ((permitidos is None or r.get("Usuario") in permitidos)
+                                 and r.get("_fecha_dt") is not None and r["_fecha_dt"] >= desde)
+                    if pertenece:
+                        por_id[r["_fila"]] = r
+                    else:
+                        por_id.pop(r["_fila"], None)
+                cursor = _cursor_agenda(cambios, cache["cursor"])
         except Exception:
-            datos = cache["datos"] or []
-        cache["datos"] = datos
-        cache["ts"] = ahora
+            # Sin conexion: se sigue mostrando lo ultimo que se tenia.
+            return cache["datos"] or []
+        datos = _ordenar_agenda(por_id.values())
+        cache.update({"datos": datos, "ts": ahora, "por_id": por_id, "cursor": cursor,
+                      "desde": desde, "permitidos_cargados": permitidos})
         return datos
+
+    def _invalidar_agenda_todos(self):
+        """Fuerza que la proxima lectura de la agenda de supervisor consulte
+        a Supabase (cambios incrementales), sin tirar lo ya descargado."""
+        for cache in self._cache_agenda_todos.values():
+            cache["ts"] = 0.0
 
     def _mostrar_home_supervisor(self, contenido):
         for w in contenido.winfo_children():
@@ -8535,7 +8732,7 @@ class MDYCallReminderApp:
                 messagebox.showinfo("Reasignación exitosa",
                                     f"Pendiente reasignado a {nuevo_usuario}.", parent=dlg)
                 dlg.destroy()
-                self._cache_agenda_todos.clear()
+                self._invalidar_agenda_todos()
                 callback_refrescar()
         boton_moderno(card, "Confirmar reasignación", guardar, primario=True, ancho=26, icono="check").pack(pady=(12, 0), fill="x")
         _finalizar_tamano_ventana(dlg, centrar_en=parent_win)
@@ -8621,7 +8818,7 @@ class MDYCallReminderApp:
             if ok:
                 messagebox.showinfo("OK", "Pendiente marcado como atendido.", parent=dlg)
                 dlg.destroy()
-                self._cache_agenda_todos.clear()
+                self._invalidar_agenda_todos()
                 callback_refrescar()
             else:
                 messagebox.showerror("Error", "No se pudo actualizar.", parent=dlg)

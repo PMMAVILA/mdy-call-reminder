@@ -439,6 +439,21 @@ def enviar_config_remota(cliente, usuario, config_parcial):
         return False
 
 
+def enviar_config_remota_lote(cliente, usuarios, config_parcial):
+    """Igual que enviar_config_remota() pero para varios agentes en UNA sola
+    peticion (upsert de N filas). Devuelve cuantos se enviaron (0 si fallo)."""
+    usuarios = [u.strip() for u in (usuarios or []) if (u or "").strip()]
+    if cliente is None or not usuarios:
+        return 0
+    try:
+        cliente.table("config_remota").upsert(
+            [{"usuario": u, "config_json": config_parcial, "aplicado": False} for u in usuarios]
+        ).execute()
+        return len(usuarios)
+    except Exception:
+        return 0
+
+
 def obtener_config_remota_pendiente(cliente, usuario):
     """Devuelve (usuario, dict) si hay una configuracion pendiente
     (aplicado=False) para ese usuario, o (None, None) si no hay nada o
@@ -512,16 +527,26 @@ def actualizar_estado_en_vivo(cliente, usuario, nombre_agente, campana, en_mute,
         return False
 
 
-def listar_estado_en_vivo(cliente, campana=None):
+def listar_estado_en_vivo(cliente, campana=None, solo_en_mute=False, latido_desde=None):
     """campana: None, un string, o una lista/tupla/set (ver
-    _filtro_campanas_normalizado)."""
+    _filtro_campanas_normalizado).
+    solo_en_mute=True: solo agentes con en_mute=True (lo unico que necesita
+    el sondeo de 7s del supervisor - casi siempre vuelve vacio).
+    latido_desde: datetime naive; si se pasa, solo filas con ultimo_latido
+    igual o posterior (descarta filas fantasma de agentes que cerraron la
+    app estando en mute)."""
     if cliente is None:
         return []
     permitidas = _filtro_campanas_normalizado(campana)
     # Se consulta cada 7s por supervisor conectado (_verificar_mute_supervisor):
-    # filtrar la campana en el servidor es lo que mas transferencia ahorra.
+    # filtrar en el servidor es lo que mas transferencia ahorra.
     def _simple():
-        return cliente.table("estado_en_vivo").select("*")
+        query = cliente.table("estado_en_vivo").select("*")
+        if solo_en_mute:
+            query = query.eq("en_mute", True)
+        if latido_desde is not None:
+            query = query.gte("ultimo_latido", latido_desde.isoformat())
+        return query
 
     try:
         registros = _traer_todas_con_respaldo(
@@ -625,23 +650,86 @@ def _enriquecer_recordatorio(r):
     _fila (ahora el id real) y _fecha_dt (datetime ya parseado)."""
     r["_fila"] = r.get("id")
     r["_fecha_dt"] = _parsear_fecha(r.get("fecha_hora_evento"))
+    r["_actualizado_en"] = _parsear_fecha_con_zona(r.get("actualizado_en"))
     return r
 
 
-def listar_recordatorios_usuario(cliente, usuario):
+def _parsear_fecha_con_zona(valor):
+    """Como _parsear_fecha pero conservando la zona: 'actualizado_en' lo
+    pone Postgres con su propio reloj (trigger agenda_actualizado), y se
+    usa tal cual como cursor de la consulta incremental."""
+    if not valor:
+        return None
+    try:
+        return datetime.fromisoformat(str(valor))
+    except Exception:
+        return None
+
+
+def listar_recordatorios_cambiados(cliente, desde_actualizado, usuario=None, usuarios_permitidos=None):
+    """Sincronizacion incremental: solo los recordatorios creados o
+    modificados despues de 'desde_actualizado' (datetime con zona, el
+    mayor _actualizado_en ya recibido). Incluye los que dejaron de
+    pertenecer al usuario/grupo por una reasignacion (usuario_anterior),
+    para que el llamador los saque de su cache. Sin filtro de fecha del
+    evento: un recordatorio pospuesto fuera de la ventana tambien llega."""
+    if cliente is None or desde_actualizado is None:
+        return []
+
+    def _query():
+        query = (cliente.table("agenda").select("*")
+                 .gt("actualizado_en", desde_actualizado.isoformat()))
+        if usuario:
+            u = _escapar_valor_postgrest(usuario.strip())
+            query = query.or_(f'usuario.ilike."{u}",usuario_anterior.ilike."{u}"')
+        if usuarios_permitidos is not None:
+            lista = ",".join(f'"{_escapar_valor_postgrest(p)}"' for p in sorted(usuarios_permitidos))
+            query = query.or_(f"usuario.in.({lista}),usuario_anterior.in.({lista})")
+        return query
+
+    if usuarios_permitidos is not None and not usuarios_permitidos:
+        return []
+    filas = _traer_todas(_query, "id")
+    return [_enriquecer_recordatorio(r) for r in filas]
+
+
+def listar_recordatorios_usuario(cliente, usuario, desde=None, hasta=None,
+                                 incluir_sin_notificar=False, lanzar_error=False):
+    """desde/hasta: datetime naive opcionales sobre fecha_hora_evento.
+    incluir_sin_notificar=True: ademas de la ventana, trae los que siguen
+    con notificado=False aunque sean de antes (las alarmas los necesitan).
+    lanzar_error=True: propaga la excepcion en vez de devolver [] (la
+    sincronizacion incremental necesita distinguir 'vacio' de 'fallo')."""
     usuario = (usuario or "").strip()
     if cliente is None or not usuario:
         return []
+
+    def _query():
+        query = cliente.table("agenda").select("*").ilike("usuario", usuario)
+        if desde is not None and incluir_sin_notificar and hasta is None:
+            query = query.or_(f'fecha_hora_evento.gte."{desde.isoformat()}",notificado.is.false')
+        else:
+            if desde is not None:
+                query = query.gte("fecha_hora_evento", desde.isoformat())
+            if hasta is not None:
+                query = query.lt("fecha_hora_evento", hasta.isoformat())
+        return query
+
     try:
-        filas = _traer_todas(lambda: cliente.table("agenda").select("*").ilike("usuario", usuario), "id")
+        filas = _traer_todas(_query, "id")
     except Exception:
+        if lanzar_error:
+            raise
         return []
     resultado = [_enriquecer_recordatorio(r) for r in filas]
     resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max.replace(tzinfo=None))
     return resultado
 
 
-def listar_recordatorios_todos(cliente, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
+def listar_recordatorios_todos(cliente, fecha=None, usuario=None, status=None, usuarios_permitidos=None,
+                               desde=None, lanzar_error=False):
+    """desde: datetime naive opcional - solo eventos con fecha_hora_evento
+    igual o posterior (ventana de la pantalla de inicio del supervisor)."""
     if cliente is None:
         return []
     permitidos = None
@@ -658,6 +746,8 @@ def listar_recordatorios_todos(cliente, fecha=None, usuario=None, status=None, u
             query = query.eq("status", status.strip())
         if permitidos is not None:
             query = query.in_("usuario", permitidos)
+        if desde is not None:
+            query = query.gte("fecha_hora_evento", desde.isoformat())
         return query
 
     def _filtrada():
@@ -670,8 +760,12 @@ def listar_recordatorios_todos(cliente, fecha=None, usuario=None, status=None, u
     try:
         filas = _traer_todas_con_respaldo(_filtrada, _simple, "id")
     except Exception:
+        if lanzar_error:
+            raise
         return []
     resultado = [_enriquecer_recordatorio(r) for r in filas]
+    if desde is not None:
+        resultado = [r for r in resultado if r["_fecha_dt"] and r["_fecha_dt"] >= desde]
     if fecha is not None:
         resultado = [r for r in resultado if r["_fecha_dt"] and r["_fecha_dt"].date() == fecha]
     resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max.replace(tzinfo=None))
