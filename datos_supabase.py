@@ -111,9 +111,20 @@ def _parsear_fecha(valor):
     if not valor:
         return None
     try:
-        return datetime.fromisoformat(str(valor))
+        dt = datetime.fromisoformat(str(valor))
     except Exception:
         return None
+    if dt.tzinfo is not None:
+        # Supabase siempre devuelve el offset +00:00 (la sesion de Postgres
+        # asume UTC por defecto), pero son los mismos digitos "de reloj" que
+        # se guardaron con datetime.now() sin zona (ver
+        # _fecha_supabase_a_texto_sheets en mdy_call_reminder.py). Se quita
+        # el tzinfo para que _fecha_dt sea siempre naive, consistente con el
+        # resto de la app (incluyendo el fallback datetime.max.replace(tzinfo=None)
+        # que ya usan listar_recordatorios_usuario/listar_recordatorios_todos
+        # al ordenar) y evitar TypeError al restar/comparar naive vs aware.
+        dt = dt.replace(tzinfo=None)
+    return dt
 
 _cliente_cacheado = None
 
