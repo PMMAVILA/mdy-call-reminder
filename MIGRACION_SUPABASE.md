@@ -2,6 +2,15 @@
 
 Este documento vive en su propia rama (`migracion-supabase`) para no tocar la rama de trabajo actual sobre Sheets. La idea es que el trabajo de migración avance acá, en paralelo, sin arriesgar lo que ya está en producción.
 
+## Fix (2026-10-05) - consultas cortadas en 1000 filas
+
+**Bug:** la API de Supabase (PostgREST) devuelve como máximo **1000 filas por pedido** (opción "Max rows" por defecto), sin avisar que cortó. Todas las `listar_*` de `datos_supabase.py` hacían un solo `.execute()` y recién después filtraban fecha/campaña en Python, así que con más de 1000 filas en la tabla los reportes (TME/eventos, bitácora, agenda) salían **incompletos en silencio**, y el filtro por fecha se aplicaba sobre un recorte arbitrario. `eventos` ya tenía 990 filas con un solo usuario de prueba.
+
+**Arreglo** (solo `datos_supabase.py`, mismas firmas y mismo resultado para la app):
+- `_traer_todas()` pagina de a 1000 con orden fijo por clave primaria hasta traer todo.
+- Los filtros de fecha (`gte`/`lt` del día), campaña (`ilike` amplio) y SN de llamada se mandan al servidor para descargar solo lo necesario (ahorra transferencia del plan). Los filtros en Python se mantienen después como red de seguridad, así que el resultado es idéntico al de antes.
+- `_traer_todas_con_respaldo()`: si el servidor rechaza un filtro (ej. un nombre de campaña con caracteres raros), repite la consulta sin filtros del servidor en vez de devolver una lista vacía.
+
 ## 0. CORTE COMPLETO (2026-09-16) - Google Sheets desconectado del todo
 
 Después de confirmar los 7 dominios con doble escritura en producción real, se pidió explícitamente cortar Sheets del todo (lecturas Y escrituras), no solo las lecturas como sugería el plan original paso a paso de la sección 4. Ya está hecho en esta rama.

@@ -126,6 +126,95 @@ def _parsear_fecha(valor):
         dt = dt.replace(tzinfo=None)
     return dt
 
+
+# =====================================================
+# CONSULTAS PAGINADAS Y FILTRADAS EN EL SERVIDOR
+# =====================================================
+# La API de Supabase (PostgREST) devuelve como MAXIMO 1000 filas por
+# pedido (configuracion "Max rows" por defecto del proyecto), sin avisar
+# que corto. Las funciones listar_* hacian un solo .execute() y despues
+# filtraban fecha/campana en Python: con mas de 1000 filas en la tabla,
+# los reportes salian incompletos en silencio (y el filtro por fecha se
+# aplicaba sobre un recorte arbitrario). Ademas cada consulta descargaba
+# la tabla entera, gastando la transferencia mensual (egress) del plan.
+#
+# Arreglo: (1) _traer_todas() pide de a paginas de 1000 hasta agotar los
+# resultados, con un orden fijo (clave primaria) para que las paginas no
+# se pisen; (2) los filtros de fecha/campana se mandan al servidor para
+# descargar solo lo necesario. Los filtros en Python se mantienen despues
+# como red de seguridad (son baratos y garantizan exactamente la misma
+# semantica de antes).
+_TAM_PAGINA = 1000
+
+
+def _traer_todas(construir_query, orden):
+    """construir_query: funcion sin argumentos que devuelve una consulta
+    nueva ya filtrada (sin execute) - hace falta una nueva por pagina
+    porque el builder de supabase-py se modifica al encadenar."""
+    filas = []
+    desde = 0
+    while True:
+        resp = (construir_query()
+                .order(orden)
+                .range(desde, desde + _TAM_PAGINA - 1)
+                .execute())
+        lote = resp.data or []
+        filas.extend(lote)
+        if len(lote) < _TAM_PAGINA:
+            return filas
+        desde += _TAM_PAGINA
+
+
+def _traer_todas_con_respaldo(construir_filtrada, construir_simple, orden):
+    """Intenta la consulta con filtros del lado del servidor y, si falla
+    (ej. un nombre de campana con caracteres que PostgREST no acepta en
+    el filtro), repite sin esos filtros - los filtros en Python que
+    aplica cada llamador dejan el resultado igual de correcto, solo que
+    descargando mas. Si la consulta simple tambien falla, la excepcion
+    sube al llamador (que ya devuelve [] como siempre)."""
+    try:
+        return _traer_todas(construir_filtrada, orden)
+    except Exception:
+        return _traer_todas(construir_simple, orden)
+
+
+def _escapar_valor_postgrest(valor):
+    return str(valor).replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _filtrar_campanas_en_servidor(query, permitidas, columna="campana"):
+    """Filtro AMPLIO (ilike "contiene", sin distinguir mayusculas) por
+    cada campana permitida: trae un superconjunto de lo que pide el
+    filtro exacto de Python (strip().lower() ==), incluidos valores
+    historicos con espacios de mas, y el filtro en Python deja despues
+    exactamente lo mismo que antes."""
+    if not permitidas:
+        return query
+    condiciones = ",".join(
+        f'{columna}.ilike."*{_escapar_valor_postgrest(c)}*"' for c in sorted(permitidas)
+    )
+    return query.or_(condiciones)
+
+
+def _rango_del_dia(fecha):
+    """(desde, hasta) en texto ISO para filtrar un timestamptz por un dia
+    completo. Se mandan SIN zona horaria a proposito: las fechas se guardan
+    con datetime.now().isoformat() (tambien sin zona) y Postgres interpreta
+    ambos en la zona de la sesion, asi que comparan los mismos digitos de
+    reloj que ve la app (ver _parsear_fecha)."""
+    from datetime import timedelta
+    inicio = datetime(fecha.year, fecha.month, fecha.day)
+    return inicio.isoformat(), (inicio + timedelta(days=1)).isoformat()
+
+
+def _fecha_desde_texto(texto):
+    """'YYYY-MM-DD' -> date, o None si no tiene ese formato."""
+    try:
+        return datetime.strptime(str(texto).strip()[:10], "%Y-%m-%d").date()
+    except Exception:
+        return None
+
+
 _cliente_cacheado = None
 
 
@@ -186,15 +275,19 @@ def listar_agentes(cliente, campana=None, incluir_inactivos=False):
     _filtro_campanas_normalizado)."""
     if cliente is None:
         return []
-    try:
+    permitidas = _filtro_campanas_normalizado(campana)
+
+    def _simple():
         query = cliente.table("agentes").select("*")
         if not incluir_inactivos:
             query = query.eq("activo", True)
-        resp = query.execute()
+        return query
+
+    try:
+        registros = _traer_todas_con_respaldo(
+            lambda: _filtrar_campanas_en_servidor(_simple(), permitidas), _simple, "usuario")
     except Exception:
         return []
-    registros = resp.data or []
-    permitidas = _filtro_campanas_normalizado(campana)
     if not permitidas:
         return registros
     return [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
@@ -295,8 +388,8 @@ def listar_campanas(cliente):
     if cliente is None:
         return []
     try:
-        resp = cliente.table("campanas").select("nombre").execute()
-        nombres = [fila["nombre"] for fila in resp.data if fila.get("nombre")]
+        filas = _traer_todas(lambda: cliente.table("campanas").select("nombre"), "nombre")
+        nombres = [fila["nombre"] for fila in filas if fila.get("nombre")]
         return sorted(nombres, key=str.lower)
     except Exception:
         return []
@@ -424,12 +517,17 @@ def listar_estado_en_vivo(cliente, campana=None):
     _filtro_campanas_normalizado)."""
     if cliente is None:
         return []
+    permitidas = _filtro_campanas_normalizado(campana)
+    # Se consulta cada 7s por supervisor conectado (_verificar_mute_supervisor):
+    # filtrar la campana en el servidor es lo que mas transferencia ahorra.
+    def _simple():
+        return cliente.table("estado_en_vivo").select("*")
+
     try:
-        resp = cliente.table("estado_en_vivo").select("*").execute()
+        registros = _traer_todas_con_respaldo(
+            lambda: _filtrar_campanas_en_servidor(_simple(), permitidas), _simple, "usuario")
     except Exception:
         return []
-    registros = resp.data or []
-    permitidas = _filtro_campanas_normalizado(campana)
     if not permitidas:
         return registros
     return [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
@@ -535,10 +633,10 @@ def listar_recordatorios_usuario(cliente, usuario):
     if cliente is None or not usuario:
         return []
     try:
-        resp = cliente.table("agenda").select("*").ilike("usuario", usuario).execute()
+        filas = _traer_todas(lambda: cliente.table("agenda").select("*").ilike("usuario", usuario), "id")
     except Exception:
         return []
-    resultado = [_enriquecer_recordatorio(r) for r in (resp.data or [])]
+    resultado = [_enriquecer_recordatorio(r) for r in filas]
     resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max.replace(tzinfo=None))
     return resultado
 
@@ -546,21 +644,34 @@ def listar_recordatorios_usuario(cliente, usuario):
 def listar_recordatorios_todos(cliente, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
     if cliente is None:
         return []
-    try:
+    permitidos = None
+    if usuarios_permitidos is not None:
+        permitidos = list(usuarios_permitidos)
+        if not permitidos:
+            return []
+
+    def _simple():
         query = cliente.table("agenda").select("*")
         if usuario:
             query = query.ilike("usuario", usuario.strip())
         if status:
             query = query.eq("status", status.strip())
-        if usuarios_permitidos is not None:
-            permitidos = list(usuarios_permitidos)
-            if not permitidos:
-                return []
+        if permitidos is not None:
             query = query.in_("usuario", permitidos)
-        resp = query.execute()
+        return query
+
+    def _filtrada():
+        query = _simple()
+        if fecha is not None:
+            desde, hasta = _rango_del_dia(fecha)
+            query = query.gte("fecha_hora_evento", desde).lt("fecha_hora_evento", hasta)
+        return query
+
+    try:
+        filas = _traer_todas_con_respaldo(_filtrada, _simple, "id")
     except Exception:
         return []
-    resultado = [_enriquecer_recordatorio(r) for r in (resp.data or [])]
+    resultado = [_enriquecer_recordatorio(r) for r in filas]
     if fecha is not None:
         resultado = [r for r in resultado if r["_fecha_dt"] and r["_fecha_dt"].date() == fecha]
     resultado.sort(key=lambda r: r["_fecha_dt"] or datetime.max.replace(tzinfo=None))
@@ -643,13 +754,10 @@ def listar_seguimientos(cliente, fila_agenda):
     if cliente is None:
         return []
     try:
-        resp = (cliente.table("agenda_seguimiento")
-                .select("*")
-                .eq("fila_agenda", fila_agenda)
-                .execute())
+        resultado = _traer_todas(
+            lambda: cliente.table("agenda_seguimiento").select("*").eq("fila_agenda", fila_agenda), "id")
     except Exception:
         return []
-    resultado = resp.data or []
     resultado.sort(key=lambda r: str(r.get("fecha_hora", "")))
     return resultado
 
@@ -738,16 +846,30 @@ def _coincide_filtros_bitacora(registro, fecha, sn_norm):
     return True
 
 
+def _filtrar_bitacora_en_servidor(query, fecha, sn_norm):
+    if fecha is not None:
+        desde, hasta = _rango_del_dia(fecha)
+        query = query.gte("fecha_guardado", desde).lt("fecha_guardado", hasta)
+    if sn_norm:
+        query = query.ilike("sn_llamada", f"*{sn_norm}*")
+    return query
+
+
 def listar_bitacora_usuario(cliente, usuario, fecha=None, sn_llamada=None):
     usuario = (usuario or "").strip()
     if cliente is None or not usuario:
         return []
+    sn_norm = (sn_llamada or "").strip().lower()
+
+    def _simple():
+        return cliente.table("bitacora").select("*").ilike("usuario", usuario)
+
     try:
-        resp = cliente.table("bitacora").select("*").ilike("usuario", usuario).execute()
+        filas = _traer_todas_con_respaldo(
+            lambda: _filtrar_bitacora_en_servidor(_simple(), fecha, sn_norm), _simple, "id")
     except Exception:
         return []
-    sn_norm = (sn_llamada or "").strip().lower()
-    resultado = [_enriquecer_bitacora(r) for r in (resp.data or [])
+    resultado = [_enriquecer_bitacora(r) for r in filas
                 if _coincide_filtros_bitacora(r, fecha, sn_norm)]
     resultado.sort(key=lambda r: str(r.get("fecha_guardado", "")), reverse=True)
     return resultado
@@ -756,20 +878,27 @@ def listar_bitacora_usuario(cliente, usuario, fecha=None, sn_llamada=None):
 def listar_bitacora_todos(cliente, fecha=None, usuario=None, sn_llamada=None, usuarios_permitidos=None):
     if cliente is None:
         return []
-    try:
+    permitidos = None
+    if usuarios_permitidos is not None:
+        permitidos = list(usuarios_permitidos)
+        if not permitidos:
+            return []
+    sn_norm = (sn_llamada or "").strip().lower()
+
+    def _simple():
         query = cliente.table("bitacora").select("*")
         if usuario:
             query = query.ilike("usuario", usuario.strip())
-        if usuarios_permitidos is not None:
-            permitidos = list(usuarios_permitidos)
-            if not permitidos:
-                return []
+        if permitidos is not None:
             query = query.in_("usuario", permitidos)
-        resp = query.execute()
+        return query
+
+    try:
+        filas = _traer_todas_con_respaldo(
+            lambda: _filtrar_bitacora_en_servidor(_simple(), fecha, sn_norm), _simple, "id")
     except Exception:
         return []
-    sn_norm = (sn_llamada or "").strip().lower()
-    resultado = [_enriquecer_bitacora(r) for r in (resp.data or [])
+    resultado = [_enriquecer_bitacora(r) for r in filas
                 if _coincide_filtros_bitacora(r, fecha, sn_norm)]
     resultado.sort(key=lambda r: str(r.get("fecha_guardado", "")), reverse=True)
     return resultado
@@ -850,17 +979,28 @@ def listar_eventos(cliente, fecha=None, usuario=None, status=None, campana=None)
     string, o lista/tupla/set."""
     if cliente is None:
         return []
-    try:
+    permitidas = _filtro_campanas_normalizado(campana)
+    fecha_dia = _fecha_desde_texto(fecha) if fecha else None
+
+    def _simple():
         query = cliente.table("eventos").select("*")
         if usuario:
             query = query.ilike("usuario", usuario.strip())
         if status and status.strip().lower() not in ("todos", ""):
             query = query.eq("status", status.strip())
-        resp = query.execute()
+        return query
+
+    def _filtrada():
+        query = _filtrar_campanas_en_servidor(_simple(), permitidas)
+        if fecha_dia is not None:
+            desde, hasta = _rango_del_dia(fecha_dia)
+            query = query.gte("fecha_hora", desde).lt("fecha_hora", hasta)
+        return query
+
+    try:
+        registros = _traer_todas_con_respaldo(_filtrada, _simple, "id")
     except Exception:
         return []
-    registros = resp.data or []
-    permitidas = _filtro_campanas_normalizado(campana)
     if permitidas:
         registros = [r for r in registros if str(r.get("campana", "")).strip().lower() in permitidas]
     if fecha:
@@ -871,10 +1011,13 @@ def listar_eventos(cliente, fecha=None, usuario=None, status=None, campana=None)
 def listar_status_disponibles(cliente):
     if cliente is None:
         return []
+    # PostgREST no tiene SELECT DISTINCT: se pagina solo la columna status
+    # (pocos bytes por fila). Antes se cortaba en 1000 filas y podian
+    # faltar status que solo aparecen en eventos mas nuevos.
     try:
-        resp = cliente.table("eventos").select("status").execute()
+        filas = _traer_todas(lambda: cliente.table("eventos").select("status"), "id")
     except Exception:
         return []
-    valores = {str(r.get("status", "")).strip() for r in (resp.data or [])}
+    valores = {str(r.get("status", "")).strip() for r in filas}
     valores.discard("")
     return sorted(valores)
