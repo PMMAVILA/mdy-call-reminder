@@ -219,6 +219,18 @@ class TestComisiones(unittest.TestCase):
         with self.assertRaises(ValueError):
             ui._texto_a_tramos("1; x; 4")
 
+    def test_reglas_de_amonestacion_desde_texto(self):
+        try:
+            import comisiones_ui as ui
+        except Exception as e:  # sin tkinter / customtkinter
+            self.skipTest(str(e))
+        reglas = ui._texto_a_reglas("1; 50\n2; 0")
+        self.assertEqual(reglas, [{"count": 0, "factor": 1}, {"count": 1, "factor": 0.5}, {"count": 2, "factor": 0}])
+        self.assertEqual(self.c.factor_amonestacion(1, reglas), 0.5)
+        self.assertEqual(ui._texto_a_reglas(ui._reglas_a_texto(reglas)), reglas)
+        with self.assertRaises(ValueError):
+            ui._texto_a_reglas("1; 150")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -406,12 +406,12 @@ def abrir_comisiones_equipo(ctx):
         _en_hilo(ctx, lambda: _cargar_equipo(ctx, campana, hoy), listo,
                  lambda e: win.winfo_exists() and aviso.configure(text=f"No se pudieron cargar los datos: {e}"))
 
-    ctx.boton_moderno(der, "Metas y amonestaciones",
-                      lambda: estado["campana"] and abrir_metas(ctx, estado["campana"], cargar),
-                      primario=False, ancho=22).pack(side="right", padx=(8, 0))
-    ctx.boton_moderno(der, "Tablas de comisión",
-                      lambda: estado["campana"] and abrir_tablas(ctx, estado["campana"], cargar),
-                      primario=False, ancho=20).pack(side="right", padx=(8, 0))
+    abrir_config = getattr(ctx, "abrir_config_comisiones", None)
+    if abrir_config:
+        # La configuracion (tablas, metas, reglas) vive en el panel de
+        # Configuracion, como la de voz: aca solo se mira.
+        ctx.boton_moderno(der, "Configurar comisiones", abrir_config, primario=False,
+                          ancho=22).pack(side="right", padx=(8, 0))
     cargar(_selector_campana(ctx, der, cargar, C["bg"]))
     return win
 
@@ -425,8 +425,9 @@ def _pintar_equipo(ctx, cont, d, lbl_sub, lbl_titulo):
                            f"DÍA {a['dias_transcurridos']} DE {a['dias_habiles']} HÁBILES")
     if not d["tipos"]:
         lbl_titulo.configure(text="Falta configurar las tablas de comisión")
-        _relato(cont, ctx, f"{d['campana']} todavía no tiene tablas de comisión. Ábrelas con 'Tablas de comisión': "
-                           "puedes partir de las tablas base de la calculadora y ajustarlas a la tabla vigente.")
+        _relato(cont, ctx, f"{d['campana']} todavía no tiene tablas de comisión. Se configuran en "
+                           "Configuración > Comisiones (supervisor o Ejecutivo): puedes partir de las tablas "
+                           "base de la calculadora y ajustarlas a la tabla vigente.")
         return
     relato = cm.relato_equipo(e)
     lbl_titulo.configure(text=relato.split(". ")[0].rstrip(".") + ".")
@@ -497,9 +498,9 @@ def _pintar_equipo(ctx, cont, d, lbl_sub, lbl_titulo):
 # SUPERVISOR: tablas de comision
 # -----------------------------------------------------
 
-def abrir_tablas(ctx, campana, al_cambiar=None):
+def abrir_tablas(ctx, campana, al_cambiar=None, padre=None):
     C = ctx.C
-    win, cuerpo = _ventana(ctx, f"Tablas de comisión · {campana}", 980, 640)
+    win, cuerpo = _ventana(ctx, f"Tablas de comisión · {campana}", 980, 640, padre)
     _lbl(cuerpo, f"TABLAS DE COMISIÓN · {campana}", ctx, ("Archivo SemiBold", 9), C["text_dim"],
          bg=C["bg"]).pack(anchor="w", padx=18, pady=(14, 0))
     _lbl(cuerpo, "Cómo se calcula cada tipo de venta", ctx, ("Archivo ExtraBold", 18), bg=C["bg"]).pack(anchor="w", padx=18)
@@ -507,8 +508,6 @@ def abrir_tablas(ctx, campana, al_cambiar=None):
     barra.pack(fill="x", padx=18, pady=(8, 4))
     lbl_msg = _lbl(barra, "", ctx, ctx.F["small"], C["text_dim"], bg=C["bg"])
     lbl_msg.pack(side="left")
-    cfg_frame = tk.Frame(cuerpo, bg=C["bg"])
-    cfg_frame.pack(fill="x", padx=18)
     lista = tk.Frame(cuerpo, bg=C["bg"])
     lista.pack(fill="both", expand=True)
     estado = {"tipos": []}
@@ -523,24 +522,12 @@ def abrir_tablas(ctx, campana, al_cambiar=None):
             w.destroy()
         _cargando(lista, ctx)
 
-        def listo(res):
-            tipos, cfg = res
+        def listo(tipos):
             if not win.winfo_exists():
                 return
             estado["tipos"] = tipos
             for w in lista.winfo_children():
                 w.destroy()
-            for w in cfg_frame.winfo_children():
-                w.destroy()
-            var = tk.BooleanVar(value=bool(cfg.get("excluir_domingos", True)))
-
-            def cambiar_domingos():
-                _en_hilo(ctx, lambda: dc.guardar_config(ctx.cliente(), campana, var.get(),
-                                                        cfg.get("tramos_amonestacion")),
-                         lambda ok: avisar("Días hábiles actualizados." if ok else "No se pudo guardar."))
-            ctk.CTkCheckBox(cfg_frame, text="Excluir domingos de los días hábiles (proyección y meta diaria)",
-                            variable=var, command=cambiar_domingos, font=("Archivo", 10), text_color=C["text"],
-                            fg_color=C["accent"], hover_color=C["accent"], bg_color=C["bg"]).pack(anchor="w", pady=4)
             card = _tarjeta(lista, ctx, fill="both", expand=True, padx=18, pady=(6, 18))
             if not tipos:
                 _lbl(card, "Esta campaña todavía no tiene tipos de venta. Usa 'Usar tablas base' para partir de "
@@ -556,8 +543,7 @@ def abrir_tablas(ctx, campana, al_cambiar=None):
             estado["tv"] = tv
             estado["por_iid"] = dict(zip(tv.get_children(), tipos))
             tv.bind("<Double-1>", lambda _e: editar())
-        _en_hilo(ctx, lambda: (dc.listar_tipos(ctx.cliente(), campana, incluir_inactivos=True),
-                               dc.leer_config(ctx.cliente(), campana)), listo,
+        _en_hilo(ctx, lambda: dc.listar_tipos(ctx.cliente(), campana, incluir_inactivos=True), listo,
                  lambda e: lbl_msg.configure(text=f"No se pudieron cargar las tablas: {e}"))
 
     def seleccionado():
@@ -570,10 +556,10 @@ def abrir_tablas(ctx, campana, al_cambiar=None):
         if t is None:
             lbl_msg.configure(text="Selecciona un tipo de la lista.")
             return
-        _editor_tipo(ctx, campana, t, lambda m: (avisar(m), cargar()))
+        _editor_tipo(ctx, campana, t, lambda m: (avisar(m), cargar()), padre=win)
 
     def nuevo():
-        _editor_tipo(ctx, campana, None, lambda m: (avisar(m), cargar()),
+        _editor_tipo(ctx, campana, None, lambda m: (avisar(m), cargar()), padre=win,
                      orden=max([t.get("orden") or 0 for t in estado["tipos"]] + [-1]) + 1)
 
     def activar():
@@ -646,9 +632,9 @@ def _texto_a_tramos(texto):
     return tramos
 
 
-def _editor_tipo(ctx, campana, tipo, al_guardar, orden=0):
+def _editor_tipo(ctx, campana, tipo, al_guardar, orden=0, padre=None):
     C = ctx.C
-    win, cuerpo = _ventana(ctx, "Editar tipo de venta" if tipo else "Nuevo tipo de venta", 620, 790)
+    win, cuerpo = _ventana(ctx, "Editar tipo de venta" if tipo else "Nuevo tipo de venta", 620, 790, padre)
     t = dict(tipo or {"calc_mode": "tierByAmount", "unidad": "monto", "color": "jade", "orden": orden,
                       "activo": True, "aplica_amonestacion": False})
     card = _tarjeta(cuerpo, ctx, fill="both", expand=True, padx=18, pady=14)
@@ -740,11 +726,11 @@ def _editor_tipo(ctx, campana, tipo, al_guardar, orden=0):
 # SUPERVISOR: metas y amonestaciones del mes
 # -----------------------------------------------------
 
-def abrir_metas(ctx, campana, al_cambiar=None):
+def abrir_metas(ctx, campana, al_cambiar=None, padre=None):
     C = ctx.C
     hoy = date.today()
     mes = cm.inicio_mes(hoy)
-    win, cuerpo = _ventana(ctx, f"Metas y amonestaciones · {campana}", 820, 700)
+    win, cuerpo = _ventana(ctx, f"Metas y amonestaciones · {campana}", 820, 700, padre)
     _lbl(cuerpo, f"METAS Y AMONESTACIONES · {campana} · {MESES[mes.month - 1].upper()} {mes.year}", ctx,
          ("Archivo SemiBold", 9), C["text_dim"], bg=C["bg"]).pack(anchor="w", padx=18, pady=(14, 0))
     _lbl(cuerpo, "Meta de comisión de cada agente", ctx, ("Archivo ExtraBold", 18), bg=C["bg"]).pack(anchor="w", padx=18)
@@ -839,3 +825,128 @@ def abrir_metas(ctx, campana, al_cambiar=None):
     ctx.boton_moderno(pie, "Guardar cambios", guardar, ancho=16).pack(side="right")
     cargar()
     return win
+
+
+# -----------------------------------------------------
+# CONFIGURACION: categoria "Comisiones" del panel de Configuracion
+# -----------------------------------------------------
+
+def _reglas_a_texto(tramos):
+    return "\n".join(f"{int(t['count'])}; {t['factor'] * 100:g}" for t in sorted(tramos, key=lambda t: t["count"]))
+
+
+def _texto_a_reglas(texto):
+    """'amonestaciones; % que se paga' por linea -> [{count, factor}]."""
+    reglas = []
+    for n, linea in enumerate(texto.strip().splitlines(), 1):
+        if not linea.strip():
+            continue
+        partes = [p.strip() for p in re.split(r"[;\t]", linea)]
+        try:
+            count, pct = int(partes[0]), float(partes[1].replace("%", "").replace(",", "."))
+        except (ValueError, IndexError):
+            raise ValueError(f"Línea {n}: usa 'amonestaciones; % que se paga' (ej. 1; 0).") from None
+        if count < 0 or not 0 <= pct <= 100:
+            raise ValueError(f"Línea {n}: el % va de 0 a 100.")
+        reglas.append({"count": count, "factor": pct / 100})
+    if not any(r["count"] == 0 for r in reglas):
+        reglas.append({"count": 0, "factor": 1})
+    return sorted(reglas, key=lambda r: r["count"])
+
+
+def pintar_config_comisiones(ctx, parent, padre_win, bg_tarjeta=None):
+    """Contenido de Configuracion > Comisiones (solo supervisor / Ejecutivo /
+    Master: el agente nunca llega al panel completo). Cada bloque guarda por
+    su cuenta en Supabase; no depende del boton 'Guardar configuracion'."""
+    C = ctx.C
+    bg = bg_tarjeta or C["card"]
+    campanas = ctx.campanas_permitidas() or []
+    estado = {"campana": ctx.campana_activa() or (campanas[0] if campanas else None)}
+
+    def lbl(texto, fuente=None, color=None, **pack):
+        w = tk.Label(parent, text=texto, bg=bg, fg=color or C["text"], font=fuente or ctx.F["label"],
+                     justify="left", anchor="w", wraplength=440)
+        w.pack(anchor="w", fill="x", **pack)
+        return w
+
+    if not campanas:
+        lbl("No tienes campañas asignadas.", color=C["text_dim"])
+        return
+    fila = tk.Frame(parent, bg=bg)
+    fila.pack(fill="x", pady=(0, 8))
+    tk.Label(fila, text="Campaña", bg=bg, fg=C["text"], font=ctx.F["label_bold"]).pack(side="left", padx=(0, 8))
+    combo = ctx.combobox_moderno(fila, values=campanas, state="readonly", width=24)
+    combo.set(estado["campana"])
+    combo.pack(side="left")
+
+    lbl("Tablas de comisión", ctx.F["label_bold"], pady=(8, 0))
+    lbl_tablas = lbl("Cargando...", ctx.F["small"], C["text_dim"])
+    ctx.boton_moderno(parent, "Editar tablas", lambda: abrir_tablas(ctx, estado["campana"], refrescar, padre_win),
+                      primario=False, ancho=16).pack(anchor="e", pady=(2, 6))
+
+    lbl(f"Metas y amonestaciones de {MESES[date.today().month - 1].lower()}", ctx.F["label_bold"], pady=(8, 0))
+    lbl_metas = lbl("Cargando...", ctx.F["small"], C["text_dim"])
+    ctx.boton_moderno(parent, "Asignar metas", lambda: abrir_metas(ctx, estado["campana"], refrescar, padre_win),
+                      primario=False, ancho=16).pack(anchor="e", pady=(2, 6))
+
+    lbl("Días hábiles y amonestaciones", ctx.F["label_bold"], pady=(8, 0))
+    var_dom = tk.BooleanVar(value=True)
+    ctk.CTkCheckBox(parent, text="Excluir domingos de los días hábiles (proyección y meta diaria)",
+                    variable=var_dom, font=("Archivo", 10), text_color=C["text"], fg_color=C["accent"],
+                    hover_color=C["accent"], bg_color=bg).pack(anchor="w", pady=(4, 6))
+    lbl("Cuánto se paga según las amonestaciones del mes (solo en los tipos marcados). "
+        "Una línea por regla: amonestaciones; % que se paga.", ctx.F["small"], C["text_dim"])
+    txt = tk.Text(parent, height=3, font=("Consolas", 10), bg="#FFFFFF", fg=C["text"], relief="solid", bd=1,
+                  highlightthickness=0)
+    txt.pack(fill="x", pady=(4, 0))
+    pie = tk.Frame(parent, bg=bg)
+    pie.pack(fill="x", pady=(6, 0))
+    lbl_msg = tk.Label(pie, text="", bg=bg, fg=C["text_dim"], font=ctx.F["small"], wraplength=260, justify="left")
+    lbl_msg.pack(side="left")
+
+    def guardar_reglas():
+        try:
+            reglas = _texto_a_reglas(txt.get("1.0", "end"))
+        except ValueError as e:
+            lbl_msg.configure(text=str(e), fg=C["warning_dim"])
+            return
+        lbl_msg.configure(text="Guardando...", fg=C["text_dim"])
+        _en_hilo(ctx, lambda: dc.guardar_config(ctx.cliente(), estado["campana"], var_dom.get(), reglas),
+                 lambda ok: lbl_msg.configure(text="Días hábiles y reglas guardados." if ok else "No se pudo guardar.",
+                                              fg=C["text_dim"] if ok else C["warning_dim"]))
+
+    ctx.boton_moderno(pie, "Guardar", guardar_reglas, ancho=12).pack(side="right")
+
+    def refrescar(*_):
+        campana = estado["campana"]
+        hoy = date.today()
+
+        def trabajo():
+            cli = ctx.cliente()
+            return (dc.listar_tipos(cli, campana, incluir_inactivos=True),
+                    dc.listar_metas(cli, cm.inicio_mes(hoy), campana=campana), dc.leer_config(cli, campana))
+
+        def listo(res):
+            tipos, metas, cfg = res
+            if not parent.winfo_exists() or campana != estado["campana"]:
+                return
+            activos = sum(1 for t in tipos if t.get("activo", True))
+            lbl_tablas.configure(text=(f"{activos} tipo(s) activo(s) de {len(tipos)}." if tipos else
+                                       "Sin tablas: los agentes no pueden registrar ventas. Usa 'Usar tablas base' "
+                                       "dentro de Editar tablas y ajústalas a la tabla vigente."))
+            con_meta = sum(1 for m in metas.values() if m.get("meta_comision"))
+            amon = sum(1 for m in metas.values() if m.get("amonestaciones"))
+            lbl_metas.configure(text=f"{con_meta} agente(s) con meta · {amon} con amonestaciones.")
+            var_dom.set(bool(cfg.get("excluir_domingos", True)))
+            txt.delete("1.0", "end")
+            txt.insert("1.0", _reglas_a_texto(cfg["tramos_amonestacion"]))
+
+        _en_hilo(ctx, trabajo, listo, lambda e: parent.winfo_exists() and lbl_tablas.configure(
+            text=f"No se pudo leer la configuración: {e}"))
+
+    def cambiar(_e=None):
+        estado["campana"] = combo.get()
+        refrescar()
+
+    combo.bind("<<ComboboxSelected>>", cambiar)
+    refrescar()

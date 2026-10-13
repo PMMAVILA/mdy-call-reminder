@@ -302,6 +302,6 @@ def relato_equipo(e):
             frases.append(f"Faltan {_soles0(e['meta'] - a['proyeccion'])} en la proyección: los {cerca} "
                           f"agentes entre el 70 % y el 99 % son los que más rápido lo cubren.")
     else:
-        frases.append("Falta asignar las metas del mes en 'Metas y amonestaciones'.")
+        frases.append("Falta asignar las metas del mes en Configuración > Comisiones.")
     frases.append(f"Hoy se registraron {e['hoy_ventas']} venta{'s' if e['hoy_ventas'] != 1 else ''}.")
     return " ".join(frases)

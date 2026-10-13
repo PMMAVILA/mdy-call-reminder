@@ -4971,7 +4971,7 @@ class MDYCallReminderApp:
         if self._validar_credenciales_ejecutivo(usuario, password):
             self._abrir_panel_configuracion()
 
-    def _abrir_panel_configuracion(self, solo_categoria=None):
+    def _abrir_panel_configuracion(self, solo_categoria=None, categoria_inicial=None):
         """solo_categoria: si se da (ej. "voz"), el panel muestra
         directamente esa categoria sin la grilla de navegacion ni las
         demas - pensado para darle al Agente un acceso propio, sin
@@ -4979,7 +4979,9 @@ class MDYCallReminderApp:
         configuracion (la sensibilidad de deteccion de voz), sin
         exponerle el resto (gestion de agentes, proceso/ventana
         restringidos, etc). None (el uso de siempre, desde el panel de
-        administracion) muestra las 6 categorias completas."""
+        administracion) muestra las categorias completas.
+        categoria_inicial: abre el panel completo directo en esa categoria
+        (ej. "comisiones" desde la vista de Comisiones del equipo)."""
         panel = tk.Toplevel(self.root)
         _titulos_cat_ventana = {"alertas": "alertas", "voz": "voz", "semaforo": "semáforo",
                                 "agentes": "agentes", "avisos": "avisos", "sistema": "sistema"}
@@ -5243,8 +5245,19 @@ class MDYCallReminderApp:
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 6))
         var_autoarranque = fila_check(card_admin, "Iniciar automaticamente con Windows", self.cfg.get("autoarranque", True))
 
+        # ---- categoria: COMISIONES ----
+        # Tablas de comision, metas/amonestaciones y reglas por campana.
+        # Igual que el resto del panel completo, solo llegan aca el
+        # Supervisor (ya autenticado) y Ejecutivo/Master (con su clave): el
+        # Agente solo abre el panel en modo solo_categoria="voz". Se pinta
+        # recien al entrar a la categoria (lee Supabase) y guarda por su
+        # cuenta, sin pasar por "Guardar configuracion".
+        con_comisiones = _comisiones_ui is not None and not solo_categoria
+        cat_comisiones = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        estado_comisiones = {"pintado": False}
+
         # -------------------------------------------------
-        # Grilla de entrada: 6 tarjetas con vista previa en vivo
+        # Grilla de entrada: tarjetas con vista previa en vivo
         # -------------------------------------------------
         tk.Frame(vista_grid, bg=COLORS["bg_panel"], height=14).pack(fill="x")
         tk.Label(vista_grid, text="Estado actual", bg=COLORS["bg_panel"], fg=COLORS["text"],
@@ -5259,10 +5272,12 @@ class MDYCallReminderApp:
         marcos_categoria = {
             "alertas": cat_alertas, "voz": cat_voz, "semaforo": cat_semaforo,
             "agentes": cat_agentes, "avisos": cat_avisos, "sistema": cat_sistema,
+            "comisiones": cat_comisiones,
         }
         titulos_categoria = {
             "alertas": "Alertas", "voz": "Detección de voz", "semaforo": "Semáforo de pendientes",
             "agentes": "Agentes", "avisos": "Notificaciones", "sistema": "Sistema",
+            "comisiones": "Comisiones",
         }
         # Mismos iconos que ya usa cada tarjeta de la grilla "Estado
         # actual" - el mockup pone este mismo icono, en color de acento y
@@ -5270,6 +5285,7 @@ class MDYCallReminderApp:
         iconos_categoria = {
             "alertas": "clock", "voz": "phone", "semaforo": "alert",
             "agentes": "user", "avisos": "bell", "sistema": "lock",
+            "comisiones": "wallet",
         }
 
         def mostrar_grid():
@@ -5284,6 +5300,9 @@ class MDYCallReminderApp:
             lbl_icono_titulo_cat.image = nueva_img
 
         def mostrar_categoria(nombre):
+            if nombre == "comisiones" and con_comisiones and not estado_comisiones["pintado"]:
+                estado_comisiones["pintado"] = True
+                _comisiones_ui.pintar_config_comisiones(self._contexto_kpi(), tarjeta(cat_comisiones), panel)
             vista_grid.pack_forget()
             for marco in marcos_categoria.values():
                 marco.pack_forget()
@@ -5480,8 +5499,17 @@ class MDYCallReminderApp:
                                     font=("Archivo", 8), wraplength=180, justify="left")
         lbl_prev_sistema.pack(anchor="w")
 
-        for _ext, _nombre in ((ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
-                               (ext_agentes, "agentes"), (ext_avisos, "avisos"), (ext_sistema, "sistema")):
+        # -- tile Comisiones (solo panel completo) --
+        tiles_click = [(ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
+                       (ext_agentes, "agentes"), (ext_avisos, "avisos"), (ext_sistema, "sistema")]
+        if con_comisiones:
+            cont_comisiones, ext_comisiones = _tile("comisiones", "Comisiones", "wallet", 3, 0)
+            tk.Label(cont_comisiones, text="Tablas y metas", bg=COLORS["card"], fg=COLORS["accent"],
+                     font=("Archivo ExtraBold", 12)).pack(anchor="w")
+            tk.Label(cont_comisiones, text="por campaña · amonestaciones", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w")
+            tiles_click.append((ext_comisiones, "comisiones"))
+        for _ext, _nombre in tiles_click:
             _vincular_click(_ext, _nombre)
 
         def _actualizar_previsualizaciones():
@@ -5535,6 +5563,9 @@ class MDYCallReminderApp:
             _fijar_titulo_categoria(solo_categoria)
             marcos_categoria[solo_categoria].pack(fill="both", expand=True)
             vista_detalle.pack(fill="both", expand=True)
+        elif categoria_inicial in marcos_categoria and (categoria_inicial != "comisiones" or con_comisiones):
+            _actualizar_previsualizaciones()
+            mostrar_categoria(categoria_inicial)
         else:
             _actualizar_previsualizaciones()
             vista_grid.pack(fill="both", expand=True)
@@ -7638,7 +7669,10 @@ class MDYCallReminderApp:
             campo_entry_moderno=campo_entry_moderno, messagebox=messagebox, filedialog=filedialog,
             cliente=_conectar_supabase_con_log, usuario=self.usuario, nombre=self.nombre_agente,
             campana=self.campana, rol=self.rol_actual, campanas_permitidas=campanas_permitidas,
-            campana_activa=campana_activa, agentes_conocidos=agentes_conocidos)
+            campana_activa=campana_activa, agentes_conocidos=agentes_conocidos,
+            abrir_config_comisiones=(
+                (lambda: app._abrir_panel_configuracion(categoria_inicial="comisiones"))
+                if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER) else None))
 
     def abrir_mi_desempeno(self):
         if _kpi_dashboard is not None:

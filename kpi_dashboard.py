@@ -53,9 +53,11 @@ def _en_hilo(ctx, trabajo, al_terminar, al_fallar=None):
     threading.Thread(target=_run, daemon=True).start()
 
 
-def _ventana(ctx, titulo, ancho, alto):
+def _ventana(ctx, titulo, ancho, alto, padre=None):
+    """padre: ventana desde la que se abre (si esa ventana tiene grab_set,
+    como el panel de Configuracion, la nueva tiene que ser hija suya)."""
     C = ctx.C
-    win = tk.Toplevel(ctx.root)
+    win = tk.Toplevel(padre or ctx.root)
     win.title(f"{titulo} - MDY Call Reminder")
     win.configure(bg=C["bg"])
     ctx.configurar_ventana(win, ancho, alto, centrar_en=ctx.root)
