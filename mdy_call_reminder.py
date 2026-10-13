@@ -360,7 +360,10 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-10-13.33 (desempeno TNPS/TMG, rachas y medallas, comisiones unificadas)"
+# Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
+# del ecualizador), aunque la conexion termine antes.
+DURACION_MINIMA_CARGA_SEG = 2.6
+APP_BUILD = "2026-10-13.34 (desempeno TNPS/TMG, rachas y medallas, comisiones unificadas)"
 
 
 SCOPES = [
@@ -3376,7 +3379,7 @@ class MDYCallReminderApp:
                                              highlightthickness=0)
         self._canvas_barra_carga.pack(pady=(22, 10))
 
-        tk.Label(cont, text="Conectando con Google Sheets y micrófono...", bg=COLORS["jade_dark"],
+        tk.Label(cont, text="Conectando con la base de datos y micrófono...", bg=COLORS["jade_dark"],
                  fg="#8FBFA4", font=("Archivo", 8)).pack()
         tk.Frame(cont, bg=COLORS["jade_dark"]).pack(expand=True)
 
@@ -3498,8 +3501,21 @@ class MDYCallReminderApp:
                 self.worksheet_agenda = ws_agenda
                 self._conectando_sheets = False
                 if getattr(self, "_carga_activa", False):
-                    self._detener_animacion_carga()
-                    self._construir_pantalla_login()
+                    # Con Supabase la conexion tarda ~0.3 s (con Sheets eran
+                    # varios segundos): pasar al login apenas termina cortaba
+                    # la animacion de inicio a los pocos cuadros. Se deja
+                    # correr al menos DURACION_MINIMA_CARGA_SEG (2 ciclos
+                    # completos del ecualizador) y recien ahi se cambia.
+                    restante = DURACION_MINIMA_CARGA_SEG - (time.time() - self._carga_t0)
+                    def _pasar_al_login():
+                        if getattr(self, "_carga_activa", False):
+                            self._detener_animacion_carga()
+                            self._construir_pantalla_login()
+                        actualizar_estado()
+                    self.root.after(max(0, int(restante * 1000)), _pasar_al_login)
+                else:
+                    actualizar_estado()
+            def actualizar_estado():
                 fallidas = []
                 if ws_agentes is None: fallidas.append("agentes")
                 if ws is None: fallidas.append("eventos")

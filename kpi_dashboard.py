@@ -625,7 +625,7 @@ def mostrar_desbloqueos(ctx, res, vistos, guardar_vistos):
     win.title("¡Nueva medalla! - MDY Call Reminder")
     win.configure(bg=C["bg"])
     ctx.configurar_ventana(win, 460, 420, centrar_en=ctx.root)
-    estado = {"i": 0}
+    estado = {"i": 0, "anim": None}
     lbl_img = tk.Label(win, bg=C["bg"])
     lbl_img.pack(pady=(14, 0))
     lbl_t = tk.Label(win, text="", bg=C["bg"], fg=C["text"], font=("Archivo ExtraBold", 16))
@@ -643,7 +643,11 @@ def mostrar_desbloqueos(ctx, res, vistos, guardar_vistos):
         estado["i"] += 1
         lbl_t.configure(text=f"¡Ganaste {medallas.nombre(mid)}!")
         lbl_d.configure(text=f"{medallas.descripcion(mid)} · {fecha:%d/%m/%Y}")
-        medallas.MedallaAnimada(lbl_img, ctx.base_dir, mid, 192, "desbloqueo")
+        # Detener la animacion de la medalla anterior: si sigue corriendo,
+        # sus cuadros se pisan con los de la nueva sobre el mismo label.
+        if estado["anim"] is not None:
+            estado["anim"].detener()
+        estado["anim"] = medallas.MedallaAnimada(lbl_img, ctx.base_dir, mid, 192, "desbloqueo")
     texto_btn = "Siguiente" if len(mostrar) > 1 else "¡Genial!"
     ctx.boton_moderno(pie, texto_btn, siguiente, primario=True, ancho=16).pack()
     siguiente()
