@@ -56,3 +56,37 @@ create table if not exists public.kpi_cargas (
   cargado_por text,
   cargado_en timestamptz not null default now()
 );
+
+-- Ranking del mes ya calculado (lo escribe el supervisor al cargar el
+-- reporte): cada agente lee solo su fila en vez de descargar los datos de
+-- toda la campana. puesto_semana_anterior = puesto en el acumulado del mes
+-- al cierre de la semana anterior (para "subiste N puestos").
+create table if not exists public.kpi_ranking (
+  campana text not null,
+  mes date not null,
+  usuario text not null,
+  nombre_agente text,
+  puesto integer not null,
+  puesto_tnps integer,
+  puesto_tmg integer,
+  tnps numeric,
+  tmg_seg numeric,
+  encuestas integer not null default 0,
+  llamadas integer not null default 0,
+  total_agentes integer not null,
+  puesto_semana_anterior integer,
+  corte date not null,
+  actualizado_en timestamptz not null default now(),
+  primary key (campana, mes, usuario)
+);
+
+-- Medallas de ranking (Numero 1, Remontada): dependen de todo el equipo,
+-- asi que se calculan al cargar el reporte. Las individuales (rachas) se
+-- derivan en cada PC de los datos propios del agente.
+create table if not exists public.kpi_logros (
+  usuario text not null,
+  medalla text not null,
+  fecha date not null,
+  campana text not null,
+  primary key (usuario, medalla, fecha)
+);

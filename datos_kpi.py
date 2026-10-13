@@ -4,7 +4,7 @@
 # Mismo estilo que datos_supabase.py (cliente como primer argumento,
 # consultas paginadas con _traer_todas), separado en su propio modulo.
 # Tablas: supabase/migrations/20261013_kpi_desempeno.sql
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from datos_supabase import _traer_todas
 
@@ -156,3 +156,102 @@ def guardar_objetivo(cliente, campana, semana_inicio, tnps_objetivo, tmg_objetiv
         return True
     except Exception:
         return False
+
+
+# -----------------------------------------------------
+# Ranking y medallas de ranking (se publican al cargar el reporte)
+# -----------------------------------------------------
+
+def publicar_ranking(cliente, campana, fechas_cargadas, hoy=None):
+    """Despues de guardar un reporte: recalcula el ranking acumulado de cada
+    mes tocado y las medallas de ranking (Numero 1, Remontada) y los guarda,
+    para que cada agente lea solo su fila. Devuelve (ok, mensaje)."""
+    import kpi_calculo as kc
+    import kpi_rachas as kr
+    if cliente is None or not fechas_cargadas:
+        return False, "Nada que publicar."
+    hoy = hoy or date.today()
+    desde = kc.inicio_mes(min(fechas_cargadas))
+    # un mes antes, para que una Remontada o Numero 1 del mes anterior que
+    # dependa de los dias recargados tambien se recalcule
+    desde = kc.inicio_mes(desde - timedelta(days=1))
+    try:
+        filas = listar_kpi(cliente, desde, hoy, campana=campana)
+        meses = sorted({kc.inicio_mes(f) for f in fechas_cargadas})
+        for mes in meses:
+            fs_mes = [f for f in filas if kc.inicio_mes(f["fecha"]) == mes]
+            if not fs_mes:
+                continue
+            corte = max(f["fecha"] for f in fs_mes)
+            rk = kc.instantanea_ranking(filas, corte)
+            registros = [{
+                "campana": campana, "mes": mes.isoformat(), "usuario": r["usuario"],
+                "nombre_agente": r["nombre"], "puesto": r["puesto"], "puesto_tnps": r["puesto_tnps"],
+                "puesto_tmg": r["puesto_tmg"], "tnps": r["tnps"], "tmg_seg": r["tmg"],
+                "encuestas": r["encuestas"], "llamadas": r["llamadas"], "total_agentes": len(rk),
+                "puesto_semana_anterior": r["puesto_semana_anterior"], "corte": corte.isoformat(),
+                "actualizado_en": datetime.now().isoformat()} for r in rk]
+            for i in range(0, len(registros), _LOTE):
+                cliente.table("kpi_ranking").upsert(registros[i:i + _LOTE]).execute()
+            (cliente.table("kpi_ranking").delete().eq("campana", campana).eq("mes", mes.isoformat())
+             .not_.in_("usuario", [r["usuario"] for r in rk]).execute())
+        # Medallas de ranking: se recalculan en el rango y reemplazan las previas
+        logros = kr.medallas_ranking(filas, hoy)
+        (cliente.table("kpi_logros").delete().eq("campana", campana)
+         .in_("medalla", ["numero_uno", "remontada"]).gte("fecha", desde.isoformat()).execute())
+        nuevos = [{"usuario": u, "medalla": m, "fecha": f.isoformat(), "campana": campana}
+                  for u, ls in logros.items() for m, f in ls if f >= desde]
+        for i in range(0, len(nuevos), _LOTE):
+            cliente.table("kpi_logros").upsert(nuevos[i:i + _LOTE]).execute()
+    except Exception as e:
+        return False, f"Los datos se guardaron, pero no se pudo actualizar el ranking: {e}"
+    return True, "Ranking y medallas actualizados."
+
+
+def ranking_mes(cliente, campana, mes):
+    """Ranking guardado del mes (lista ordenada por puesto)."""
+    if cliente is None:
+        return []
+    filas = _traer_todas(lambda: (cliente.table("kpi_ranking").select("*")
+                                  .eq("campana", campana).eq("mes", mes.isoformat())), "usuario")
+    for f in filas:
+        for c in ("tnps", "tmg_seg"):
+            f[c] = float(f[c]) if f.get(c) is not None else None
+        f["corte"] = _a_fecha(f["corte"])
+    filas.sort(key=lambda f: f["puesto"])
+    return filas
+
+
+def puesto_agente(cliente, campana, mes, usuario):
+    """Fila de ranking del agente (o None). Una sola fila: lo que lee el
+    agente al iniciar sesion para el encabezado."""
+    if cliente is None or not usuario:
+        return None
+    try:
+        resp = (cliente.table("kpi_ranking").select("*").eq("campana", campana)
+                .eq("mes", mes.isoformat()).ilike("usuario", usuario.strip()).limit(1).execute())
+    except Exception:
+        return None
+    return resp.data[0] if resp.data else None
+
+
+def logros_ranking(cliente, usuario=None, campana=None):
+    """[(medalla, fecha)] de un agente, o {usuario: [...]} de una campana."""
+    if cliente is None:
+        return [] if usuario else {}
+
+    def _query():
+        q = cliente.table("kpi_logros").select("*")
+        if usuario:
+            q = q.ilike("usuario", usuario.strip())
+        if campana:
+            q = q.eq("campana", campana)
+        return q
+
+    filas = _traer_todas(_query, "fecha")
+    if usuario:
+        return [(f["medalla"], _a_fecha(f["fecha"])) for f in filas]
+    out = {}
+    for f in filas:
+        out.setdefault(f["usuario"], []).append((f["medalla"], _a_fecha(f["fecha"])))
+    return out

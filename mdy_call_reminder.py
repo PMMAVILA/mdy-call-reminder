@@ -97,6 +97,10 @@ except Exception:
 # traceback feo si falta algo, no porque el resto de la app siga andando
 # sin esto.
 try:
+    import kpi_dashboard as _kpi_dashboard
+except Exception:
+    _kpi_dashboard = None
+try:
     import datos_supabase as _datos_supabase
     DATOS_SUPABASE_DISPONIBLE = True
 except Exception:
@@ -1237,6 +1241,8 @@ _GLIFOS_ICONOS = {
     "phone": "", "settings": "", "chart": "", "user": "",
     "plus": "", "clock": "", "lock": "", "refresh": "",
     "expandir": "", "minimize": "",
+    # Modulo de desempeno (TNPS/TMG) y comisiones
+    "trophy": "\ueb45", "wallet": "\ueb75", "upload": "\uec91", "flame": "\uec2c",
 }
 
 
@@ -3746,6 +3752,8 @@ class MDYCallReminderApp:
         _btn_rail("chart", self.abrir_mi_bitacora)
         _btn_rail("calendar", self._refrescar_agenda_desde_sheet)
         _btn_rail("clock", self.abrir_registro_esperas)
+        if _kpi_dashboard is not None:
+            _btn_rail("trophy", self.abrir_mi_desempeno)
         # Acceso directo del agente a SU parte de la configuracion (solo
         # sensibilidad de voz), sin pedir credenciales de administrador -
         # a diferencia del icono "settings" de mas abajo, que sigue
@@ -3781,6 +3789,10 @@ class MDYCallReminderApp:
             header, "Escuchando", COLORS["bg_header"], COLORS["accent_dark"],
             COLORS["accent_dim"], borde=COLORS["accent"], font=("Archivo SemiBold", 9), ancho=150)
         self.pill_estado_header.pack(side="left", pady=11)
+        # Etiquetas de racha TNPS/TMG y puesto (modulo de desempeno): se
+        # pintan cuando terminan de cargar los datos (ver _cargar_resumen_kpi).
+        self._frame_etiquetas_kpi = tk.Frame(header, bg=COLORS["bg_header"])
+        self._frame_etiquetas_kpi.pack(side="left", padx=(12, 0), pady=11)
         lado_der = tk.Frame(header, bg=COLORS["bg_header"])
         lado_der.pack(side="right", padx=14)
         iniciales = (self.nombre_agente or self.usuario or "A").strip()[:1].upper()
@@ -4069,6 +4081,18 @@ class MDYCallReminderApp:
         _cab_cumpl, cuerpo_cumpl, _lbl_cumpl = _seccion_colapsable(col3, "chart", "Cumplimiento", abierta=True)
         self.frame_anillos_cumplimiento = tk.Frame(cuerpo_cumpl, bg=COLORS["card"])
         self.frame_anillos_cumplimiento.pack(fill="x", padx=6, pady=(0, 6))
+
+        # Mis rachas (modulo de desempeno): ocupa el espacio libre bajo
+        # Cumplimiento; no reemplaza nada de la columna.
+        self._frame_mis_rachas = None
+        if _kpi_dashboard is not None:
+            tk.Frame(col3, bg=COLORS["border"], height=1).pack(fill="x", padx=12, pady=(6, 0))
+            _cab_rachas, cuerpo_rachas, _lbl_rachas = _seccion_colapsable(col3, "flame", "Mis rachas", abierta=True)
+            self._frame_mis_rachas = tk.Frame(cuerpo_rachas, bg=COLORS["card"])
+            self._frame_mis_rachas.pack(fill="x", padx=2, pady=(0, 6))
+            tk.Label(self._frame_mis_rachas, text="Cargando...", bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=FONT_SMALL).pack(anchor="w", padx=12)
+            self.root.after(1500, self._cargar_resumen_kpi)
 
         # Bindings para vista previa y renders iniciales
         self.entry_cliente.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
@@ -7407,6 +7431,11 @@ class MDYCallReminderApp:
         # sacarles ninguna funcion.
         icono_sidebar("chart", self.abrir_cumplimiento_campana)
         icono_sidebar("plus", self.abrir_alta_personal)
+        if _kpi_dashboard is not None:
+            # Modulo de desempeno TNPS/TMG (vistas adicionales)
+            icono_sidebar("upload", lambda: _kpi_dashboard.abrir_carga_reporte(self._contexto_kpi()))
+            icono_sidebar("trophy", lambda: _kpi_dashboard.abrir_desempeno_equipo(self._contexto_kpi()))
+            icono_sidebar("flame", lambda: _kpi_dashboard.abrir_rachas_equipo(self._contexto_kpi()))
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
@@ -7558,6 +7587,96 @@ class MDYCallReminderApp:
         boton_moderno(contenido, "Entendido", popup.destroy, primario=True, ancho=14).pack(anchor="e")
         self._programar_desvanecimiento(popup, 8000)
 
+
+    # -------------------------------------------------
+    # MODULO DE DESEMPENO (TNPS / TMG) - ver kpi_dashboard.py
+    # -------------------------------------------------
+    def _contexto_kpi(self):
+        """Colores, fuentes y helpers del app que usan las pantallas de
+        kpi_dashboard.py (asi ese modulo no importa este archivo)."""
+        import types
+        app = self
+
+        def campanas_permitidas():
+            if app.rol_actual == ROL_AGENTE:
+                return [app.campana] if app.campana else []
+            if app.campanas_asignadas:
+                return list(app.campanas_asignadas)
+            if app.rol_actual == ROL_SUPERVISOR:
+                return [app.campana] if app.campana else []
+            if app.worksheet_campanas is None:
+                app.worksheet_campanas = conectar_hoja_campanas()
+            return listar_campanas(app.worksheet_campanas) if app.worksheet_campanas else []
+
+        def campana_activa():
+            c = app._campana_activa() if app.rol_actual != ROL_AGENTE else app.campana
+            return c if isinstance(c, str) else None
+
+        def agentes_conocidos(campana):
+            if app.worksheet_agentes is None:
+                app.worksheet_agentes = conectar_hoja_agentes()
+            if app.worksheet_agentes is None:
+                return {}
+            return {str(a.get("Usuario", "")).strip(): str(a.get("Nombre del Agente", "")).strip()
+                    for a in listar_agentes(app.worksheet_agentes, campana=campana)
+                    if str(a.get("Usuario", "")).strip()}
+
+        return types.SimpleNamespace(
+            root=self.root, C=COLORS, base_dir=BASE_DIR,
+            F={"title": FONT_TITLE, "header": FONT_HEADER, "subtitle": FONT_SUBTITLE, "label": FONT_LABEL,
+               "label_bold": FONT_LABEL_BOLD, "small": FONT_SMALL},
+            boton_moderno=boton_moderno, configurar_ventana=configurar_ventana,
+            encabezado_ventana=encabezado_ventana, combobox_moderno=combobox_moderno,
+            campo_entry_moderno=campo_entry_moderno, messagebox=messagebox, filedialog=filedialog,
+            cliente=_conectar_supabase_con_log, usuario=self.usuario, nombre=self.nombre_agente,
+            campana=self.campana, rol=self.rol_actual, campanas_permitidas=campanas_permitidas,
+            campana_activa=campana_activa, agentes_conocidos=agentes_conocidos)
+
+    def abrir_mi_desempeno(self):
+        if _kpi_dashboard is not None:
+            _kpi_dashboard.abrir_mi_desempeno(self._contexto_kpi())
+
+    def _cargar_resumen_kpi(self):
+        """Agente: carga en segundo plano sus rachas, puesto y medallas para el
+        encabezado y la tarjeta 'Mis rachas', y muestra el desbloqueo de las
+        medallas nuevas. Lee solo los datos del propio agente."""
+        if _kpi_dashboard is None or self.rol_actual != ROL_AGENTE or not self.usuario:
+            return
+        ctx = self._contexto_kpi()
+        usuario = self.usuario
+
+        def _trabajo():
+            try:
+                res = _kpi_dashboard.cargar_datos_agente(ctx)
+            except Exception as e:
+                log_evento(f"Modulo de desempeno: no se pudo cargar el resumen del agente: {e}")
+                return
+            self.root.after(0, lambda: self._pintar_resumen_kpi(ctx, res, usuario))
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _pintar_resumen_kpi(self, ctx, res, usuario):
+        if self.usuario != usuario:
+            return
+        try:
+            if getattr(self, "_frame_etiquetas_kpi", None) is not None and self._frame_etiquetas_kpi.winfo_exists():
+                _kpi_dashboard.pintar_etiquetas_encabezado(ctx, self._frame_etiquetas_kpi, res, self.abrir_mi_desempeno)
+            if getattr(self, "_frame_mis_rachas", None) is not None and self._frame_mis_rachas.winfo_exists():
+                _kpi_dashboard.pintar_tarjeta_mis_rachas(ctx, self._frame_mis_rachas, res, self.abrir_mi_desempeno)
+        except Exception as e:
+            log_evento(f"Modulo de desempeno: error al pintar el resumen: {e}")
+            return
+        vistos_por_usuario = self.cfg.setdefault("medallas_vistas", {})
+        if usuario not in vistos_por_usuario:
+            # Primera vez con el modulo: lo ya ganado no se "desbloquea" de golpe.
+            vistos_por_usuario[usuario] = sorted(_kpi_dashboard.medallas.clave_logro(*l) for l in res["logros"])
+            guardar_config(self.cfg)
+            return
+        vistos = set(vistos_por_usuario.get(usuario, []))
+
+        def _guardar(v):
+            vistos_por_usuario[usuario] = sorted(v)
+            guardar_config(self.cfg)
+        _kpi_dashboard.mostrar_desbloqueos(ctx, res, vistos, _guardar)
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:

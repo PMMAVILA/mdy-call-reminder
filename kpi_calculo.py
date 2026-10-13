@@ -209,3 +209,18 @@ def ranking(filas_periodo, nombres=None):
     for i, f in enumerate(filas):
         f["puesto"] = i + 1
     return filas
+
+
+def instantanea_ranking(filas_campana, corte):
+    """Ranking acumulado del mes de 'corte' hasta ese dia, con el puesto que
+    tenia cada agente al cierre de la semana anterior (si cae en el mismo
+    mes). Lista de dicts de ranking() + puesto_semana_anterior."""
+    mes = inicio_mes(corte)
+    actual = ranking(filtrar_periodo(filas_campana, mes, corte))
+    corte_previo = inicio_semana(corte) - timedelta(days=1)
+    previos = {}
+    if corte_previo >= mes:
+        previos = {r["usuario"]: r["puesto"] for r in ranking(filtrar_periodo(filas_campana, mes, corte_previo))}
+    for r in actual:
+        r["puesto_semana_anterior"] = previos.get(r["usuario"])
+    return actual

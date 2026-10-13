@@ -35,6 +35,7 @@ pyinstaller --noconfirm --clean --onefile --windowed ^
   --add-data "assets\Archivo-Regular.ttf;assets" ^
   --add-data "assets\Archivo-SemiBold.ttf;assets" ^
   --add-data "assets\Archivo-ExtraBold.ttf;assets" ^
+  --add-data "assets\medallas;assets\medallas" ^
   --collect-data customtkinter ^
   mdy_call_reminder.py
 
