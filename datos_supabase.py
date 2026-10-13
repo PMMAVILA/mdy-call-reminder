@@ -20,10 +20,12 @@ import os
 import sys
 import json
 import hashlib
+import threading
 from datetime import datetime
 
 try:
     from supabase import create_client, Client
+    from postgrest import ReturnMethod
     SUPABASE_DISPONIBLE = True
 except Exception:
     SUPABASE_DISPONIBLE = False
@@ -216,6 +218,12 @@ def _fecha_desde_texto(texto):
 
 
 _cliente_cacheado = None
+_lock_cliente = threading.Lock()
+
+
+def _leer_config():
+    with open(SUPABASE_CONFIG_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
 
 
 def conectar_supabase():
@@ -232,13 +240,123 @@ def conectar_supabase():
         return None
     if not os.path.exists(SUPABASE_CONFIG_FILE):
         return None
+    # Al arrancar, varios hilos piden la conexion a la vez: sin el candado
+    # cada uno podia quedarse con un cliente distinto, y la sesion de
+    # usuario (login) quedaria solo en uno de ellos.
+    with _lock_cliente:
+        if _cliente_cacheado is not None:
+            return _cliente_cacheado
+        try:
+            cfg = _leer_config()
+            _cliente_cacheado = create_client(cfg["url"], cfg["key"])
+            return _cliente_cacheado
+        except Exception:
+            return None
+
+
+# =====================================================
+# SESION DE USUARIO (Supabase Auth)
+# =====================================================
+# Cada usuario del app tiene su cuenta de Supabase Auth (la crea la base
+# sola desde la tabla agentes, ver supabase/migrations/20261014_seguridad_*):
+#   email    = <usuario en minusculas>@mdycallreminder.app
+#   password = hash_password(clave) - el mismo hash de siempre, asi nadie
+#              tiene que cambiar su clave.
+# Con la sesion iniciada, la base sabe quien pide cada dato y aplica las
+# reglas por rol y campana (RLS). Sin sesion no se puede leer nada.
+DOMINIO_AUTH = "mdycallreminder.app"
+
+
+def email_de_usuario(usuario):
+    return f"{(usuario or '').strip().lower()}@{DOMINIO_AUTH}"
+
+
+def _es_error_de_credenciales(e):
+    t = str(e).lower()
+    return "invalid login credentials" in t or "banned" in t or "invalid_credentials" in t
+
+
+def iniciar_sesion(cliente, usuario, password_plano):
+    """Inicia la sesion del usuario en el cliente compartido. Devuelve
+    (True, "") o (False, "credenciales") o (False, <error de red>)."""
+    if cliente is None:
+        return False, "Sin conexión con la base de datos."
     try:
-        with open(SUPABASE_CONFIG_FILE, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-        _cliente_cacheado = create_client(cfg["url"], cfg["key"])
-        return _cliente_cacheado
+        cliente.auth.sign_in_with_password({"email": email_de_usuario(usuario),
+                                            "password": hash_password(password_plano)})
+        return True, ""
+    except Exception as e:
+        return False, ("credenciales" if _es_error_de_credenciales(e) else str(e))
+
+
+def cerrar_sesion(cliente):
+    """Cierra la sesion solo en esta PC (no las de otras PCs del mismo usuario)."""
+    if cliente is None:
+        return
+    try:
+        cliente.auth.sign_out({"scope": "local"})
+    except Exception:
+        pass
+
+
+def tokens_sesion(cliente):
+    """(access_token, refresh_token) de la sesion actual, o None."""
+    try:
+        s = cliente.auth.get_session()
+        return (s.access_token, s.refresh_token) if s else None
     except Exception:
         return None
+
+
+def usar_sesion(cliente, tokens):
+    """Pone en el cliente la sesion dada (o la cierra si tokens es None)."""
+    if cliente is None:
+        return False
+    if not tokens:
+        cerrar_sesion(cliente)
+        return True
+    try:
+        cliente.auth.set_session(tokens[0], tokens[1])
+        return True
+    except Exception:
+        return False
+
+
+def mantener_sesion(cliente):
+    """El token dura 1 hora y el cliente lo renueva solo; si la PC estuvo
+    suspendida o sin red cuando tocaba renovarlo, get_session() lo renueva
+    al vuelo. Se llama desde los ciclos periodicos (latido, mutes)."""
+    try:
+        if cliente is not None:
+            cliente.auth.get_session()
+    except Exception:
+        pass
+
+
+def validar_credenciales_aparte(usuario, password_plano):
+    """Valida usuario/clave SIN tocar la sesion del cliente compartido (ej.
+    un Ejecutivo que autoriza algo en la PC de un agente). Devuelve
+    (registro_del_usuario, tokens) o (None, motivo)."""
+    if not SUPABASE_DISPONIBLE or not os.path.exists(SUPABASE_CONFIG_FILE):
+        return None, "Sin conexión con la base de datos."
+    try:
+        from supabase.lib.client_options import SyncClientOptions as _Opciones
+    except Exception:
+        from supabase import ClientOptions as _Opciones
+    try:
+        cfg = _leer_config()
+        # Sin auto-refresh: este cliente se descarta; si renovara el token
+        # por su cuenta invalidaria el que se le pasa al cliente compartido.
+        temporal = create_client(cfg["url"], cfg["key"],
+                                 options=_Opciones(auto_refresh_token=False, persist_session=False))
+        sesion = temporal.auth.sign_in_with_password({"email": email_de_usuario(usuario),
+                                                      "password": hash_password(password_plano)}).session
+    except Exception as e:
+        return None, ("credenciales" if _es_error_de_credenciales(e) else str(e))
+    _u, registro = buscar_agente(temporal, usuario)
+    if registro is None:
+        return None, "credenciales"
+    return registro, (sesion.access_token, sesion.refresh_token)
 
 
 # =====================================================
@@ -268,6 +386,12 @@ def conectar_supabase():
 #    borrado real: el agente deja de aparecer y no puede loguearse), con
 #    un parametro para incluir inactivos cuando haga falta a futuro.
 
+# Columnas que el app lee de agentes. NUNCA "*": el hash de la clave no se
+# puede leer desde el app (la base lo bloquea; la clave se valida en Auth).
+COLUMNAS_AGENTE = ("usuario, nombre_agente, campana, fecha_alta, debe_cambiar_clave, rol, "
+                   "campanas_asignadas, activo")
+
+
 def listar_agentes(cliente, campana=None, incluir_inactivos=False):
     """Igual que listar_agentes(worksheet, campana) de Sheets: campana
     puede ser None (sin filtro), un string (una sola campana) o una
@@ -278,7 +402,7 @@ def listar_agentes(cliente, campana=None, incluir_inactivos=False):
     permitidas = _filtro_campanas_normalizado(campana)
 
     def _simple():
-        query = cliente.table("agentes").select("*")
+        query = cliente.table("agentes").select(COLUMNAS_AGENTE)
         if not incluir_inactivos:
             query = query.eq("activo", True)
         return query
@@ -302,7 +426,7 @@ def buscar_agente(cliente, usuario, incluir_inactivos=False):
     if cliente is None or not usuario:
         return None, None
     try:
-        query = cliente.table("agentes").select("*").ilike("usuario", usuario)
+        query = cliente.table("agentes").select(COLUMNAS_AGENTE).ilike("usuario", usuario)
         if not incluir_inactivos:
             query = query.eq("activo", True)
         resp = query.limit(1).execute()
@@ -328,7 +452,7 @@ def crear_agente(cliente, usuario, nombre, campana, password_plano, rol=ROL_AGEN
             "rol": rol or ROL_AGENTE,
             "campanas_asignadas": list(campanas_asignadas or []),
             "activo": True,
-        }).execute()
+        }, returning=ReturnMethod.minimal).execute()
         return True
     except Exception:
         return False
@@ -355,7 +479,7 @@ def actualizar_agente(cliente, usuario, nombre=None, campana=None,
     if not cambios:
         return True
     try:
-        cliente.table("agentes").update(cambios).eq("usuario", usuario).execute()
+        cliente.table("agentes").update(cambios, returning=ReturnMethod.minimal).eq("usuario", usuario).execute()
         return True
     except Exception:
         return False
@@ -369,7 +493,7 @@ def eliminar_agente(cliente, usuario):
     if cliente is None or not usuario:
         return False
     try:
-        cliente.table("agentes").update({"activo": False}).eq("usuario", usuario).execute()
+        cliente.table("agentes").update({"activo": False}, returning=ReturnMethod.minimal).eq("usuario", usuario).execute()
         return True
     except Exception:
         return False
@@ -498,6 +622,7 @@ def actualizar_estado_en_vivo(cliente, usuario, nombre_agente, campana, en_mute,
     el agente sigue conectado) solo refresca 'ultimo_latido' SI la fila ya
     existe - si no existe todavia (primera vez que este agente reporta
     estado), cae al upsert completo de abajo igual que en Sheets."""
+    mantener_sesion(cliente)
     usuario = (usuario or "").strip()
     if cliente is None or not usuario:
         return False
@@ -535,6 +660,7 @@ def listar_estado_en_vivo(cliente, campana=None, solo_en_mute=False, latido_desd
     latido_desde: datetime naive; si se pasa, solo filas con ultimo_latido
     igual o posterior (descarta filas fantasma de agentes que cerraron la
     app estando en mute)."""
+    mantener_sesion(cliente)
     if cliente is None:
         return []
     permitidas = _filtro_campanas_normalizado(campana)

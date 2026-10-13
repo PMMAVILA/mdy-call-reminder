@@ -2,6 +2,30 @@
 
 Este documento vive en su propia rama (`migracion-supabase`) para no tocar la rama de trabajo actual sobre Sheets. La idea es que el trabajo de migración avance acá, en paralelo, sin arriesgar lo que ya está en producción.
 
+## Seguridad (2026-10-14) - login con Supabase Auth y RLS
+
+**Reemplaza la decisión anterior de dejar RLS apagado** (secciones de abajo). Supabase avisó (`rls_disabled_in_public`, nivel crítico) que con la clave `anon` que va dentro del instalador cualquiera podía leer, modificar o borrar todas las tablas, incluidos los hashes de las claves (SHA-256 sin sal).
+
+**Cómo queda:**
+- **Cuentas de Supabase Auth:** cada usuario de `agentes` tiene una. Las crea y mantiene un trigger (`mdy_priv.sincronizar_auth`).
+  - Email: `<usuario>@mdycallreminder.app`. No se envían correos.
+  - Password: el mismo `hash_password(clave)` de siempre, así nadie tuvo que cambiar su clave.
+  - Cambios de clave, altas y bajas (`activo=false` → bloqueado) se reflejan solos.
+- **Login del app:** la clave se valida en Supabase Auth (`datos_supabase.iniciar_sesion`). Con la sesión iniciada, cada pedido lleva el token del usuario. El acceso de Ejecutivo/Master en la PC de un agente se valida con un cliente aparte y, mientras el panel está abierto, la base atiende como ese Ejecutivo.
+- **Reglas por rol y campaña (RLS):** están en `supabase/migrations/20261014_seguridad_2_politicas.sql` y copian las del app:
+  - Agente: solo lo suyo.
+  - Supervisor: su campaña.
+  - Ejecutivo: sus campañas asignadas, o todas si no tiene asignadas.
+  - Master: todo.
+
+  Un trigger impide subirse de rol o cambiarse de campaña. Nadie puede leer `contrasena_hash` desde el app.
+
+**Despliegue en 2 pasos:**
+1. **Hecho:** cuentas de Auth, triggers y políticas creadas, con RLS todavía apagado. Las builds viejas siguen funcionando.
+2. **Cuando todas las PCs tengan la build `2026-10-14.35` o posterior:** aplicar `supabase/migrations/20261014_seguridad_3_activar.sql`. Activa RLS y quita todo acceso a `anon`. Desde ahí, las builds viejas ya no entran.
+
+Las tablas `push_subs` y `push_notificados` no son de este app (no hay código que las use acá): quedan pendientes hasta saber qué las usa.
+
 ## Fix (2026-10-05) - consultas cortadas en 1000 filas
 
 **Bug:** la API de Supabase (PostgREST) devuelve como máximo **1000 filas por pedido** (opción "Max rows" por defecto), sin avisar que cortó. Todas las `listar_*` de `datos_supabase.py` hacían un solo `.execute()` y recién después filtraban fecha/campaña en Python, así que con más de 1000 filas en la tabla los reportes (TME/eventos, bitácora, agenda) salían **incompletos en silencio**, y el filtro por fecha se aplicaba sobre un recorte arbitrario. `eventos` ya tenía 990 filas con un solo usuario de prueba.

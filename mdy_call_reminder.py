@@ -363,7 +363,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-13.34 (desempeno TNPS/TMG, rachas y medallas, comisiones unificadas)"
+APP_BUILD = "2026-10-14.35 (login con Supabase Auth: lista para activar RLS)"
 
 
 SCOPES = [
@@ -3664,8 +3664,19 @@ class MDYCallReminderApp:
         if self.worksheet_agentes is None:
             messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agentes.")
             return
+        # La clave se valida en Supabase Auth (el hash ya no se puede leer
+        # desde el app); con la sesion iniciada, la base aplica las reglas de
+        # acceso del rol y la campana de este usuario.
+        ok, motivo = _datos_supabase.iniciar_sesion(self.worksheet_agentes, usuario, password)
+        if not ok:
+            if motivo == "credenciales":
+                messagebox.showerror("Acceso denegado", "Usuario o contraseña incorrectos.")
+            else:
+                messagebox.showerror("Sin conexión", f"No se pudo validar el acceso:\n{motivo[:200]}")
+            return
         fila, registro = buscar_agente(self.worksheet_agentes, usuario)
-        if registro is None or hash_password(password) != str(registro.get("Contrasena", "")):
+        if registro is None:
+            _datos_supabase.cerrar_sesion(self.worksheet_agentes)
             messagebox.showerror("Acceso denegado", "Usuario o contraseña incorrectos.")
             return
         self.usuario = registro.get("Usuario", usuario)
@@ -3677,6 +3688,7 @@ class MDYCallReminderApp:
         if clave_pendiente_de_cambio(registro):
             nueva_clave = self._solicitar_cambio_clave_obligatorio()
             if not nueva_clave:
+                _datos_supabase.cerrar_sesion(self.worksheet_agentes)
                 return
             actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
             messagebox.showinfo("Contraseña actualizada", "Tu nueva contraseña fue guardada correctamente.")
@@ -4967,14 +4979,21 @@ class MDYCallReminderApp:
                 "administrador requiere validar una cuenta Ejecutivo o Master en línea.",
                 parent=parent)
             return False
-        _fila, registro = buscar_agente(self.worksheet_agentes, usuario)
-        if (registro is None or hash_password(password) != str(registro.get("Contrasena", ""))
-                or rol_de_registro(registro) not in (ROL_EJECUTIVO, ROL_MASTER)):
+        # Se valida con un cliente aparte para no pisar la sesion del agente
+        # que esta usando esta PC; los tokens quedan en _tokens_admin por si
+        # el panel de administracion los necesita (abrir_login_admin).
+        registro, tokens = _datos_supabase.validar_credenciales_aparte(usuario, password)
+        if registro is None and tokens not in ("credenciales", None):
+            messagebox.showerror("Sin conexión", f"No se pudo validar el acceso:\n{str(tokens)[:200]}",
+                                 parent=parent)
+            return False
+        if registro is None or rol_de_registro(_traducir_agente_a_sheets(registro)) not in (ROL_EJECUTIVO, ROL_MASTER):
             messagebox.showerror(
                 "Acceso denegado",
                 "Usuario o contraseña incorrectos, o la cuenta no tiene rol Ejecutivo/Master.",
                 parent=parent)
             return False
+        self._tokens_admin = tokens
         return True
 
     def abrir_login_admin(self):
@@ -4985,7 +5004,22 @@ class MDYCallReminderApp:
         if password is None:
             return
         if self._validar_credenciales_ejecutivo(usuario, password):
-            self._abrir_panel_configuracion()
+            # Mientras el panel este abierto la base atiende como el
+            # Ejecutivo/Master (para gestionar agentes, etc.); al cerrarlo se
+            # vuelve a la sesion que tenia esta PC (la del agente, o ninguna).
+            cliente = self.worksheet_agentes
+            previa = _datos_supabase.tokens_sesion(cliente)
+            _datos_supabase.usar_sesion(cliente, getattr(self, "_tokens_admin", None))
+            self._tokens_admin = None
+            panel = self._abrir_panel_configuracion()
+
+            def _restaurar(evento=None):
+                if evento is None or evento.widget is panel:
+                    _datos_supabase.usar_sesion(cliente, previa)
+            if panel is not None:
+                panel.bind("<Destroy>", _restaurar, add="+")
+            else:
+                _restaurar()
 
     def _abrir_panel_configuracion(self, solo_categoria=None, categoria_inicial=None):
         """solo_categoria: si se da (ej. "voz"), el panel muestra
@@ -5647,6 +5681,7 @@ class MDYCallReminderApp:
             canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
         panel.protocol("WM_DELETE_WINDOW", _al_cerrar)
+        return panel
 
     # -------------------------------------------------
     # GESTION DE AGENTES
@@ -8250,6 +8285,8 @@ class MDYCallReminderApp:
 
 
     def _cerrar_sesion_supervisor(self):
+        if DATOS_SUPABASE_DISPONIBLE:
+            _datos_supabase.cerrar_sesion(self.worksheet_agentes)
         self.usuario = ""
         self.nombre_agente = ""
         self.campana = ""
