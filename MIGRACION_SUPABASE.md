@@ -24,7 +24,7 @@ Este documento vive en su propia rama (`migracion-supabase`) para no tocar la ra
 1. **Hecho:** cuentas de Auth, triggers y políticas creadas, con RLS todavía apagado. Las builds viejas siguen funcionando.
 2. **Cuando todas las PCs tengan la build `2026-10-14.35` o posterior:** aplicar `supabase/migrations/20261014_seguridad_3_activar.sql`. Activa RLS y quita todo acceso a `anon`. Desde ahí, las builds viejas ya no entran.
 
-Las tablas `push_subs` y `push_notificados` no son de este app (no hay código que las use acá): quedan pendientes hasta saber qué las usa.
+**La web móvil (`BDMDY/call-reminder-web`, en Vercel)** usa la misma base y sus tablas `push_subs` y `push_notificados`. Es un backend que valida usuario y campaña en su propio código y nunca expone la clave al navegador. Antes del paso 2, su variable `SUPABASE_KEY` en Vercel tiene que pasar de la clave `anon` a la `service_role`: la legacy, en formato JWT, porque `supabase==2.9.1` rechaza las claves nuevas `sb_secret_...`. La parte 3 activa RLS también en las tablas push, sin políticas: solo las alcanza la web con `service_role`.
 
 ## Fix (2026-10-05) - consultas cortadas en 1000 filas
 
