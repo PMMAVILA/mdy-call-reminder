@@ -360,7 +360,7 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-10-05.32 (migracion-supabase: menos consultas - latido 60s, config remota 5min, agenda incremental)"
+APP_BUILD = "2026-10-13.33 (desempeno TNPS/TMG, rachas y medallas, comisiones unificadas)"
 
 
 SCOPES = [
