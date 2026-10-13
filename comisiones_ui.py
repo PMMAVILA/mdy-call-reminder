@@ -191,8 +191,11 @@ def _pintar_mis_comisiones(ctx, cont, d, lbl_sub, lbl_titulo, recargar):
         _barras_desglose(ctx, des, r["desglose"], tipos)
     else:
         _lbl(des, "Todavía no registras ventas este mes.", ctx, ctx.F["label"], C["text_dim"]).pack(anchor="w", padx=14)
-    _lbl(des, f"Amonestaciones del mes: {amon} · factor {r['factor'] * 100:.0f} %", ctx, ctx.F["small"],
-         C["text_dim"] if r["factor"] >= 1 else C["warning_dim"]).pack(anchor="w", padx=14, pady=(10, 12))
+    _lbl(des, f"Amonestaciones del mes: {amon} · " + (
+        "sin descuento" if r["factor"] >= 1 else
+        f"descuento del {descuento_pct(r['factor'])} en los tipos afectados"),
+        ctx, ctx.F["small"], C["text_dim"] if r["factor"] >= 1 else C["warning_dim"]).pack(
+        anchor="w", padx=14, pady=(10, 12))
 
     ult = _tarjeta(cont, ctx, fill="both", expand=True, padx=18, pady=(14, 18))
     top = tk.Frame(ult, bg=C["card"])
@@ -323,7 +326,7 @@ def _formulario_venta(ctx, parent, d, r, recargar):
             rango = (f"hasta {hi:g}" if lo <= -9999 else f"desde {lo:g}" if hi >= 99999 else f"{lo:g} a {hi:g}")
             detalle = f"Tramo {tr.get('label') or rango}"
         if t.get("aplica_amonestacion") and r["factor"] < 1:
-            detalle += f" · amonestación: se paga al {r['factor'] * 100:.0f} %"
+            detalle += f" · descuento por amonestación: {descuento_pct(r['factor'])}"
         lbl_tramo.configure(text=f"{detalle} · tabla vigente de {ctx.campana or 'la campaña'}"
                                  + (f"\n{t['fuente']}" if t.get("fuente") else ""))
 
@@ -488,7 +491,8 @@ def _pintar_equipo(ctx, cont, d, lbl_sub, lbl_titulo):
         caja = tk.Frame(cont, bg=C["warning_light"])
         caja.pack(fill="x", padx=18, pady=(4, 0))
         tk.Label(caja, text=f"{nombre_corto(r['nombre']) or r['usuario']}: {r['amonestaciones']} amonestación(es) "
-                            f"este mes; su factor de comisión quedó en {r['factor'] * 100:.0f} %.",
+                            f"este mes; se le descuenta el {descuento_pct(r['factor'])} de la comisión "
+                            "en los tipos afectados.",
                  bg=C["warning_light"], fg=C["warning_dim"], font=("Archivo SemiBold", 10),
                  anchor="w").pack(fill="x", padx=12, pady=6)
     tk.Frame(cont, bg=C["bg"], height=14).pack()
@@ -538,8 +542,8 @@ def abrir_tablas(ctx, campana, al_cambiar=None, padre=None):
                       "detalle": _detalle_tipo(t), "amon": "Sí" if t.get("aplica_amonestacion") else "No",
                       "estado": "Activo" if t.get("activo", True) else "Inactivo"} for t in tipos]
             tv = _tabla(card, ctx, [("orden", "#"), ("nombre", "Tipo"), ("modo", "Cálculo"), ("detalle", "Tarifa / tramos"),
-                                    ("amon", "Amonest."), ("estado", "Estado")], filas, alto=12,
-                        anchos={"orden": 40, "nombre": 280, "modo": 180, "detalle": 240, "amon": 95, "estado": 80})
+                                    ("amon", "Desc. amonest."), ("estado", "Estado")], filas, alto=12,
+                        anchos={"orden": 40, "nombre": 280, "modo": 180, "detalle": 240, "amon": 110, "estado": 80})
             estado["tv"] = tv
             estado["por_iid"] = dict(zip(tv.get_children(), tipos))
             tv.bind("<Double-1>", lambda _e: editar())
@@ -671,7 +675,7 @@ def _editor_tipo(ctx, campana, tipo, al_guardar, orden=0, padre=None):
     e_meta.insert(0, "" if t.get("meta_mensual") is None else f"{t['meta_mensual']:g}")
     e_meta.pack(anchor="w", padx=14)
     var_amon = tk.BooleanVar(value=bool(t.get("aplica_amonestacion")))
-    ctk.CTkCheckBox(card, text="Las amonestaciones del agente reducen esta comisión", variable=var_amon,
+    ctk.CTkCheckBox(card, text="Las amonestaciones del agente descuentan esta comisión", variable=var_amon,
                     font=("Archivo", 10), text_color=C["text"], fg_color=C["accent"], hover_color=C["accent"],
                     bg_color=C["card"]).pack(anchor="w", padx=14, pady=(10, 0))
     campo("Color")
@@ -831,12 +835,21 @@ def abrir_metas(ctx, campana, al_cambiar=None, padre=None):
 # CONFIGURACION: categoria "Comisiones" del panel de Configuracion
 # -----------------------------------------------------
 
+def descuento_pct(factor):
+    """Texto del descuento por amonestacion a partir del factor de pago."""
+    return f"{(1 - factor) * 100:.0f} %"
+
+
 def _reglas_a_texto(tramos):
-    return "\n".join(f"{int(t['count'])}; {t['factor'] * 100:g}" for t in sorted(tramos, key=lambda t: t["count"]))
+    """[{count, factor}] -> 'amonestaciones; % de descuento' por linea."""
+    return "\n".join(f"{int(t['count'])}; {(1 - t['factor']) * 100:g}"
+                     for t in sorted(tramos, key=lambda t: t["count"]))
 
 
 def _texto_a_reglas(texto):
-    """'amonestaciones; % que se paga' por linea -> [{count, factor}]."""
+    """'amonestaciones; % de descuento' por linea -> [{count, factor}], con
+    factor = fraccion que se paga (1 - descuento). Sin regla para 0
+    amonestaciones se asume 0 % de descuento."""
     reglas = []
     for n, linea in enumerate(texto.strip().splitlines(), 1):
         if not linea.strip():
@@ -845,10 +858,10 @@ def _texto_a_reglas(texto):
         try:
             count, pct = int(partes[0]), float(partes[1].replace("%", "").replace(",", "."))
         except (ValueError, IndexError):
-            raise ValueError(f"Línea {n}: usa 'amonestaciones; % que se paga' (ej. 1; 0).") from None
+            raise ValueError(f"Línea {n}: usa 'amonestaciones; % de descuento' (ej. 1; 100).") from None
         if count < 0 or not 0 <= pct <= 100:
             raise ValueError(f"Línea {n}: el % va de 0 a 100.")
-        reglas.append({"count": count, "factor": pct / 100})
+        reglas.append({"count": count, "factor": round(1 - pct / 100, 6)})
     if not any(r["count"] == 0 for r in reglas):
         reglas.append({"count": 0, "factor": 1})
     return sorted(reglas, key=lambda r: r["count"])
@@ -894,8 +907,9 @@ def pintar_config_comisiones(ctx, parent, padre_win, bg_tarjeta=None):
     ctk.CTkCheckBox(parent, text="Excluir domingos de los días hábiles (proyección y meta diaria)",
                     variable=var_dom, font=("Archivo", 10), text_color=C["text"], fg_color=C["accent"],
                     hover_color=C["accent"], bg_color=bg).pack(anchor="w", pady=(4, 6))
-    lbl("Cuánto se paga según las amonestaciones del mes (solo en los tipos marcados). "
-        "Una línea por regla: amonestaciones; % que se paga.", ctx.F["small"], C["text_dim"])
+    lbl("Las amonestaciones DESCUENTAN comisión (solo en los tipos marcados). Una línea por regla: "
+        "amonestaciones; % de descuento. Ej.: '1; 100' = con 1 o más se descuenta toda la comisión.",
+        ctx.F["small"], C["text_dim"])
     txt = tk.Text(parent, height=3, font=("Consolas", 10), bg="#FFFFFF", fg=C["text"], relief="solid", bd=1,
                   highlightthickness=0)
     txt.pack(fill="x", pady=(4, 0))

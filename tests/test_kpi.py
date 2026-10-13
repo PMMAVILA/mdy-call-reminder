@@ -180,6 +180,13 @@ class TestComisiones(unittest.TestCase):
         self.assertAlmostEqual(self.com("portabilidad-alta-fija", 79.9, 2), 5.0)   # 2 Play
         self.assertAlmostEqual(self.com("upgrade-movil-fija"), 2.0)
 
+    def test_amonestacion_nunca_suma(self):
+        # Las amonestaciones solo descuentan: con cualquier cantidad, ninguna venta paga mas que sin ellas
+        for tid in self.t:
+            base = self.com(tid, 109, 2)
+            for n in range(4):
+                self.assertLessEqual(self.com(tid, 109, 2, amon=n), base)
+
     def test_amonestacion_solo_en_tipos_marcados(self):
         self.assertEqual(self.com("alta-porta-hfc", 100, amon=1), 0)        # aplica
         self.assertAlmostEqual(self.com("renovacion-atc-ft", 45, amon=1), 4.0)  # no aplica
@@ -224,9 +231,11 @@ class TestComisiones(unittest.TestCase):
             import comisiones_ui as ui
         except Exception as e:  # sin tkinter / customtkinter
             self.skipTest(str(e))
-        reglas = ui._texto_a_reglas("1; 50\n2; 0")
+        # Se escriben como % de DESCUENTO: 1 amonestacion descuenta la mitad, 2 descuentan todo
+        reglas = ui._texto_a_reglas("1; 50\n2; 100")
         self.assertEqual(reglas, [{"count": 0, "factor": 1}, {"count": 1, "factor": 0.5}, {"count": 2, "factor": 0}])
         self.assertEqual(self.c.factor_amonestacion(1, reglas), 0.5)
+        self.assertEqual(ui._reglas_a_texto(self.c.TRAMOS_AMONESTACION_DEFECTO), "0; 0\n1; 100")
         self.assertEqual(ui._texto_a_reglas(ui._reglas_a_texto(reglas)), reglas)
         with self.assertRaises(ValueError):
             ui._texto_a_reglas("1; 150")

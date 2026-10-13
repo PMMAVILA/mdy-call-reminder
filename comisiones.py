@@ -12,8 +12,10 @@
 #   tierByQty                tramo segun la cantidad (ej. N.o de plays)
 #   tierByMonthlyCount       tramo segun cuantas ventas de ese tipo van en el mes
 #   tierByMonthlyCumplimiento  % segun el cumplimiento mensual del tipo
-# Las amonestaciones del mes aplican un factor (por defecto: 0 amonestaciones
-# = 100 %, 1 o mas = 0 %) a los tipos marcados con aplica_amonestacion.
+# Las amonestaciones del mes son un DESCUENTO sobre la comision (nunca un
+# premio): por defecto 0 amonestaciones = sin descuento y 1 o mas = se
+# descuenta el 100 %. Internamente se guarda como factor de pago
+# (1 - descuento) en los tipos marcados con aplica_amonestacion.
 #
 # Todo calculo es REFERENCIAL: la comision se paga solo si la transaccion
 # concluye, el equipo es recogido o el contrato queda firmado.
@@ -34,6 +36,8 @@ def buscar_tramo(tramos, valor):
 
 
 def factor_amonestacion(amonestaciones, tramos=None):
+    """Fraccion de la comision que se PAGA (1 = sin descuento, 0 = se
+    descuenta todo). El descuento es 1 - factor."""
     f = 1
     for t in sorted(tramos or TRAMOS_AMONESTACION_DEFECTO, key=lambda t: t["count"]):
         if (amonestaciones or 0) >= t["count"]:
@@ -283,8 +287,8 @@ def relato_agente(r):
             frases.append(f"Para llegar necesitas {_soles0(a['necesario_diario'])} por día hábil en los "
                           f"{a['dias_restantes']} que quedan (hoy llevas {_soles0(r['hoy_total'])}).")
     if r["amonestaciones"] and r["factor"] < 1:
-        frases.append(f"Tienes {r['amonestaciones']} amonestación(es): los tipos marcados se pagan al "
-                      f"{_pct(r['factor'])}.")
+        frases.append(f"Tienes {r['amonestaciones']} amonestación(es): se te descuenta el "
+                      f"{_pct(1 - r['factor'])} de la comisión en los tipos afectados.")
     return " ".join(frases)
 
 
