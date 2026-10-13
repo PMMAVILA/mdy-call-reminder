@@ -140,14 +140,15 @@ class TestImportador(unittest.TestCase):
         ws.append(["Report De Trazabilidad(BPO)"])
         ws.append(["BPO PREMIUM_MDY"])
         ws.append([])
-        ws.append(["FECHA", "SN DE LLAMADA", "CAMPANA", "TIEMPO CONVERSACION", "USUARIO AGENTE",
+        ws.append(["FECHA", "HORA DE INICIO", "SN DE LLAMADA", "CAMPANA", "TIEMPO CONVERSACION", "USUARIO AGENTE",
                    "NOMBRE AGENTE", "RESPUESTA PREGUNTA 1", "RESPUESTA PREGUNTA 2", "DIRECCION INICIAL"])
-        ws.append(["01/09/2026", "SN1", "Postpago", "600", "E1", "Ana", "10", "0", "Entrante"])
-        ws.append(["01/09/2026", "SN1", "Postpago", "600", "E1", "Ana", "0", "0", "Entrante"])  # SN repetido
-        ws.append(["01/09/2026", "-", "Hfc", "300", "E1", "Ana", "5", "-", "Entrante"])          # SN vacio cuenta
-        ws.append(["01/09/2026", "-", "Hfc", "0", "-", "-", "-", "-", "Entrante"])               # sin agente
-        ws.append(["01/09/2026", "SN3", "-", "0", "E1", "Ana", "-", "-", "Saliente"])             # conv 0
-        ws.append(["02/09/2026", "SN4", "-", "120", "E2", "Beto", "8", "-", "Saliente"])
+        ws.append(["01/09/2026", "10:00:00", "SN1", "Postpago", "600", "E1", "Ana", "10", "0", "Entrante"])
+        ws.append(["01/09/2026", "10:00:00", "SN1", "Postpago", "600", "E1", "Ana", "0", "0", "Entrante"])  # duplicado exacto
+        ws.append(["01/09/2026", "10:15:00", "SN1", "Postpago", "300", "E1", "Ana", "9", "-", "Entrante"])  # mismo SN, otra hora: cuenta
+        ws.append(["01/09/2026", "11:00:00", "-", "Hfc", "300", "E1", "Ana", "5", "-", "Entrante"])          # SN vacio cuenta
+        ws.append(["01/09/2026", "11:05:00", "-", "Hfc", "0", "-", "-", "-", "-", "Entrante"])               # sin agente
+        ws.append(["01/09/2026", "12:00:00", "SN3", "-", "0", "E1", "Ana", "-", "-", "Saliente"])             # conv 0
+        ws.append(["02/09/2026", "09:00:00", "SN4", "-", "120", "E2", "Beto", "8", "-", "Saliente"])
         with tempfile.TemporaryDirectory() as d:
             ruta = os.path.join(d, "reporte.xlsx")
             wb.save(ruta)
@@ -155,8 +156,8 @@ class TestImportador(unittest.TestCase):
         self.assertEqual(r.campana_reporte, "PREMIUM_MDY")
         self.assertEqual((r.sn_repetidos, r.sin_agente), (1, 1))
         e1 = kc.acumular([f for f in r.filas_diarias if f["usuario"] == "E1"])
-        self.assertEqual((e1["encuestas"], e1["promotores"], e1["detractores"]), (2, 1, 1))  # P2 ignorada
-        self.assertEqual((e1["llamadas"], e1["tmg"]), (2, 450))                             # conv 0 no cuenta
+        self.assertEqual((e1["encuestas"], e1["promotores"], e1["detractores"]), (3, 2, 1))  # P2 ignorada
+        self.assertEqual((e1["llamadas"], e1["tmg"]), (3, 400))                             # conv 0 no cuenta
         self.assertEqual(r.fechas, [date(2026, 9, 1), date(2026, 9, 2)])
 
 

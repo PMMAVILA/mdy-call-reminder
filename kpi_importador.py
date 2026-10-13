@@ -17,8 +17,11 @@
 #    por posicion, para tolerar columnas nuevas o reordenadas.
 #
 # Reglas:
-#  - Cada llamada es unica por SN DE LLAMADA: un SN repetido se cuenta una
-#    sola vez (la primera aparicion). Las filas con SN vacio son llamadas
+#  - Cada llamada se identifica por SN DE LLAMADA + FECHA + HORA DE INICIO.
+#    Un mismo SN con otra fecha u hora de inicio es OTRA llamada (ej. el
+#    cliente transferido al supervisor que vuelve al asesor) y se cuenta,
+#    con su nota de TNPS. Solo se descarta la fila identica en SN, fecha y
+#    hora (duplicado del reporte). Las filas con SN vacio son llamadas
 #    devueltas y se cuentan todas.
 #  - Filas sin USUARIO AGENTE (abandonadas en cola) no se atribuyen a
 #    nadie: se informan en el resumen, no se guardan por agente.
@@ -32,6 +35,7 @@ import kpi_calculo
 
 COL_FECHA = "FECHA"
 COL_SN = "SN DE LLAMADA"
+COL_HORA = "HORA DE INICIO"   # opcional: sin ella se compara SN + fecha
 COL_CONVERSACION = "TIEMPO CONVERSACION"
 COL_USUARIO = "USUARIO AGENTE"
 COL_NOMBRE = "NOMBRE AGENTE"
@@ -51,7 +55,7 @@ class ResultadoImportacion:
         self.archivo = ""
         self.campana_reporte = ""      # texto de la linea "BPO ..." (ej. PREMIUM_MDY)
         self.filas_reporte = 0         # filas de datos leidas
-        self.sn_repetidos = 0          # filas descartadas por SN repetido
+        self.sn_repetidos = 0          # filas descartadas: mismo SN, fecha y hora de inicio
         self.sin_agente = 0            # filas sin usuario agente (no atribuibles)
         self.filas_diarias = []        # dicts listos para kpi_diario (sin campana)
         self.agentes = {}              # usuario -> nombre
@@ -145,6 +149,7 @@ def leer_reporte(ruta):
     if faltan:
         raise ErrorReporte("Al reporte le faltan columnas: " + ", ".join(faltan))
     ix = {c: hdr.index(c) for c in COLUMNAS_REQUERIDAS}
+    ix_hora = hdr.index(COL_HORA) if COL_HORA in hdr else None
 
     # 2) campana: linea "BPO <NOMBRE>" del encabezado libre
     for fila in filas[:fila_hdr]:
@@ -168,10 +173,12 @@ def leer_reporte(ruta):
         res.filas_reporte += 1
         sn = _texto(fila[ix[COL_SN]])
         if sn not in VACIOS:
-            if sn in vistos:
+            llamada = (sn, _texto(fila[ix[COL_FECHA]]),
+                       _texto(fila[ix_hora]) if ix_hora is not None else "")
+            if llamada in vistos:
                 res.sn_repetidos += 1
                 continue
-            vistos.add(sn)
+            vistos.add(llamada)
         usuario = _texto(fila[ix[COL_USUARIO]])
         if usuario in VACIOS:
             res.sin_agente += 1
@@ -206,7 +213,8 @@ def leer_reporte(ruta):
 
     res.filas_diarias = sorted(acum.values(), key=lambda f: (f["fecha"], f["usuario"], f["direccion"]))
     if res.sn_repetidos:
-        res.advertencias.append(f"{res.sn_repetidos} llamada(s) con SN repetido: se contaron una sola vez.")
+        res.advertencias.append(f"{res.sn_repetidos} fila(s) duplicada(s) (mismo SN, fecha y hora de inicio): "
+                               "se contaron una sola vez.")
     if res.sin_agente:
         res.advertencias.append(f"{res.sin_agente} llamada(s) sin agente (abandonadas en cola): no se atribuyen a nadie.")
     if fechas_invalidas:
