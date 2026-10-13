@@ -160,5 +160,65 @@ class TestImportador(unittest.TestCase):
         self.assertEqual(r.fechas, [date(2026, 9, 1), date(2026, 9, 2)])
 
 
+class TestComisiones(unittest.TestCase):
+    """Ejemplos confirmados con la calculadora original (README de COMISIONES)."""
+
+    def setUp(self):
+        import comisiones
+        self.c = comisiones
+        self.t = {t["tipo_id"]: t for t in comisiones.tipos_base()}
+
+    def com(self, tid, monto=0, cant=1, amon=0):
+        return self.c.comision_venta(self.t[tid], {"monto_plan": monto, "cantidad": cant}, amonestaciones=amon)
+
+    def test_tablas_base(self):
+        self.assertEqual(len(self.t), 12)
+        self.assertAlmostEqual(self.com("alta-porta-hfc", 100), 9.0)          # 9 % desde S/ 100
+        self.assertAlmostEqual(self.com("alta-porta-hfc", 109), 9.81)
+        self.assertAlmostEqual(self.com("renovacion-atc-ft", 45), 4.0)        # tramo 45 a 54
+        self.assertAlmostEqual(self.com("migra-hfc-tramo", 412), 125.0)
+        self.assertAlmostEqual(self.com("portabilidad-alta-fija", 79.9, 2), 5.0)   # 2 Play
+        self.assertAlmostEqual(self.com("upgrade-movil-fija"), 2.0)
+
+    def test_amonestacion_solo_en_tipos_marcados(self):
+        self.assertEqual(self.com("alta-porta-hfc", 100, amon=1), 0)        # aplica
+        self.assertAlmostEqual(self.com("renovacion-atc-ft", 45, amon=1), 4.0)  # no aplica
+
+    def test_proyeccion_por_dias_habiles(self):
+        # octubre 2026: 27 dias habiles sin domingos; al 13/10 van 11
+        a = self.c.avance_mes(1100, 3000, date(2026, 10, 13))
+        self.assertEqual((a["dias_habiles"], a["dias_transcurridos"]), (27, 11))
+        self.assertAlmostEqual(a["proyeccion"], 2700.0)
+        self.assertAlmostEqual(a["necesario_diario"], 1900 / 16)
+
+    def test_resumen_equipo_distribucion(self):
+        hoy = date(2026, 10, 13)
+        v = lambda u, m: {"usuario": u, "fecha": date(2026, 10, 5), "tipo_id": "migra-hfc-tramo",  # noqa: E731
+                          "monto_plan": m, "cantidad": 1}
+        ventas = [v("A", 412)] * 10 + [v("B", 412)] * 2       # A: 1250, B: 250
+        metas = {"a": {"usuario": "A", "meta_comision": 2000, "amonestaciones": 0},
+                 "b": {"usuario": "B", "meta_comision": 2000, "amonestaciones": 1},
+                 "c": {"usuario": "C", "meta_comision": 0, "amonestaciones": 0}}
+        e = self.c.resumen_equipo(list(self.t.values()), ventas, metas, hoy)
+        self.assertEqual([r["usuario"] for r in e["agentes"]][:2], ["A", "B"])
+        self.assertAlmostEqual(e["total"], 1500)
+        self.assertEqual((e["al_ritmo"], e["con_meta"]), (1, 2))   # A proyecta 3068 >= 2000
+        self.assertEqual(dict(e["distribucion"])["Menos de 70 %"], 1)
+        self.assertEqual([r["usuario"] for r in e["amonestados"]], ["B"])
+        self.assertAlmostEqual(e["agentes"][1]["total"], 250)      # migra-hfc no se reduce
+        self.assertIn("1 de 2 agentes", self.c.relato_equipo(e))
+
+    def test_tramos_desde_texto(self):
+        try:
+            import comisiones_ui as ui
+        except Exception as e:  # sin tkinter / customtkinter
+            self.skipTest(str(e))
+        t = ui._texto_a_tramos("1; 1; 4; 1 Play\n2;2;5,5\n")
+        self.assertEqual(t, [{"min": 1, "max": 1, "value": 4, "label": "1 Play"}, {"min": 2, "max": 2, "value": 5.5}])
+        self.assertEqual(ui._texto_a_tramos(ui._tramos_a_texto(t)), t)
+        with self.assertRaises(ValueError):
+            ui._texto_a_tramos("1; x; 4")
+
+
 if __name__ == "__main__":
     unittest.main()

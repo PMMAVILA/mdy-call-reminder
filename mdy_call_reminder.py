@@ -101,6 +101,10 @@ try:
 except Exception:
     _kpi_dashboard = None
 try:
+    import comisiones_ui as _comisiones_ui
+except Exception:
+    _comisiones_ui = None
+try:
     import datos_supabase as _datos_supabase
     DATOS_SUPABASE_DISPONIBLE = True
 except Exception:
@@ -3754,6 +3758,8 @@ class MDYCallReminderApp:
         _btn_rail("clock", self.abrir_registro_esperas)
         if _kpi_dashboard is not None:
             _btn_rail("trophy", self.abrir_mi_desempeno)
+        if _comisiones_ui is not None:
+            _btn_rail("wallet", lambda: _comisiones_ui.abrir_mis_comisiones(self._contexto_kpi()))
         # Acceso directo del agente a SU parte de la configuracion (solo
         # sensibilidad de voz), sin pedir credenciales de administrador -
         # a diferencia del icono "settings" de mas abajo, que sigue
@@ -7436,6 +7442,8 @@ class MDYCallReminderApp:
             icono_sidebar("upload", lambda: _kpi_dashboard.abrir_carga_reporte(self._contexto_kpi()))
             icono_sidebar("trophy", lambda: _kpi_dashboard.abrir_desempeno_equipo(self._contexto_kpi()))
             icono_sidebar("flame", lambda: _kpi_dashboard.abrir_rachas_equipo(self._contexto_kpi()))
+        if _comisiones_ui is not None:
+            icono_sidebar("wallet", lambda: _comisiones_ui.abrir_comisiones_equipo(self._contexto_kpi()))
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
