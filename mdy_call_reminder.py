@@ -372,7 +372,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-14.46 (bitacora: el nombre del cliente ahora se guarda, se ve y se edita)"
+APP_BUILD = "2026-10-14.47 (seguridad: se rechaza la clave service_role; build verifica la config)"
 
 
 SCOPES = [
