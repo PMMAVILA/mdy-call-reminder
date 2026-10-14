@@ -18,6 +18,7 @@
 # NUNCA se sube al repo (.gitignore ya excluye *.json en general).
 import os
 import sys
+import base64
 import json
 import hashlib
 import threading
@@ -226,6 +227,24 @@ def _leer_config():
         return json.load(f)
 
 
+def clave_es_secreta(key):
+    """True si la clave es de servidor (service_role o sb_secret_...). Esa
+    clave salta todas las reglas de acceso (RLS): nunca debe ir en el
+    supabase_config.json que se instala en las PCs de los agentes."""
+    key = str(key or "").strip()
+    if key.startswith("sb_secret_"):
+        return True
+    partes = key.split(".")
+    if len(partes) == 3:
+        try:
+            cuerpo = partes[1] + "=" * (-len(partes[1]) % 4)
+            datos = json.loads(base64.urlsafe_b64decode(cuerpo))
+            return datos.get("role") not in ("anon", None)
+        except Exception:
+            return False
+    return False
+
+
 def conectar_supabase():
     """Devuelve un cliente Supabase compartido (se cachea despues de la
     primera conexion exitosa, como gspread.authorize() de hoy) o None si
@@ -248,6 +267,10 @@ def conectar_supabase():
             return _cliente_cacheado
         try:
             cfg = _leer_config()
+            if clave_es_secreta(cfg.get("key")):
+                # Se niega a arrancar: con esa clave cualquier agente veria y
+                # podria cambiar los datos de todos.
+                return None
             _cliente_cacheado = create_client(cfg["url"], cfg["key"])
             return _cliente_cacheado
         except Exception:

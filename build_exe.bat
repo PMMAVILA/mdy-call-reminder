@@ -23,6 +23,16 @@ REM y ampliamente usada de la serie 5.x.
 pip install pyinstaller "customtkinter==5.2.2" sounddevice numpy pystray pillow pywin32 psutil pycaw comtypes PyAudioWPatch cryptography supabase xlrd openpyxl
 
 echo.
+echo Verificando supabase_config.json y crypto.key ...
+python tools\verificar_config.py
+if errorlevel 1 (
+  echo.
+  echo Build cancelado: corrige el error de arriba y vuelve a correr este .bat
+  pause
+  exit /b 1
+)
+
+echo.
 echo Compilando mdy_call_reminder.py ...
 pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYCallReminder" ^

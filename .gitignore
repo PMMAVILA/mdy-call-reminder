@@ -17,3 +17,7 @@ __pycache__/
 mdy_config.json
 mdy_sheets_log.txt
 mdy_close.flag
+
+# build_exe.bat regenera los .spec en cada build (los viejos incluian el
+# call_reminder_auth.json de Google, que ya no se usa)
+*.spec
