@@ -443,6 +443,76 @@ class TestDiaEnCurso(unittest.TestCase):
         self.assertIn(("tnps_chispa", date(2026, 9, 4)), kr.medallas_agente(filas, "A", obj, date(2026, 9, 4)))
 
 
+class TestAvisosAgente(unittest.TestCase):
+    def setUp(self):
+        self._real = kr.hoy_real
+        kr.hoy_real = lambda: date(2026, 9, 4)
+
+    def tearDown(self):
+        kr.hoy_real = self._real
+
+    def _res(self, filas, puesto=None):
+        obj = kr.Objetivos([{"semana_inicio": date(2026, 8, 31), "usuario": "", "tnps_objetivo": 80,
+                             "tmg_objetivo_seg": 600}])
+        hoy = date(2026, 9, 4)
+        return {"usuario": "A", "filas": filas, "objetivos": obj, "ref": hoy,
+                "rachas": kr.rachas(filas, "A", obj, hoy),
+                "mio": {"puesto": puesto, "total_agentes": 20} if puesto else None}
+
+    def _f(self, dia, prom, det):
+        return {"usuario": "A", "fecha": date(2026, 9, dia), "direccion": "Entrante", "encuestas": 10,
+                "promotores": prom, "neutros": 10 - prom - det, "detractores": det, "llamadas": 10,
+                "segundos_conversacion": 5000}
+
+    def test_racha_en_riesgo_y_sin_repetir(self):
+        import kpi_avisos as ka
+        filas = [self._f(d, 10, 0) for d in (1, 2, 3)] + [self._f(4, 3, 5)]
+        avisos, est = ka.calcular_avisos(self._res(filas))
+        self.assertEqual([a["clave"] for a in avisos], ["riesgo:tnps:2026-09-04"])
+        self.assertIn("3 días seguidos", avisos[0]["texto"])
+        self.assertEqual(ka.calcular_avisos(self._res(filas), est)[0], [])      # mismo dia: no se repite
+        # sin racha previa no hay "riesgo"
+        self.assertEqual(ka.calcular_avisos(self._res([self._f(4, 3, 5)]))[0], [])
+
+    def test_subio_de_puesto(self):
+        import kpi_avisos as ka
+        filas = [self._f(4, 10, 0)]
+        _a, est = ka.calcular_avisos(self._res(filas, puesto=8))
+        avisos, est = ka.calcular_avisos(self._res(filas, puesto=5), est)
+        self.assertEqual(avisos[0]["titulo"], "¡Subiste al puesto 5!")
+        self.assertIn("Antes estabas en el 8 de 20", avisos[0]["texto"])
+        self.assertEqual(ka.calcular_avisos(self._res(filas, puesto=3), est)[0], [])   # uno por dia
+        self.assertEqual(ka.calcular_avisos(self._res(filas, puesto=9), est)[0], [])   # bajar no avisa
+
+
+class TestExportarExcel(unittest.TestCase):
+    def test_libros(self):
+        try:
+            import exportar_excel as ex
+            from openpyxl import load_workbook
+        except Exception as e:  # sin openpyxl
+            self.skipTest(str(e))
+        import comisiones as cm
+        tmp = tempfile.mkdtemp()
+        filas = [{"usuario": u, "nombre_agente": u, "fecha": date(2026, 9, d), "direccion": "Entrante",
+                  "encuestas": 10, "promotores": p, "neutros": 10 - p, "detractores": 0, "llamadas": 20,
+                  "segundos_conversacion": 20 * s} for u, p, s in (("A", 9, 500), ("B", 6, 700)) for d in (1, 2)]
+        obj = kr.Objetivos([{"semana_inicio": date(2026, 8, 31), "usuario": "", "tnps_objetivo": 80,
+                             "tmg_objetivo_seg": 600}])
+        ex.libro_ranking(os.path.join(tmp, "rk.xlsx"), filas, obj, {"A": "Ana", "B": "Beto"}, "CP", date(2026, 9, 2))
+        wb = load_workbook(os.path.join(tmp, "rk.xlsx"))
+        self.assertEqual(wb.sheetnames, ["Resumen", "Ranking del mes", "Diario TNPS", "Diario TMG"])
+        self.assertEqual(wb["Ranking del mes"]["B2"].value, "Ana")
+        self.assertEqual(wb["Ranking del mes"]["L2"].value, "Sí")
+        tipos = [{"tipo_id": "f", "nombre": "Fijo", "calc_mode": "flatAmount", "tarifa": 10, "aplica_amonestacion": True}]
+        ventas = [{"usuario": "A", "fecha": date(2026, 9, 3), "tipo_id": "f", "monto_plan": 0, "cantidad": 1}] * 3
+        metas = {"a": {"usuario": "A", "meta_comision": 20, "amonestaciones": 0}}
+        ex.libro_comisiones(os.path.join(tmp, "c.xlsx"), tipos, ventas, metas, date(2026, 9, 30),
+                            {"tramos_amonestacion": cm.TRAMOS_AMONESTACION_DEFECTO}, {"A": "Ana"}, "CP")
+        ws = load_workbook(os.path.join(tmp, "c.xlsx"))["Cierre por agente"]
+        self.assertEqual([c.value for c in ws[2]][:7], [1, "A", "Ana", 3, 30, 20, 1.5])
+
+
 class TestPeriodosYObjetivos(unittest.TestCase):
     def test_objetivo_anterior_al_primero_cargado_usa_el_primero(self):
         # Objetivos fijados en octubre: septiembre (cargado despues) se evalua con ellos

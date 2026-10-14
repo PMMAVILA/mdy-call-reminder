@@ -101,6 +101,10 @@ try:
 except Exception:
     _kpi_dashboard = None
 try:
+    import kpi_avisos as _kpi_avisos
+except Exception:
+    _kpi_avisos = None
+try:
     import comisiones_ui as _comisiones_ui
 except Exception:
     _comisiones_ui = None
@@ -367,7 +371,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-14.44 (dia en curso: el corte parcial de hoy no suma ni corta rachas ni da medallas hasta cerrar)"
+APP_BUILD = "2026-10-14.45 (avisos al agente en el escritorio y exportar a Excel comisiones y ranking)"
 
 
 SCOPES = [
@@ -3023,6 +3027,10 @@ def enviar_config_remota_lote(worksheet, usuarios, config_parcial):
 # Configuracion remota: el agente revisa al iniciar sesion y despues cada
 # 5 minutos (antes cada 25s - era ~40% de las consultas de toda la app).
 INTERVALO_CONFIG_REMOTA_MS = 300000
+# Agente: cada cuanto se refresca su resumen de TNPS/TMG (rachas, puesto,
+# medallas) para tomar los cortes que el supervisor carga durante el dia y
+# mostrarle los avisos (racha en riesgo, subio de puesto, medalla nueva).
+INTERVALO_RESUMEN_KPI_MS = 15 * 60 * 1000
 # Tope de envios de configuracion remota por supervisor/lider.
 MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO = 10
 
@@ -4131,6 +4139,7 @@ class MDYCallReminderApp:
             tk.Label(self._frame_mis_rachas, text="Cargando...", bg=COLORS["card"], fg=COLORS["text_muted"],
                      font=FONT_SMALL).pack(anchor="w", padx=12)
             self.root.after(1500, self._cargar_resumen_kpi)
+            self._programar_resumen_kpi()
 
         # Bindings para vista previa y renders iniciales
         self.entry_cliente.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
@@ -7770,6 +7779,20 @@ class MDYCallReminderApp:
         if _kpi_dashboard is not None:
             _kpi_dashboard.abrir_mi_desempeno(self._contexto_kpi())
 
+    def _programar_resumen_kpi(self):
+        """Refresco periodico del resumen del agente (un solo ciclo por
+        sesion: si la sesion cambia, el ciclo viejo se corta solo)."""
+        usuario = self.usuario
+        self._ciclo_resumen_kpi = ciclo = object()
+
+        def _tick():
+            if getattr(self, "_ciclo_resumen_kpi", None) is not ciclo or self.usuario != usuario \
+                    or self.rol_actual != ROL_AGENTE or not self.root.winfo_exists():
+                return
+            self._cargar_resumen_kpi()
+            self.root.after(INTERVALO_RESUMEN_KPI_MS, _tick)
+        self.root.after(INTERVALO_RESUMEN_KPI_MS, _tick)
+
     def _cargar_resumen_kpi(self):
         """Agente: carga en segundo plano sus rachas, puesto y medallas para el
         encabezado y la tarjeta 'Mis rachas', y muestra el desbloqueo de las
@@ -7811,6 +7834,59 @@ class MDYCallReminderApp:
             vistos_por_usuario[usuario] = sorted(v)
             guardar_config(self.cfg)
         _kpi_dashboard.mostrar_desbloqueos(ctx, res, vistos, _guardar)
+        self._mostrar_avisos_kpi(res, usuario)
+
+    def _mostrar_avisos_kpi(self, res, usuario):
+        """Racha en riesgo / subio de puesto: toasts en la esquina, sin
+        repetir (lo ya mostrado se recuerda por usuario en la config)."""
+        if _kpi_avisos is None:
+            return
+        estados = self.cfg.setdefault("avisos_kpi", {})
+        primera_vez = usuario not in estados
+        try:
+            avisos, estados[usuario] = _kpi_avisos.calcular_avisos(res, estados.get(usuario))
+        except Exception as e:
+            log_evento(f"Modulo de desempeno: no se pudieron calcular los avisos: {e}")
+            return
+        guardar_config(self.cfg)
+        if primera_vez:
+            avisos = [a for a in avisos if a["tipo"] == "riesgo"]   # el puesto de hoy no es "una subida"
+        for i, a in enumerate(avisos[:3]):
+            self.root.after(i * 7000, lambda a=a, i=i: self._toast_kpi(a, i))
+
+    def _toast_kpi(self, aviso, indice=0):
+        """Toast no bloqueante abajo a la derecha (mismo estilo que el aviso
+        de configuracion remota); clic -> abre Mi desempeno."""
+        if not hasattr(self, "root") or not self.root.winfo_exists():
+            return
+        riesgo = aviso["tipo"] == "riesgo"
+        fondo, franja = ("#7A4A00", "#E8A23A") if riesgo else (COLORS["accent_dim"], COLORS["accent"])
+        aviso_w = tk.Toplevel(self.root)
+        aviso_w.title(aviso["titulo"])
+        aviso_w.configure(bg=fondo)
+        aviso_w.attributes("-topmost", True)
+        ancho_p, alto_p = 340, 132
+        pantalla_w, pantalla_h = aviso_w.winfo_screenwidth(), aviso_w.winfo_screenheight()
+        # varios avisos seguidos se apilan hacia arriba en vez de taparse
+        y = pantalla_h - alto_p - 60 - indice * (alto_p + 10)
+        aviso_w.geometry(f"{ancho_p}x{alto_p}+{pantalla_w - ancho_p - 20}+{y}")
+        aviso_w.overrideredirect(True)
+        tk.Frame(aviso_w, bg=franja, height=5).pack(fill="x")
+        contenido = tk.Frame(aviso_w, bg=fondo)
+        contenido.pack(fill="both", expand=True, padx=16, pady=12)
+        tk.Label(contenido, text=("🔥 " if riesgo else "📈 ") + aviso["titulo"], bg=fondo, fg="#FFFFFF",
+                 font=("Archivo ExtraBold", 12)).pack(anchor="w")
+        tk.Label(contenido, text=aviso["texto"], bg=fondo, fg="#F4F1EA", font=FONT_SMALL, wraplength=305,
+                 justify="left").pack(anchor="w", pady=(6, 0))
+
+        def _abrir(_e=None):
+            if aviso_w.winfo_exists():
+                aviso_w.destroy()
+            self.abrir_mi_desempeno()
+        for w in (aviso_w, contenido, *contenido.winfo_children()):
+            w.bind("<Button-1>", _abrir)
+            w.configure(cursor="hand2")
+        self._programar_desvanecimiento(aviso_w, 12000)
 
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:

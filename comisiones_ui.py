@@ -16,7 +16,7 @@ import customtkinter as ctk
 
 import comisiones as cm
 import datos_comisiones as dc
-from kpi_dashboard import (RELATO_BG, _hasta_para_mes, _selector_mes, _bloque_numero, _cargando, _en_hilo, _etiqueta_seccion, _lbl, _relato,
+from kpi_dashboard import (RELATO_BG, exportar_a_excel, _hasta_para_mes, _selector_mes, _bloque_numero, _cargando, _en_hilo, _etiqueta_seccion, _lbl, _relato,
                            _selector_campana, _tabla, _tarjeta, _ventana, nombre_corto)
 
 COLORES_TIPO = {"jade": "#17B381", "blue": "#3D7DE0", "violet": "#8B5CF6", "pink": "#EC6FA8", "amber": "#E8A23A"}
@@ -794,6 +794,17 @@ def abrir_comisiones_equipo(ctx):
         # Configuracion, como la de voz: aca solo se mira.
         ctx.boton_moderno(der, "Configurar comisiones", abrir_config, primario=False,
                           ancho=22).pack(side="right", padx=(8, 0))
+    def exportar():
+        d = estado["datos"]
+        if d is None or not d["tipos"]:
+            ctx.messagebox.showinfo("Exportar a Excel", "No hay comisiones para exportar.", parent=win)
+            return
+        import exportar_excel
+        exportar_a_excel(ctx, win, f"Comisiones_{d['campana']}_{d['hoy']:%Y-%m}.xlsx".replace(" ", "_"),
+                         lambda ruta: exportar_excel.libro_comisiones(ruta, d["tipos"], d["ventas"], d["metas"],
+                                                                      d["hoy"], d["config"], d["nombres"],
+                                                                      d["campana"], ctx.usuario))
+    ctx.boton_moderno(der, "Exportar Excel", exportar, primario=False, ancho=16).pack(side="right", padx=(8, 0))
     ctx.boton_moderno(der, "Tablas y condiciones",
                       lambda: estado["datos"] and abrir_tablas_explicadas(ctx, estado["datos"]["tipos"], None, win),
                       primario=False, ancho=22).pack(side="right", padx=(8, 0))

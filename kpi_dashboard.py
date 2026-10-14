@@ -11,6 +11,7 @@
 # Para no importar mdy_call_reminder (que corre como __main__ y se
 # importaria dos veces) recibe un "contexto" con los colores, fuentes y
 # helpers de estilo del app: ver MDYCallReminderApp._contexto_kpi().
+import os
 import threading
 import tkinter as tk
 from datetime import date, timedelta
@@ -64,6 +65,28 @@ def _ventana(ctx, titulo, ancho, alto, padre=None):
     cuerpo = ctk.CTkScrollableFrame(win, fg_color=C["bg"], corner_radius=0)
     cuerpo.pack(fill="both", expand=True)
     return win, cuerpo
+
+
+def exportar_a_excel(ctx, win, nombre_sugerido, generar):
+    """Pide donde guardar, arma el libro en segundo plano (generar(ruta)) y
+    ofrece abrirlo. Lo usan 'Desempeno del equipo' y 'Comisiones del equipo'."""
+    ruta = ctx.filedialog.asksaveasfilename(parent=win, title="Exportar a Excel", defaultextension=".xlsx",
+                                            initialfile=nombre_sugerido, filetypes=[("Excel", "*.xlsx")])
+    if not ruta:
+        return
+
+    def listo(_r):
+        if not win.winfo_exists():
+            return
+        if ctx.messagebox.askyesno("Exportado", f"Se guardó el archivo:\n{ruta}\n\n¿Abrirlo ahora?", parent=win):
+            try:
+                os.startfile(ruta)   # solo Windows
+            except Exception:
+                pass
+
+    _en_hilo(ctx, lambda: generar(ruta), listo,
+             lambda e: win.winfo_exists() and ctx.messagebox.showerror(
+                 "Exportar a Excel", f"No se pudo crear el archivo (¿está abierto en Excel?): {e}", parent=win))
 
 
 def _tarjeta(parent, ctx, bg=None, borde=None, **pack):
@@ -1438,6 +1461,17 @@ def abrir_desempeno_equipo(ctx):
 
     _segmentado(der, ctx, ["Día", "Semana", "Mes"], "Semana",
                 lambda v: (estado.update(periodo=v), poner_fecha(), repintar())).pack(side="right", padx=(8, 0))
+
+    def exportar():
+        d = estado["datos"]
+        if d is None or not d["filas"] or d.get("sin_datos_mes"):
+            ctx.messagebox.showinfo("Exportar a Excel", "No hay datos de este mes para exportar.", parent=win)
+            return
+        import exportar_excel
+        exportar_a_excel(ctx, win, f"Ranking_TNPS_TMG_{estado['campana']}_{d['ref']:%Y-%m}.xlsx".replace(" ", "_"),
+                         lambda ruta: exportar_excel.libro_ranking(ruta, d["filas"], d["obj"], d["nombres"],
+                                                                   estado["campana"], d["ref"], ctx.usuario))
+    ctx.boton_moderno(fila2, "Exportar Excel del mes", exportar, primario=False, ancho=22).pack(side="right")
     inicial = _selector_campana(ctx, fila2, lambda c: cargar(c, mes=None), C["bg"])
     zona_mes.pack(side="left", padx=(12, 0))
     zona_fecha.pack(side="left", padx=(12, 0))
