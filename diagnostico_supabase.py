@@ -17,7 +17,7 @@
 #
 #      {
 #        "url": "https://jknxeakeayjgatfqbwmm.supabase.co",
-#        "key": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImprbnhlYWtlYXlqZ2F0ZnFid21tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk1MDE5MTEsImV4cCI6MjEwNTA3NzkxMX0.70fjD33T44Y7LggiiwlLDbdkJPrZoN24amaaxR93Ie0"
+#        "key": "<clave anon/publishable del proyecto: Supabase > Project Settings > API Keys>"
 #      }
 #
 #      (nunca subir este archivo al repo - ya esta cubierto por .gitignore)
