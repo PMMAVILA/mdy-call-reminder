@@ -213,7 +213,7 @@ def resumen_agente(tipos, ventas_mes, meta, amonestaciones, hoy, config=None):
             "meta": meta or 0.0, "amonestaciones": amonestaciones or 0,
             "factor": factor_amonestacion(amonestaciones, tramos_amon),
             "desglose": desglose_por_tipo(tipos, con_com),
-            "avance": avance_mes(total, meta or 0.0, hoy, excl)}
+            "avance": avance_mes(total, meta or 0.0, hoy, excl), "hoy": hoy, "excluir_domingos": excl}
 
 
 def resumen_equipo(tipos, ventas, metas, hoy, config=None, nombres=None):
@@ -260,7 +260,8 @@ def resumen_equipo(tipos, ventas, metas, hoy, config=None, nombres=None):
             "al_ritmo": sum(1 for r in con_meta if r["pct_proyectado"] >= 1), "con_meta": len(con_meta),
             "distribucion": distribucion, "desglose": desglose,
             "amonestados": [r for r in agentes if r["amonestaciones"] and r["factor"] < 1],
-            "avance": avance_mes(total, meta, hoy, excl)}
+            "avance": avance_mes(total, meta, hoy, excl), "hoy": hoy, "excluir_domingos": excl,
+            "con_comision": [vc for r in agentes for vc in r["con_comision"]]}
 
 
 def _pct(v):
@@ -309,3 +310,142 @@ def relato_equipo(e):
         frases.append("Falta asignar las metas del mes en Configuración > Comisiones.")
     frases.append(f"Hoy se registraron {e['hoy_ventas']} venta{'s' if e['hoy_ventas'] != 1 else ''}.")
     return " ".join(frases)
+
+
+# -----------------------------------------------------
+# Lo que muestran el tablero y las tablas explicadas
+# -----------------------------------------------------
+
+# Condiciones para que una comision se pague (banner de consideraciones).
+CONDICIONES_PAGO = [
+    "La transacción se concluye (no queda pendiente ni se anula).",
+    "El equipo es recogido por el cliente, cuando la venta incluye equipo.",
+    "El contrato queda firmado.",
+]
+
+
+def _dias_habiles_lista(hoy, excluir_domingos=True):
+    ultimo = calendar.monthrange(hoy.year, hoy.month)[1]
+    return [date(hoy.year, hoy.month, d) for d in range(1, ultimo + 1)
+            if not (excluir_domingos and date(hoy.year, hoy.month, d).weekday() == 6)]
+
+
+def serie_acumulada(r):
+    """Comision acumulada al cierre de cada dia habil del mes, hasta hoy:
+    [(fecha, acumulado)]. Una venta de domingo (si se excluyen) suma al
+    siguiente dia habil."""
+    hoy = r["hoy"]
+    dias = [d for d in _dias_habiles_lista(hoy, r.get("excluir_domingos", True)) if d <= hoy]
+    out, acum, ventas = [], 0.0, sorted(r["con_comision"], key=lambda vc: vc[0]["fecha"])
+    i = 0
+    for d in dias:
+        while i < len(ventas) and ventas[i][0]["fecha"] <= d:
+            acum += ventas[i][1]
+            i += 1
+        out.append((d, acum))
+    return out
+
+
+def avance_semanal(r):
+    """[(lunes, comision, meta_de_la_semana)] de las semanas del mes hasta
+    hoy. La meta de la semana es la meta diaria por los dias habiles de esa
+    semana que caen en el mes."""
+    hoy = r["hoy"]
+    meta_diaria = r["avance"]["meta_diaria"]
+    semanas = {}
+    for d in _dias_habiles_lista(hoy, r.get("excluir_domingos", True)):
+        lunes = d - timedelta(days=d.weekday())
+        if lunes <= hoy:
+            semanas.setdefault(lunes, [0.0, 0])[1] += 1
+    for v, c in r["con_comision"]:
+        lunes = v["fecha"] - timedelta(days=v["fecha"].weekday())
+        semanas.setdefault(lunes, [0.0, 0])[0] += c
+    return [(l, tot, meta_diaria * n) for l, (tot, n) in sorted(semanas.items())]
+
+
+def estado_meta(r, cerrado=False):
+    """Banner de la meta personal (como el de la calculadora web):
+    tipo 'sin_meta' | 'alcanzada' | 'en_riesgo' | 'en_camino' | 'no_alcanzada',
+    con titulo, detalle y avance (0..1)."""
+    meta, total, a = r["meta"], r["total"], r["avance"]
+    if not meta:
+        return {"tipo": "sin_meta", "avance": None, "titulo": "Todavía no tienes meta asignada este mes",
+                "detalle": "Tu supervisor la asigna en Configuración > Comisiones. Mientras tanto ves tu acumulado "
+                           "y tu ritmo."}
+    avance = total / meta
+    if total >= meta:
+        return {"tipo": "alcanzada", "avance": 1.0, "titulo": f"¡Meta alcanzada! Llevas {formato_soles(total)}",
+                "detalle": f"Superaste tu meta de {formato_soles(meta)} por {formato_soles(total - meta)} "
+                           f"({avance * 100:.0f} % de avance)."}
+    if cerrado:
+        return {"tipo": "no_alcanzada", "avance": avance,
+                "titulo": f"Cerraste en el {avance * 100:.0f} % de tu meta",
+                "detalle": f"Faltaron {formato_soles(meta - total)} para tu meta de {formato_soles(meta)}."}
+    restantes, ritmo, necesario = a["dias_restantes"], a["ritmo_diario"], a["necesario_diario"]
+    en_riesgo = restantes <= 0 or (ritmo > 0 and necesario > ritmo * 1.5) or (ritmo == 0 and a["dias_transcurridos"] > 3)
+    detalle = (f"Llevas {avance * 100:.0f} % de avance · necesitas {formato_soles(necesario)} por día hábil en los "
+               f"{restantes} días que quedan" if restantes > 0 else
+               f"Llevas {avance * 100:.0f} % de avance · ya no quedan días hábiles este mes")
+    if en_riesgo and restantes > 0 and ritmo > 0:
+        detalle += f" (hoy vas a {formato_soles(ritmo)} por día: tendrías que subir el ritmo {necesario / ritmo:.1f} veces)"
+    return {"tipo": "en_riesgo" if en_riesgo else "en_camino", "avance": avance,
+            "titulo": f"Te faltan {formato_soles(meta - total)} para tu meta de {formato_soles(meta)}",
+            "detalle": detalle + "."}
+
+
+def _num_txt(v):
+    return f"{round(float(v), 4):g}"
+
+
+def explicar_tipo(tipo):
+    """Como se paga un tipo, para leerlo: {"forma", "filas": [(cuando, paga)],
+    "consideraciones": [...]}."""
+    modo = tipo.get("calc_mode")
+    pct = modo == "tierByMonthlyCumplimiento" or (tipo.get("unidad") == "percent" and modo not in
+                                                  ("flatAmount", "flatPercent"))
+    fmt_paga = (lambda v: f"{_num_txt(v * 100)} % del plan") if pct else formato_soles
+    filas, cons = [], []
+    if modo == "flatAmount":
+        forma = "Monto fijo por venta"
+        filas = [("Cada venta", formato_soles(tipo.get("tarifa") or 0))]
+    elif modo == "flatPercent":
+        forma = "Porcentaje fijo del plan"
+        filas = [("Cada venta", f"{_num_txt((tipo.get('tarifa') or 0) * 100)} % del plan")]
+    else:
+        forma = {"tierByAmount": "Según el monto del plan", "tierByQty": "Según la cantidad de plays",
+                 "tierByMonthlyCount": "Según cuántas ventas llevas en el mes",
+                 "tierByMonthlyCumplimiento": "Según el cumplimiento de la meta del mes"}.get(modo, modo)
+        tramos = sorted(tipo.get("tramos") or [], key=lambda t: t.get("min", 0))
+        # Un tramo 'todo lo negativo' que no paga no aporta nada al leerlo
+        tramos = [t for i, t in enumerate(tramos)
+                  if not (t.get("min", 0) <= -9999 and i + 1 < len(tramos) and tramos[i + 1]["min"] <= 0)]
+        for i, t in enumerate(tramos):
+            lo = t.get("min", 0)
+            sig = tramos[i + 1]["min"] if i + 1 < len(tramos) else None
+            if modo == "tierByAmount":
+                if lo <= -9999 or (i == 0 and sig is not None):
+                    cuando = f"Plan menor a S/ {_num_txt(sig)}" if sig is not None else "Cualquier monto"
+                else:
+                    cuando = f"Plan desde S/ {_num_txt(lo)}" + (f" hasta S/ {_num_txt(t.get('max'))}"
+                                                               if sig is not None else " a más")
+            elif modo == "tierByQty":
+                cuando = t.get("label") or (f"{_num_txt(lo)} play(s)" if sig is not None and sig == lo + 1
+                                            else f"Desde {_num_txt(lo)} plays")
+            elif modo == "tierByMonthlyCount":
+                cuando = (f"De la venta {_num_txt(max(lo, 1))} a la {_num_txt(sig - 1)}" if sig is not None
+                          else f"Desde la venta {_num_txt(max(lo, 1))}")
+            else:
+                cuando = (f"Cumplimiento menor a {_num_txt(sig * 100)} %" if i == 0 and sig is not None else
+                          f"Desde {_num_txt(lo * 100)} % de la meta")
+            filas.append((cuando, fmt_paga(t.get("value") or 0)))
+        if modo == "tierByMonthlyCount":
+            cons.append("Cuenta todas tus ventas de este tipo en el mes: al pasar de tramo, todas las ventas del "
+                        "mes se pagan con la tarifa del nuevo tramo.")
+        if modo == "tierByMonthlyCumplimiento":
+            cons.append(f"Meta mensual de este tipo: {formato_soles(tipo.get('meta_mensual') or 0)}. Al subir tu "
+                        "cumplimiento, todas las ventas del mes se pagan con el nuevo %.")
+    if tipo.get("aplica_amonestacion") or modo in ("tierByMonthlyCount", "tierByMonthlyCumplimiento"):
+        cons.append("Las amonestaciones del mes descuentan esta comisión.")
+    else:
+        cons.append("Las amonestaciones no afectan este tipo.")
+    return {"forma": forma, "filas": filas, "consideraciones": cons}

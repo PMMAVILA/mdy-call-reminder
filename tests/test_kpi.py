@@ -249,30 +249,85 @@ class TestComisiones(unittest.TestCase):
         self.assertAlmostEqual(e["agentes"][1]["total"], 250)      # migra-hfc no se reduce
         self.assertIn("1 de 2 agentes", self.c.relato_equipo(e))
 
-    def test_tramos_desde_texto(self):
+    def test_tablero_como_la_web(self):
+        c = self.c
+        tipos = [{"tipo_id": "f", "nombre": "Fijo", "calc_mode": "flatAmount", "tarifa": 10}]
+        hoy = date(2026, 10, 14)   # miercoles; domingos 4 y 11 no cuentan
+        ventas = [{"tipo_id": "f", "fecha": date(2026, 10, d), "monto_plan": 0, "cantidad": 1} for d in (1, 2, 4, 12, 14)]
+        r = c.resumen_agente(tipos, ventas, 260, 0, hoy)
+        serie = c.serie_acumulada(r)
+        self.assertEqual(len(serie), 12)                       # 12 dias habiles al 14/10
+        self.assertEqual(serie[0][1], 10)
+        self.assertEqual(serie[3][1], 30)                      # la venta del domingo 4 suma al lunes 5
+        self.assertEqual(serie[-1][1], 50)
+        semanas = c.avance_semanal(r)
+        self.assertEqual([round(t) for _l, t, _m in semanas], [30, 0, 20])
+        self.assertAlmostEqual(semanas[0][2], 260 / 27 * 3)    # 27 dias habiles; semana del 28/09: 3 en octubre
+        self.assertEqual(c.estado_meta(r)["tipo"], "en_riesgo")    # necesita S/ 14/dia y va a S/ 4
+        self.assertEqual(c.estado_meta(c.resumen_agente(tipos, ventas, 100, 0, hoy))["tipo"], "en_camino")
+        self.assertEqual(c.estado_meta(c.resumen_agente(tipos, ventas, 0, 0, hoy))["tipo"], "sin_meta")
+        self.assertEqual(c.estado_meta(c.resumen_agente(tipos, ventas, 40, 0, hoy))["tipo"], "alcanzada")
+        self.assertEqual(c.estado_meta(c.resumen_agente(tipos, ventas, 2000, 0, hoy))["tipo"], "en_riesgo")
+        self.assertEqual(c.estado_meta(c.resumen_agente(tipos, ventas, 2000, 0, hoy), cerrado=True)["tipo"],
+                         "no_alcanzada")
+
+    def test_tablas_explicadas(self):
+        base = {t["tipo_id"]: t for t in self.c.tipos_base()}
+        migra = self.c.explicar_tipo(base["migra-hfc-tramo"])
+        self.assertEqual(migra["filas"][0], ("Plan menor a S/ 264", "S/ 0.00"))
+        self.assertEqual(migra["filas"][-1], ("Plan desde S/ 484 a más", "S/ 350.00"))
+        hfc = self.c.explicar_tipo(base["alta-porta-hfc"])
+        self.assertEqual(hfc["filas"][-1], ("Plan desde S/ 100 a más", "9 % del plan"))
+        self.assertIn("descuentan", hfc["consideraciones"][-1])
+        plays = self.c.explicar_tipo(base["portabilidad-alta-fija"])
+        self.assertEqual(plays["filas"], [("1 Play", "S/ 4.00"), ("2 Play", "S/ 5.00"), ("3 Play", "S/ 7.00")])
+
+    def test_tramos_en_pantalla_ida_y_vuelta(self):
         try:
             import comisiones_ui as ui
         except Exception as e:  # sin tkinter / customtkinter
             self.skipTest(str(e))
-        t = ui._texto_a_tramos("1; 1; 4; 1 Play\n2;2;5,5\n")
-        self.assertEqual(t, [{"min": 1, "max": 1, "value": 4, "label": "1 Play"}, {"min": 2, "max": 2, "value": 5.5}])
-        self.assertEqual(ui._texto_a_tramos(ui._tramos_a_texto(t)), t)
+        base = {t["tipo_id"]: t for t in self.c.tipos_base()}
+        # % del plan: se editan como enteros (0.04 -> 4) y vuelven a fraccion
+        hfc = base["alta-porta-hfc"]
+        filas = ui.tramos_a_filas(hfc)
+        self.assertEqual(filas[1]["desde"], 1)
+        self.assertAlmostEqual(filas[1]["paga"], 4)
+        tramos = ui.filas_a_tramos(filas, "tierByAmount", "percent")
+        for monto in (0, 10, 19.5, 45, 100, 250):
+            self.assertAlmostEqual(self.c.comision_venta(dict(hfc, tramos=tramos), {"monto_plan": monto}),
+                                   self.c.comision_venta(hfc, {"monto_plan": monto}))
+        # plays con etiqueta
+        plays = ui.filas_a_tramos([{"desde": "2", "paga": "5", "etiqueta": "2 Play"},
+                                   {"desde": "1", "paga": "4"}, {"desde": "3", "paga": "7"}], "tierByQty", "monto")
+        self.assertEqual([t["value"] for t in plays], [4, 5, 7])
+        self.assertEqual(plays[1]["label"], "2 Play")
+        # cumplimiento: 80 % de la meta paga 6 %
+        cump = ui.filas_a_tramos([{"desde": "0", "paga": "0"}, {"desde": "80", "paga": "6"}],
+                                 "tierByMonthlyCumplimiento", "percent")
+        self.assertEqual(cump[1]["min"], 0.8)
+        self.assertAlmostEqual(cump[1]["value"], 0.06)
+        tipo = {"calc_mode": "tierByMonthlyCumplimiento", "tramos": cump, "meta_mensual": 1000}
+        self.assertAlmostEqual(ui.ejemplo_comision(tipo, monto=100, cumplimiento_pct=85), 6)
         with self.assertRaises(ValueError):
-            ui._texto_a_tramos("1; x; 4")
+            ui.filas_a_tramos([{"desde": "x", "paga": "4"}], "tierByAmount", "monto")
+        with self.assertRaises(ValueError):
+            ui.filas_a_tramos([{"desde": "1", "paga": "4"}, {"desde": "1", "paga": "5"}], "tierByAmount", "monto")
 
-    def test_reglas_de_amonestacion_desde_texto(self):
+    def test_reglas_de_amonestacion_en_pantalla(self):
         try:
             import comisiones_ui as ui
         except Exception as e:  # sin tkinter / customtkinter
             self.skipTest(str(e))
         # Se escriben como % de DESCUENTO: 1 amonestacion descuenta la mitad, 2 descuentan todo
-        reglas = ui._texto_a_reglas("1; 50\n2; 100")
+        reglas = ui.filas_a_reglas([("1", "50"), ("2", "100 %")])
         self.assertEqual(reglas, [{"count": 0, "factor": 1}, {"count": 1, "factor": 0.5}, {"count": 2, "factor": 0}])
         self.assertEqual(self.c.factor_amonestacion(1, reglas), 0.5)
-        self.assertEqual(ui._reglas_a_texto(self.c.TRAMOS_AMONESTACION_DEFECTO), "0; 0\n1; 100")
-        self.assertEqual(ui._texto_a_reglas(ui._reglas_a_texto(reglas)), reglas)
+        self.assertEqual(ui.reglas_a_filas(self.c.TRAMOS_AMONESTACION_DEFECTO), [(1, 100)])
+        self.assertEqual(ui.filas_a_reglas(ui.reglas_a_filas(reglas)), reglas)
+        self.assertIn("Con 2 o más: se descuenta el 100 %", ui.explicar_reglas(reglas))
         with self.assertRaises(ValueError):
-            ui._texto_a_reglas("1; 150")
+            ui.filas_a_reglas([("1", "150")])
 
 
 
