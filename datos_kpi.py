@@ -260,6 +260,26 @@ def ranking_periodo(cliente, campana, desde, hasta, direccion=None):
     return out
 
 
+def campana_diaria(cliente, campana, desde, hasta):
+    """Totales de toda la campana por dia y direccion (funcion
+    kpi_campana_diaria): filas con la forma de kpi_diario (fecha, direccion,
+    encuestas, promotores, neutros, detractores, llamadas,
+    segundos_conversacion), para acumular con kpi_calculo como las propias."""
+    if cliente is None or not campana:
+        return []
+    out = []
+    for direccion in kc.DIRECCIONES:
+        r = cliente.rpc("kpi_campana_diaria", {"p_campana": campana, "p_desde": desde.isoformat(),
+                                               "p_hasta": hasta.isoformat(), "p_direccion": direccion}).execute()
+        for f in r.data or []:
+            fila = {"fecha": _a_fecha(f["fecha"]), "direccion": direccion}
+            for c in ("encuestas", "promotores", "neutros", "detractores", "llamadas"):
+                fila[c] = int(f.get(c) or 0)
+            fila["segundos_conversacion"] = int(f.get("segundos") or 0)
+            out.append(fila)
+    return sorted(out, key=lambda f: f["fecha"])
+
+
 def dias_con_datos(cliente, campana, desde, hasta):
     """Fechas con datos cargados de la campana entre desde y hasta (asc)."""
     if cliente is None or not campana:

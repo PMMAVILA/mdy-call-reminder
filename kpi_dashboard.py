@@ -453,6 +453,14 @@ def cargar_datos_agente(ctx, hoy=None, mes=None):
     except Exception:
         dias = []
     res["dias_campana"] = [d for d in dias if d <= hasta] or sorted(set(propios))
+    # Totales diarios de toda la campana (desde el lunes de la semana del dia 1,
+    # para que la primera semana del mes salga completa): banda de campana del
+    # periodo elegido y graficos cuando el asesor no tiene datos propios.
+    try:
+        res["campana_filas"] = datos_kpi.campana_diaria(cli, ctx.campana, kc.inicio_semana(mes_vista),
+                                                        min(hasta, _fin_mes(mes_vista))) if ctx.campana else []
+    except Exception:
+        res["campana_filas"] = []
     return res
 
 
@@ -563,17 +571,23 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
                            "supervisor cargue el reporte del día.")
         return
     desde, hasta = _periodo_rango(periodo, ref)
+    cfilas = [f for f in res.get("campana_filas", []) if direccion is None or f["direccion"] == direccion]
+    propio_periodo = kc.acumular(kc.filtrar_periodo(filas, desde, min(hasta, ref)))
+    # Sin datos propios en el mes, las tarjetas y graficos muestran la campana.
+    de_campana = sin_datos and bool(cfilas)
+    if de_campana:
+        filas = cfilas
     act = kc.acumular(kc.filtrar_periodo(filas, desde, min(hasta, ref)))
     mes = kc.acumular(kc.filtrar_periodo(filas, kc.inicio_mes(ref), ref))
-    obj_t, obj_m = res["objetivos"].para(res["usuario"], ref)
+    obj_t, obj_m = res["objetivos"].para("" if de_campana else res["usuario"], ref)
     proy = None
-    if periodo == "semana":
+    if periodo == "semana" and not de_campana:
         proy = kc.proyeccion_semana(kc.filtrar_periodo(filas, desde, ref),
                                     kc.filtrar_periodo(filas, kc.inicio_mes(ref), ref), ref)
     mio = res["mio"]
     sub = {"dia": f"Día {ref:%d/%m}", "semana": f"Semana del {desde:%d/%m} al {hasta:%d/%m}",
            "mes": f"{['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'][ref.month-1]} {ref.year}"}[periodo]
-    lbl_titulo.configure(text=sub if not sin_datos else f"Ranking de {_nombre_mes(ref)}")
+    lbl_titulo.configure(text=sub)
     lbl_sub.configure(text=f"MI DESEMPEÑO · DATOS AL {ref:%d/%m/%Y}" + (f" · {direccion.upper()}S" if direccion else ""))
     if sin_datos:
         _relato(cont, ctx, f"Todavía no tienes notas ni llamadas cargadas en {_nombre_mes(ref).lower()}. "
@@ -583,10 +597,11 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
         _relato(cont, ctx, kpi_relatos.relato_agente(periodo, act, obj_t, obj_m, proy,
                                                      mio["puesto"] if mio else None,
                                                      mio.get("puesto_semana_anterior") if mio else None))
-    _pintar_resultado_campana(ctx, cont, res, ref,
-                              kc.acumular(kc.filtrar_periodo(res["filas"], kc.inicio_mes(ref), ref)))
+    if not de_campana:
+        _pintar_resultado_campana(ctx, cont, res, ref, propio_periodo, cfilas, periodo, desde, hasta)
 
-    if not sin_datos:
+    if not sin_datos or de_campana:
+        quien = " de la campaña" if de_campana else ""
         fila_kpi = tk.Frame(cont, bg=C["bg"])
         fila_kpi.pack(fill="x", padx=18)
         fila_kpi.columnconfigure((0, 1), weight=1, uniform="kpi")
@@ -596,7 +611,7 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
         t.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
         cab = tk.Frame(t, bg=C["card"])
         cab.pack(fill="x", padx=14, pady=(12, 4))
-        _lbl(cab, "TNPS", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+        _lbl(cab, "TNPS" + quien, ctx, ("Archivo ExtraBold", 13)).pack(side="left")
         _lbl(cab, f"Objetivo {kc.formato_tnps(obj_t)}" if obj_t is not None else "Sin objetivo",
              ctx, ctx.F["label"], C["text_dim"]).pack(side="right")
         nums = tk.Frame(t, bg=C["card"])
@@ -622,7 +637,7 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
         m.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
         cab = tk.Frame(m, bg=C["card"])
         cab.pack(fill="x", padx=14, pady=(12, 4))
-        _lbl(cab, "TMG", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+        _lbl(cab, "TMG" + quien, ctx, ("Archivo ExtraBold", 13)).pack(side="left")
         _lbl(cab, (f"Objetivo {kc.formato_hms(obj_m)} · menos es mejor") if obj_m is not None else "Sin objetivo",
              ctx, ctx.F["label"], C["text_dim"]).pack(side="right")
         nums = tk.Frame(m, bg=C["card"])
@@ -741,12 +756,18 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     pintar_vitrina(ctx, v, res["vitrina"])
 
 
-def _pintar_resultado_campana(ctx, cont, res, ref, mes_propio):
-    """Banda con el TNPS y TMG de toda la campana en el mes (del ranking
-    publicado) frente al objetivo, y la comparacion con el propio agente:
-    que todo el equipo sepa como va la campana."""
+def _pintar_resultado_campana(ctx, cont, res, ref, propio, cfilas=None, periodo="mes", desde=None, hasta=None):
+    """Banda con el TNPS y TMG de toda la campana en el periodo elegido (dia,
+    semana o mes) frente al objetivo, y la comparacion con el propio agente
+    en ese mismo periodo: que todo el equipo sepa como va la campana. Sin los
+    totales diarios de la campana, usa el ranking publicado del mes."""
     C = ctx.C
-    cres = res.get("campana_res")
+    if cfilas:
+        fs = kc.filtrar_periodo(cfilas, desde, min(hasta, ref))
+        cres = dict(kc.acumular(fs), corte=max((f["fecha"] for f in fs), default=None))
+    else:
+        periodo = "mes"
+        cres = res.get("campana_res")
     if not cres or (cres["tnps"] is None and cres["tmg"] is None):
         return
     obj_t, obj_m = res["objetivos"].para("", ref)
@@ -756,8 +777,11 @@ def _pintar_resultado_campana(ctx, cont, res, ref, mes_propio):
     izq = tk.Frame(fila, bg=C["card"])
     izq.pack(side="left", fill="x", expand=True)
     corte = cres.get("corte")
-    _etiqueta_seccion(izq, f"Resultado de toda la campaña · {_nombre_mes(ref)}"
-                      + (f" · al {corte:%d/%m}" if hasattr(corte, "day") else ""), ctx).pack(anchor="w")
+    cuando = {"dia": f"día {ref:%d/%m}", "semana": f"semana del {desde:%d/%m}" if desde else "semana",
+              "mes": _nombre_mes(ref)}[periodo]
+    _etiqueta_seccion(izq, f"Resultado de toda la campaña · {cuando}"
+                      + (f" · al {corte:%d/%m}" if hasattr(corte, "day") and periodo != "dia" else ""),
+                      ctx).pack(anchor="w")
     frases = []
     if cres["tnps"] is not None and obj_t is not None:
         d = cres["tnps"] - obj_t
@@ -767,11 +791,12 @@ def _pintar_resultado_campana(ctx, cont, res, ref, mes_propio):
         frases.append(f"TMG {int(round(abs(d)))} s {'sobre' if d > 0 else 'dentro del'} objetivo")
     texto = " · ".join(frases) or "Sin objetivo de campaña cargado."
     tu = []
-    if mes_propio["tnps"] is not None and cres["tnps"] is not None:
-        tu.append(f"tu TNPS {'suma' if mes_propio['tnps'] >= cres['tnps'] else 'resta'} al de la campaña")
-    if mes_propio["tmg"] is not None and cres["tmg"] is not None:
-        tu.append(f"tu TMG {'ayuda a bajar' if mes_propio['tmg'] <= cres['tmg'] else 'sube'} el de la campaña")
-    _lbl(izq, texto + (f". Este mes {' y '.join(tu)}." if tu else ""), ctx, ctx.F["label"], C["text_dim"],
+    if propio["tnps"] is not None and cres["tnps"] is not None:
+        tu.append(f"tu TNPS {'suma' if propio['tnps'] >= cres['tnps'] else 'resta'} al de la campaña")
+    if propio["tmg"] is not None and cres["tmg"] is not None:
+        tu.append(f"tu TMG {'ayuda a bajar' if propio['tmg'] <= cres['tmg'] else 'sube'} el de la campaña")
+    en = {"dia": "Este día", "semana": "Esta semana", "mes": "Este mes"}[periodo]
+    _lbl(izq, texto + (f". {en} {' y '.join(tu)}." if tu else ""), ctx, ctx.F["label"], C["text_dim"],
          wraplength=520, justify="left").pack(anchor="w")
     der = tk.Frame(fila, bg=C["card"])
     der.pack(side="right")
