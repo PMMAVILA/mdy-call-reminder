@@ -371,7 +371,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-14.45 (avisos al agente en el escritorio y exportar a Excel comisiones y ranking)"
+APP_BUILD = "2026-10-14.46 (bitacora: el nombre del cliente ahora se guarda, se ve y se edita)"
 
 
 SCOPES = [
@@ -503,8 +503,7 @@ def guardar_config(cfg):
 
 def agregar_bloque_bitacora(sn_llamada, customer_id, cliente, motivo, notas, remedio,
                             worksheet_bitacora=None, usuario="", nombre_agente=""):
-    """'cliente' aca es el NOMBRE del cliente que dio un formulario viejo
-    (nunca se guarda en ninguna columna, ni antes en Sheets ni ahora) - no
+    """'cliente' aca es el NOMBRE del cliente (columna bitacora.cliente) - no
     confundir con el cliente de Supabase, que es 'worksheet_bitacora'."""
     if worksheet_bitacora is None:
         log_evento("BITACORA: worksheet_bitacora es None (sin conexion).")
@@ -526,6 +525,7 @@ def _traducir_bitacora_a_sheets(r):
         "Notas de la llamada": r.get("notas", ""),
         "solucion": r.get("solucion", ""),
         "Customer ID": r.get("customer_id", ""),
+        "Cliente": r.get("cliente") or "",
         "_fila": r.get("_fila", r.get("id")),
     }
 
@@ -551,12 +551,12 @@ def listar_bitacora_todos(worksheet, fecha=None, usuario=None, sn_llamada=None, 
 
 
 def actualizar_registro_bitacora(worksheet, fila, motivo=None, notas=None,
-                                 remedio=None, sn_llamada=None, customer_id=None):
+                                 remedio=None, sn_llamada=None, customer_id=None, cliente=None):
     if worksheet is None or fila is None:
         return False
     return _datos_supabase.actualizar_registro_bitacora(worksheet, fila, motivo=motivo, notas=notas,
                                                          remedio=remedio, sn_llamada=sn_llamada,
-                                                         customer_id=customer_id)
+                                                         customer_id=customer_id, nombre_cliente=cliente)
 
 # =====================================================
 # CONEXION GOOGLE SHEETS
@@ -6526,11 +6526,11 @@ class MDYCallReminderApp:
         style.configure("Bitacora.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
                         font=FONT_LABEL_BOLD, relief="flat")
         style.map("Bitacora.Treeview", background=[("selected", COLORS["card_selected"])])
-        cols = ("guardado", "modificado", "llamante", "customer_id", "motivo", "notas", "solucion")
+        cols = ("guardado", "modificado", "llamante", "customer_id", "cliente", "motivo", "notas", "solucion")
         encabezados = {"guardado": "Fecha y hora de guardado", "modificado": "Última modificación",
-                       "llamante": "SN de llamada", "customer_id": "Customer ID", "motivo": "Motivo de llamada",
-                       "notas": "Notas de la llamada", "solucion": "solución"}
-        anchos = {"guardado": 140, "modificado": 140, "llamante": 100, "customer_id": 100,
+                       "llamante": "SN de llamada", "customer_id": "Customer ID", "cliente": "Cliente",
+                       "motivo": "Motivo de llamada", "notas": "Notas de la llamada", "solucion": "solución"}
+        anchos = {"guardado": 140, "modificado": 140, "llamante": 100, "customer_id": 100, "cliente": 130,
                   "motivo": 140, "notas": 180, "solucion": 140}
         tabla_frame = tk.Frame(win, bg=COLORS["bg"])
         tabla_frame.pack(fill="both", expand=True, padx=18)
@@ -6567,6 +6567,7 @@ class MDYCallReminderApp:
                     registro.get("Fecha de ultima modificacion", ""),
                     registro.get("SN de llamada", ""),
                     registro.get("Customer ID", ""),
+                    registro.get("Cliente", ""),
                     registro.get("Motivo de llamada", ""),
                     registro.get("Notas de la llamada", ""),
                     registro.get("solucion", "")))
@@ -6593,7 +6594,7 @@ class MDYCallReminderApp:
             dlg = tk.Toplevel(win)
             dlg.title("Editar registro de bitácora")
             dlg.configure(bg=COLORS["bg"])
-            configurar_ventana(dlg, 420, 620, ancho_min=360, alto_min=500, centrar_en=win)
+            configurar_ventana(dlg, 420, 680, ancho_min=360, alto_min=500, centrar_en=win)
             dlg.grab_set()
             dlg.transient(win)
             card = tk.Frame(dlg, bg=COLORS["card"], padx=20, pady=18)
@@ -6618,13 +6619,14 @@ class MDYCallReminderApp:
                 return t
             e_llamante = campo_simple("SN de llamada", registro.get("SN de llamada", ""))
             e_customer_id = campo_simple("Customer ID", registro.get("Customer ID", ""))
+            e_cliente = campo_simple("Cliente", registro.get("Cliente", ""))
             e_motivo = campo_simple("Motivo de llamada", registro.get("Motivo de llamada", ""))
             t_notas = campo_multilinea("Notas de la llamada", registro.get("Notas de la llamada", ""), alto=4)
             t_solucion = campo_multilinea("solucion", registro.get("solucion", ""), alto=3)
             def guardar_edicion():
                 ok = actualizar_registro_bitacora(self.worksheet_bitacora, registro["_fila"],
                                                   sn_llamada=e_llamante.get(), customer_id=e_customer_id.get(),
-                                                  motivo=e_motivo.get(),
+                                                  cliente=e_cliente.get(), motivo=e_motivo.get(),
                                                   notas=t_notas.get("1.0", "end").strip(),
                                                   remedio=t_solucion.get("1.0", "end").strip())
                 if ok:
@@ -8518,12 +8520,13 @@ class MDYCallReminderApp:
         style.configure("BitacoraSup.Treeview.Heading", background=COLORS["bg_header"], foreground=COLORS["text"],
                         font=FONT_LABEL_BOLD, relief="flat")
         style.map("BitacoraSup.Treeview", background=[("selected", COLORS["card_selected"])])
-        cols = ("usuario", "guardado", "modificado", "llamante", "customer_id", "motivo", "notas", "solucion")
+        cols = ("usuario", "guardado", "modificado", "llamante", "customer_id", "cliente", "motivo", "notas",
+                "solucion")
         encabezados = {"usuario": "Usuario", "guardado": "Fecha de guardado", "modificado": "Ult. modificación",
-                       "llamante": "SN de llamada", "customer_id": "Customer ID",
+                       "llamante": "SN de llamada", "customer_id": "Customer ID", "cliente": "Cliente",
                        "motivo": "Motivo", "notas": "Notas", "solucion": "solución"}
         anchos = {"usuario": 90, "guardado": 130, "modificado": 130, "llamante": 100, "customer_id": 90,
-                  "motivo": 130, "notas": 170, "solucion": 130}
+                  "cliente": 120, "motivo": 130, "notas": 170, "solucion": 130}
         tabla_frame = tk.Frame(win, bg=COLORS["bg"])
         tabla_frame.pack(fill="both", expand=True, padx=18)
         tabla = ttk.Treeview(tabla_frame, columns=cols, show="headings", style="BitacoraSup.Treeview", height=14)
@@ -8555,7 +8558,7 @@ class MDYCallReminderApp:
                 tabla.insert("", "end", values=(
                     r.get("Usuario", ""), r.get("Fecha y hora de guardado", ""),
                     r.get("Fecha de ultima modificacion", ""), r.get("SN de llamada", ""),
-                    r.get("Customer ID", ""),
+                    r.get("Customer ID", ""), r.get("Cliente", ""),
                     r.get("Motivo de llamada", ""), r.get("Notas de la llamada", ""),
                     r.get("solucion", "")))
             if not registros:
