@@ -54,3 +54,6 @@ grant select, insert, update, delete on public.agentes, public.campanas, public.
 revoke select on public.agentes from authenticated;
 grant select (usuario, nombre_agente, campana, fecha_alta, debe_cambiar_clave, rol,
               campanas_asignadas, activo) on public.agentes to authenticated;
+
+-- Aplicado en produccion el 2026-10-14. Ajuste posterior del linter:
+alter function mdy_priv.email_de(text) set search_path = '';
