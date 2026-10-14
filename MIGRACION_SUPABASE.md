@@ -2,6 +2,58 @@
 
 Este documento vive en su propia rama (`migracion-supabase`) para no tocar la rama de trabajo actual sobre Sheets. La idea es que el trabajo de migración avance acá, en paralelo, sin arriesgar lo que ya está en producción.
 
+## Seguridad (2026-10-14) - login con Supabase Auth y RLS
+
+**Reemplaza la decisión anterior de dejar RLS apagado** (secciones de abajo). Supabase avisó (`rls_disabled_in_public`, nivel crítico) que con la clave `anon` que va dentro del instalador cualquiera podía leer, modificar o borrar todas las tablas, incluidos los hashes de las claves (SHA-256 sin sal).
+
+**Cómo queda:**
+- **Cuentas de Supabase Auth:** cada usuario de `agentes` tiene una. Las crea y mantiene un trigger (`mdy_priv.sincronizar_auth`).
+  - Email: `<usuario>@mdycallreminder.app`. No se envían correos.
+  - Password: el mismo `hash_password(clave)` de siempre, así nadie tuvo que cambiar su clave.
+  - Cambios de clave, altas y bajas (`activo=false` → bloqueado) se reflejan solos.
+- **Login del app:** la clave se valida en Supabase Auth (`datos_supabase.iniciar_sesion`). Con la sesión iniciada, cada pedido lleva el token del usuario. El acceso de Ejecutivo/Master en la PC de un agente se valida con un cliente aparte y, mientras el panel está abierto, la base atiende como ese Ejecutivo.
+- **Reglas por rol y campaña (RLS):** están en `supabase/migrations/20261014_seguridad_2_politicas.sql` y copian las del app:
+  - Agente: solo lo suyo.
+  - Supervisor: su campaña.
+  - Ejecutivo: sus campañas asignadas, o todas si no tiene asignadas.
+  - Master: todo.
+
+  Un trigger impide subirse de rol o cambiarse de campaña. Nadie puede leer `contrasena_hash` desde el app.
+
+**Despliegue en 2 pasos:**
+1. **Hecho:** cuentas de Auth, triggers y políticas creadas, con RLS todavía apagado. Las builds viejas siguen funcionando.
+2. **Hecho el 2026-10-14:** se activó con la build `2026-10-14.36` instalada en la PC de pruebas. Antes de eso, la condición era que todas las PCs tuvieran la build `2026-10-14.35` o posterior: aplicar `supabase/migrations/20261014_seguridad_3_activar.sql`. Activa RLS y quita todo acceso a `anon`. Desde ahí, las builds viejas ya no entran.
+
+**La web móvil (`BDMDY/call-reminder-web`, en Vercel)** usa la misma base y sus tablas `push_subs` y `push_notificados`. Es un backend que valida usuario y campaña en su propio código y nunca expone la clave al navegador. Antes del paso 2, su variable `SUPABASE_KEY` en Vercel tiene que pasar de la clave `anon` a la `service_role`: la legacy, en formato JWT, porque `supabase==2.9.1` rechaza las claves nuevas `sb_secret_...`. La parte 3 activa RLS también en las tablas push, sin políticas: solo las alcanza la web con `service_role`.
+
+## Fix (2026-10-05) - consultas cortadas en 1000 filas
+
+**Bug:** la API de Supabase (PostgREST) devuelve como máximo **1000 filas por pedido** (opción "Max rows" por defecto), sin avisar que cortó. Todas las `listar_*` de `datos_supabase.py` hacían un solo `.execute()` y recién después filtraban fecha/campaña en Python, así que con más de 1000 filas en la tabla los reportes (TME/eventos, bitácora, agenda) salían **incompletos en silencio**, y el filtro por fecha se aplicaba sobre un recorte arbitrario. `eventos` ya tenía 990 filas con un solo usuario de prueba.
+
+**Arreglo** (solo `datos_supabase.py`, mismas firmas y mismo resultado para la app):
+- `_traer_todas()` pagina de a 1000 con orden fijo por clave primaria hasta traer todo.
+- Los filtros de fecha (`gte`/`lt` del día), campaña (`ilike` amplio) y SN de llamada se mandan al servidor para descargar solo lo necesario (ahorra transferencia del plan). Los filtros en Python se mantienen después como red de seguridad, así que el resultado es idéntico al de antes.
+- `_traer_todas_con_respaldo()`: si el servidor rechaza un filtro (ej. un nombre de campaña con caracteres raros), repite la consulta sin filtros del servidor en vez de devolver una lista vacía.
+
+## Ajustes de consumo (2026-10-05) - pensado para 150 usuarios en plan Free
+
+Objetivo: bajar la transferencia mensual (egress) de ~50-250 GB a ~4-5 GB con 135 agentes + 15 supervisores.
+
+| Qué | Antes | Ahora |
+|---|---|---|
+| Latido de agente (`_latido_estado_en_vivo`) | cada 20s | cada 60s (`INTERVALO_LATIDO_MS`); umbral de "conectado" 60s → 120s (`UMBRAL_LATIDO_SEG`) |
+| Config remota, agente (`_verificar_config_remota`) | sondeo cada 25s | al iniciar sesión y cada 5 min (`INTERVALO_CONFIG_REMOTA_MS`) |
+| Config remota, supervisor | 1 petición por agente, sin límite | 1 sola petición para todos (`enviar_config_remota_lote`), máximo 10 envíos por minuto por supervisor (`MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO`) |
+| Mutes del supervisor (cada 7s) | todos los agentes | solo `en_mute = true` con latido de los últimos 120s (casi siempre vacío) |
+| Agenda del supervisor (inicio cada 60s, cumplimiento) | toda la historia de la campaña en cada refresco | ventana (inicio del mes o de la semana) la primera vez; después **solo lo que cambió** |
+| Agenda del agente (cada 15 min) | toda su historia | desde el mes anterior + los no notificados al iniciar sesión; después solo lo que cambió; meses más viejos se cargan al navegar el calendario |
+
+**Sincronización incremental de agenda** - migraciones `agenda_columnas_sincronizacion`, `agenda_funcion_actualizado`, `agenda_trigger_actualizado`, `agenda_indice_actualizado_en`:
+- `agenda.actualizado_en` (timestamptz): la pone el trigger `agenda_actualizado` con `now()` en cada INSERT/UPDATE - reloj del servidor, no de cada PC.
+- `agenda.usuario_anterior`: el mismo trigger guarda el dueño previo al reasignar, para que el agente que pierde el recordatorio lo saque de su cache en la consulta incremental.
+- La app pide `actualizado_en > cursor - 10s` (`MARGEN_SINCRONIZACION_AGENDA`, por transacciones que confirman con una marca un poco anterior; repetir filas no hace daño, se pisan por id).
+- Las acciones del supervisor (crear, reasignar, atender) ya no tiran el cache entero: `_invalidar_agenda_todos()` fuerza una consulta incremental.
+
 ## 0. CORTE COMPLETO (2026-09-16) - Google Sheets desconectado del todo
 
 Después de confirmar los 7 dominios con doble escritura en producción real, se pidió explícitamente cortar Sheets del todo (lecturas Y escrituras), no solo las lecturas como sugería el plan original paso a paso de la sección 4. Ya está hecho en esta rama.

@@ -97,6 +97,22 @@ except Exception:
 # traceback feo si falta algo, no porque el resto de la app siga andando
 # sin esto.
 try:
+    import kpi_dashboard as _kpi_dashboard
+except Exception:
+    _kpi_dashboard = None
+try:
+    import kpi_avisos as _kpi_avisos
+except Exception:
+    _kpi_avisos = None
+try:
+    import comisiones_ui as _comisiones_ui
+except Exception:
+    _comisiones_ui = None
+try:
+    import carga_usuarios as _carga_usuarios
+except Exception:
+    _carga_usuarios = None
+try:
     import datos_supabase as _datos_supabase
     DATOS_SUPABASE_DISPONIBLE = True
 except Exception:
@@ -352,7 +368,10 @@ APP_NAME = "MDYCallReminder"
 # se sube a mano en cada cambio relevante. Unico proposito: poder confirmar
 # de un vistazo, sin ambiguedad, si un .exe instalado en una PC realmente
 # trae un fix puntual, en vez de asumirlo por fecha/hora de compilacion.
-APP_BUILD = "2026-09-16.31 (migracion-supabase: CORTE COMPLETO - Google Sheets desconectado del todo)"
+# Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
+# del ecualizador), aunque la conexion termine antes.
+DURACION_MINIMA_CARGA_SEG = 2.6
+APP_BUILD = "2026-10-14.45 (avisos al agente en el escritorio y exportar a Excel comisiones y ranking)"
 
 
 SCOPES = [
@@ -1237,6 +1256,8 @@ _GLIFOS_ICONOS = {
     "phone": "", "settings": "", "chart": "", "user": "",
     "plus": "", "clock": "", "lock": "", "refresh": "",
     "expandir": "", "minimize": "",
+    # Modulo de desempeno (TNPS/TMG) y comisiones
+    "trophy": "\ueb45", "wallet": "\ueb75", "upload": "\uec91", "flame": "\uec2c",
 }
 
 
@@ -2773,6 +2794,7 @@ def _traducir_recordatorio_a_sheets(r):
         "Asignado por": r.get("asignado_por", ""),
         "_fila": r.get("_fila", r.get("id")),
         "_fecha_dt": r.get("_fecha_dt"),
+        "_actualizado_en": r.get("_actualizado_en"),
     }
 
 
@@ -2792,14 +2814,48 @@ def crear_recordatorio(worksheet, usuario, nombre_agente, tipo_seguimiento,
                                               prioridad=prioridad, asignado_por=asignado_por)
 
 
-def listar_recordatorios_usuario(worksheet, usuario):
+def listar_recordatorios_usuario(worksheet, usuario, **filtros):
+    """filtros: desde/hasta/incluir_sin_notificar/lanzar_error, ver
+    datos_supabase.listar_recordatorios_usuario."""
     if worksheet is None:
         return []
-    registros = _datos_supabase.listar_recordatorios_usuario(worksheet, usuario)
+    registros = _datos_supabase.listar_recordatorios_usuario(worksheet, usuario, **filtros)
     return [_traducir_recordatorio_a_sheets(r) for r in registros]
 
 
-def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None, usuarios_permitidos=None):
+def listar_recordatorios_cambiados(worksheet, desde_actualizado, usuario=None, usuarios_permitidos=None):
+    """Sincronizacion incremental de agenda (ver
+    datos_supabase.listar_recordatorios_cambiados). Lanza la excepcion si
+    falla, para no confundir 'sin cambios' con 'error de red'."""
+    if worksheet is None:
+        return []
+    registros = _datos_supabase.listar_recordatorios_cambiados(worksheet, desde_actualizado,
+                                                               usuario=usuario,
+                                                               usuarios_permitidos=usuarios_permitidos)
+    return [_traducir_recordatorio_a_sheets(r) for r in registros]
+
+
+# Margen al pedir cambios incrementales: actualizado_en lo fija now() al
+# inicio de cada transaccion, asi que una escritura que confirma unos
+# instantes despues de otra puede quedar con una marca un poco anterior.
+# Se vuelve a pedir esta ventana; repetir filas no hace dano (se pisan por id).
+MARGEN_SINCRONIZACION_AGENDA = timedelta(seconds=10)
+
+
+def _cursor_agenda(registros, cursor_anterior=None):
+    """Mayor _actualizado_en visto (o el anterior si no llego nada nuevo)."""
+    marcas = [r.get("_actualizado_en") for r in registros if r.get("_actualizado_en")]
+    if cursor_anterior is not None:
+        marcas.append(cursor_anterior)
+    return max(marcas) if marcas else None
+
+
+def _ordenar_agenda(registros):
+    return sorted(registros, key=lambda r: r.get("_fecha_dt") or datetime.max)
+
+
+def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None, usuarios_permitidos=None,
+                               desde=None, lanzar_error=False):
     """Lista recordatorios de TODOS los agentes (para supervisor).
     usuarios_permitidos: si se pasa (set/lista de nombres de usuario), solo se
     devuelven recordatorios de esos usuarios - la agenda no tiene columna
@@ -2809,7 +2865,8 @@ def listar_recordatorios_todos(worksheet, fecha=None, usuario=None, status=None,
         return []
     registros = _datos_supabase.listar_recordatorios_todos(worksheet, fecha=fecha, usuario=usuario,
                                                             status=status,
-                                                            usuarios_permitidos=usuarios_permitidos)
+                                                            usuarios_permitidos=usuarios_permitidos,
+                                                            desde=desde, lanzar_error=lanzar_error)
     return [_traducir_recordatorio_a_sheets(r) for r in registros]
 
 
@@ -2880,9 +2937,10 @@ ESTADO_EN_VIVO_HEADERS = ["Usuario", "Nombre del agente", "Campana", "En mute",
 # Umbral de "conectado ahora": si el ultimo latido de un agente es mas viejo
 # que esto, se asume que cerro la app (o crasheo) y se ignora su fila de
 # ESTADO_EN_VIVO aunque diga "En mute=Si" - evita agentes fantasma muteados
-# para siempre por una fila que quedo sin actualizar. 3x el intervalo de
-# latido (ver _latido_estado_en_vivo) para tolerar jitter normal.
-UMBRAL_LATIDO_SEG = 60
+# para siempre por una fila que quedo sin actualizar. 2x el intervalo de
+# latido (ver _latido_estado_en_vivo) para tolerar un latido perdido.
+INTERVALO_LATIDO_MS = 60000
+UMBRAL_LATIDO_SEG = 120
 
 
 def _fecha_supabase_a_texto_sheets(valor):
@@ -2926,10 +2984,12 @@ def _traducir_estado_en_vivo_a_sheets(r):
     }
 
 
-def listar_estado_en_vivo(worksheet, campana=None):
+def listar_estado_en_vivo(worksheet, campana=None, solo_en_mute=False, latido_desde=None):
     if worksheet is None:
         return []
-    registros = _datos_supabase.listar_estado_en_vivo(worksheet, campana=campana)
+    registros = _datos_supabase.listar_estado_en_vivo(worksheet, campana=campana,
+                                                      solo_en_mute=solo_en_mute,
+                                                      latido_desde=latido_desde)
     return [_traducir_estado_en_vivo_a_sheets(r) for r in registros]
 
 
@@ -2954,6 +3014,25 @@ def enviar_config_remota(worksheet, usuario, config_parcial):
     if worksheet is None:
         return False
     return _datos_supabase.enviar_config_remota(worksheet, usuario, config_parcial)
+
+
+def enviar_config_remota_lote(worksheet, usuarios, config_parcial):
+    """Envia la misma configuracion a varios agentes en una sola peticion.
+    Devuelve cuantos se enviaron."""
+    if worksheet is None:
+        return 0
+    return _datos_supabase.enviar_config_remota_lote(worksheet, usuarios, config_parcial)
+
+
+# Configuracion remota: el agente revisa al iniciar sesion y despues cada
+# 5 minutos (antes cada 25s - era ~40% de las consultas de toda la app).
+INTERVALO_CONFIG_REMOTA_MS = 300000
+# Agente: cada cuanto se refresca su resumen de TNPS/TMG (rachas, puesto,
+# medallas) para tomar los cortes que el supervisor carga durante el dia y
+# mostrarle los avisos (racha en riesgo, subio de puesto, medalla nueva).
+INTERVALO_RESUMEN_KPI_MS = 15 * 60 * 1000
+# Tope de envios de configuracion remota por supervisor/lider.
+MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO = 10
 
 
 def obtener_config_remota_pendiente(worksheet, usuario):
@@ -3100,6 +3179,10 @@ class MDYCallReminderApp:
         self.worksheet_estado_en_vivo = None
         self.worksheet_config_remota = None
         self._cache_agenda_todos = {}  # por campana: {clave: {"datos":..., "ts":...}}
+        # Varias pantallas leen la agenda de supervisor desde hilos en paralelo
+        # (ej. Cumplimiento lanza 3 a la vez): el candado evita descargas
+        # duplicadas y que dos hilos mezclen cambios sobre el mismo cache.
+        self._lock_agenda_todos = threading.Lock()
         self._conectando_sheets = True
         self.usuario = ""
         self.nombre_agente = ""
@@ -3308,7 +3391,7 @@ class MDYCallReminderApp:
                                              highlightthickness=0)
         self._canvas_barra_carga.pack(pady=(22, 10))
 
-        tk.Label(cont, text="Conectando con Google Sheets y micrófono...", bg=COLORS["jade_dark"],
+        tk.Label(cont, text="Conectando con la base de datos y micrófono...", bg=COLORS["jade_dark"],
                  fg="#8FBFA4", font=("Archivo", 8)).pack()
         tk.Frame(cont, bg=COLORS["jade_dark"]).pack(expand=True)
 
@@ -3430,8 +3513,21 @@ class MDYCallReminderApp:
                 self.worksheet_agenda = ws_agenda
                 self._conectando_sheets = False
                 if getattr(self, "_carga_activa", False):
-                    self._detener_animacion_carga()
-                    self._construir_pantalla_login()
+                    # Con Supabase la conexion tarda ~0.3 s (con Sheets eran
+                    # varios segundos): pasar al login apenas termina cortaba
+                    # la animacion de inicio a los pocos cuadros. Se deja
+                    # correr al menos DURACION_MINIMA_CARGA_SEG (2 ciclos
+                    # completos del ecualizador) y recien ahi se cambia.
+                    restante = DURACION_MINIMA_CARGA_SEG - (time.time() - self._carga_t0)
+                    def _pasar_al_login():
+                        if getattr(self, "_carga_activa", False):
+                            self._detener_animacion_carga()
+                            self._construir_pantalla_login()
+                        actualizar_estado()
+                    self.root.after(max(0, int(restante * 1000)), _pasar_al_login)
+                else:
+                    actualizar_estado()
+            def actualizar_estado():
                 fallidas = []
                 if ws_agentes is None: fallidas.append("agentes")
                 if ws is None: fallidas.append("eventos")
@@ -3580,8 +3676,19 @@ class MDYCallReminderApp:
         if self.worksheet_agentes is None:
             messagebox.showerror("Sin conexión", "No se pudo conectar con la hoja de agentes.")
             return
+        # La clave se valida en Supabase Auth (el hash ya no se puede leer
+        # desde el app); con la sesion iniciada, la base aplica las reglas de
+        # acceso del rol y la campana de este usuario.
+        ok, motivo = _datos_supabase.iniciar_sesion(self.worksheet_agentes, usuario, password)
+        if not ok:
+            if motivo == "credenciales":
+                messagebox.showerror("Acceso denegado", "Usuario o contraseña incorrectos.")
+            else:
+                messagebox.showerror("Sin conexión", f"No se pudo validar el acceso:\n{motivo[:200]}")
+            return
         fila, registro = buscar_agente(self.worksheet_agentes, usuario)
-        if registro is None or hash_password(password) != str(registro.get("Contrasena", "")):
+        if registro is None:
+            _datos_supabase.cerrar_sesion(self.worksheet_agentes)
             messagebox.showerror("Acceso denegado", "Usuario o contraseña incorrectos.")
             return
         self.usuario = registro.get("Usuario", usuario)
@@ -3593,6 +3700,7 @@ class MDYCallReminderApp:
         if clave_pendiente_de_cambio(registro):
             nueva_clave = self._solicitar_cambio_clave_obligatorio()
             if not nueva_clave:
+                _datos_supabase.cerrar_sesion(self.worksheet_agentes)
                 return
             actualizar_agente(self.worksheet_agentes, fila, password_plano=nueva_clave, debe_cambiar="No")
             messagebox.showinfo("Contraseña actualizada", "Tu nueva contraseña fue guardada correctamente.")
@@ -3688,6 +3796,10 @@ class MDYCallReminderApp:
         _btn_rail("chart", self.abrir_mi_bitacora)
         _btn_rail("calendar", self._refrescar_agenda_desde_sheet)
         _btn_rail("clock", self.abrir_registro_esperas)
+        if _kpi_dashboard is not None:
+            _btn_rail("trophy", self.abrir_mi_desempeno)
+        if _comisiones_ui is not None:
+            _btn_rail("wallet", lambda: _comisiones_ui.abrir_mis_comisiones(self._contexto_kpi()))
         # Acceso directo del agente a SU parte de la configuracion (solo
         # sensibilidad de voz), sin pedir credenciales de administrador -
         # a diferencia del icono "settings" de mas abajo, que sigue
@@ -3723,6 +3835,10 @@ class MDYCallReminderApp:
             header, "Escuchando", COLORS["bg_header"], COLORS["accent_dark"],
             COLORS["accent_dim"], borde=COLORS["accent"], font=("Archivo SemiBold", 9), ancho=150)
         self.pill_estado_header.pack(side="left", pady=11)
+        # Etiquetas de racha TNPS/TMG y puesto (modulo de desempeno): se
+        # pintan cuando terminan de cargar los datos (ver _cargar_resumen_kpi).
+        self._frame_etiquetas_kpi = tk.Frame(header, bg=COLORS["bg_header"])
+        self._frame_etiquetas_kpi.pack(side="left", padx=(12, 0), pady=11)
         lado_der = tk.Frame(header, bg=COLORS["bg_header"])
         lado_der.pack(side="right", padx=14)
         iniciales = (self.nombre_agente or self.usuario or "A").strip()[:1].upper()
@@ -4012,6 +4128,19 @@ class MDYCallReminderApp:
         self.frame_anillos_cumplimiento = tk.Frame(cuerpo_cumpl, bg=COLORS["card"])
         self.frame_anillos_cumplimiento.pack(fill="x", padx=6, pady=(0, 6))
 
+        # Mis rachas (modulo de desempeno): ocupa el espacio libre bajo
+        # Cumplimiento; no reemplaza nada de la columna.
+        self._frame_mis_rachas = None
+        if _kpi_dashboard is not None:
+            tk.Frame(col3, bg=COLORS["border"], height=1).pack(fill="x", padx=12, pady=(6, 0))
+            _cab_rachas, cuerpo_rachas, _lbl_rachas = _seccion_colapsable(col3, "flame", "Mis rachas", abierta=True)
+            self._frame_mis_rachas = tk.Frame(cuerpo_rachas, bg=COLORS["card"])
+            self._frame_mis_rachas.pack(fill="x", padx=2, pady=(0, 6))
+            tk.Label(self._frame_mis_rachas, text="Cargando...", bg=COLORS["card"], fg=COLORS["text_muted"],
+                     font=FONT_SMALL).pack(anchor="w", padx=12)
+            self.root.after(1500, self._cargar_resumen_kpi)
+            self._programar_resumen_kpi()
+
         # Bindings para vista previa y renders iniciales
         self.entry_cliente.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
         self.entry_motivo.bind("<KeyRelease>", lambda _e: self._actualizar_vista_previa_bitacora())
@@ -4088,7 +4217,7 @@ class MDYCallReminderApp:
         self._verificar_config_remota()
 
     def _latido_estado_en_vivo(self):
-        """Se reprograma cada 20s mientras la sesion de agente siga abierta,
+        """Se reprograma cada 60s (INTERVALO_LATIDO_MS) mientras la sesion de agente siga abierta,
         y refresca 'Ultimo latido' en ESTADO_EN_VIVO - es lo que le permite
         al supervisor distinguir un mute real de una fila fantasma que quedo
         con 'En mute=Si' porque el agente cerro la app (o crasheo) sin volver
@@ -4105,10 +4234,11 @@ class MDYCallReminderApp:
                 actualizar_estado_en_vivo(self.worksheet_estado_en_vivo, usuario, nombre_agente,
                                           campana, en_mute, solo_latido=True)
         threading.Thread(target=_trabajo, daemon=True).start()
-        self.root.after(20000, self._latido_estado_en_vivo)
+        self.root.after(INTERVALO_LATIDO_MS, self._latido_estado_en_vivo)
 
     def _verificar_config_remota(self):
-        """Se reprograma cada 25s mientras la sesion de agente siga abierta:
+        """Se ejecuta al iniciar sesion y despues cada 5 minutos
+        (INTERVALO_CONFIG_REMOTA_MS) mientras la sesion de agente siga abierta:
         sondea si un Supervisor/Ejecutivo/Master le empujo una configuracion
         desde 'Agentes conectados -> Aplicar configuracion' y, si hay una
         pendiente para este usuario, la aplica sola y avisa con un toast
@@ -4127,7 +4257,21 @@ class MDYCallReminderApp:
             marcar_config_remota_aplicada(self.worksheet_config_remota, fila)
             self.root.after(0, lambda: self._aplicar_config_remota(datos))
         threading.Thread(target=_trabajo, daemon=True).start()
-        self.root.after(25000, self._verificar_config_remota)
+        self.root.after(INTERVALO_CONFIG_REMOTA_MS, self._verificar_config_remota)
+
+    def _registrar_envio_config_remota(self):
+        """Tope de MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO envios por minuto
+        (ventana deslizante) para el supervisor/lider de esta sesion.
+        Devuelve 0 y registra el envio si se permite, o los segundos que
+        faltan para poder enviar otra vez."""
+        ahora = time.time()
+        envios = [t for t in getattr(self, "_envios_config_remota", []) if ahora - t < 60]
+        if len(envios) >= MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO:
+            self._envios_config_remota = envios
+            return max(1, int(60 - (ahora - envios[0])) + 1)
+        envios.append(ahora)
+        self._envios_config_remota = envios
+        return 0
 
     def _aplicar_config_remota(self, datos):
         """Aplica en esta sesion (ya en el hilo de la UI) el subconjunto de
@@ -4848,14 +4992,21 @@ class MDYCallReminderApp:
                 "administrador requiere validar una cuenta Ejecutivo o Master en línea.",
                 parent=parent)
             return False
-        _fila, registro = buscar_agente(self.worksheet_agentes, usuario)
-        if (registro is None or hash_password(password) != str(registro.get("Contrasena", ""))
-                or rol_de_registro(registro) not in (ROL_EJECUTIVO, ROL_MASTER)):
+        # Se valida con un cliente aparte para no pisar la sesion del agente
+        # que esta usando esta PC; los tokens quedan en _tokens_admin por si
+        # el panel de administracion los necesita (abrir_login_admin).
+        registro, tokens = _datos_supabase.validar_credenciales_aparte(usuario, password)
+        if registro is None and tokens not in ("credenciales", None):
+            messagebox.showerror("Sin conexión", f"No se pudo validar el acceso:\n{str(tokens)[:200]}",
+                                 parent=parent)
+            return False
+        if registro is None or rol_de_registro(_traducir_agente_a_sheets(registro)) not in (ROL_EJECUTIVO, ROL_MASTER):
             messagebox.showerror(
                 "Acceso denegado",
                 "Usuario o contraseña incorrectos, o la cuenta no tiene rol Ejecutivo/Master.",
                 parent=parent)
             return False
+        self._tokens_admin = tokens
         return True
 
     def abrir_login_admin(self):
@@ -4866,9 +5017,24 @@ class MDYCallReminderApp:
         if password is None:
             return
         if self._validar_credenciales_ejecutivo(usuario, password):
-            self._abrir_panel_configuracion()
+            # Mientras el panel este abierto la base atiende como el
+            # Ejecutivo/Master (para gestionar agentes, etc.); al cerrarlo se
+            # vuelve a la sesion que tenia esta PC (la del agente, o ninguna).
+            cliente = self.worksheet_agentes
+            previa = _datos_supabase.tokens_sesion(cliente)
+            _datos_supabase.usar_sesion(cliente, getattr(self, "_tokens_admin", None))
+            self._tokens_admin = None
+            panel = self._abrir_panel_configuracion()
 
-    def _abrir_panel_configuracion(self, solo_categoria=None):
+            def _restaurar(evento=None):
+                if evento is None or evento.widget is panel:
+                    _datos_supabase.usar_sesion(cliente, previa)
+            if panel is not None:
+                panel.bind("<Destroy>", _restaurar, add="+")
+            else:
+                _restaurar()
+
+    def _abrir_panel_configuracion(self, solo_categoria=None, categoria_inicial=None):
         """solo_categoria: si se da (ej. "voz"), el panel muestra
         directamente esa categoria sin la grilla de navegacion ni las
         demas - pensado para darle al Agente un acceso propio, sin
@@ -4876,7 +5042,9 @@ class MDYCallReminderApp:
         configuracion (la sensibilidad de deteccion de voz), sin
         exponerle el resto (gestion de agentes, proceso/ventana
         restringidos, etc). None (el uso de siempre, desde el panel de
-        administracion) muestra las 6 categorias completas."""
+        administracion) muestra las categorias completas.
+        categoria_inicial: abre el panel completo directo en esa categoria
+        (ej. "comisiones" desde la vista de Comisiones del equipo)."""
         panel = tk.Toplevel(self.root)
         _titulos_cat_ventana = {"alertas": "alertas", "voz": "voz", "semaforo": "semáforo",
                                 "agentes": "agentes", "avisos": "avisos", "sistema": "sistema"}
@@ -5140,8 +5308,19 @@ class MDYCallReminderApp:
                  bg=COLORS["card"], fg=COLORS["text_dim"], font=FONT_LABEL, wraplength=460).pack(anchor="w", pady=(8, 6))
         var_autoarranque = fila_check(card_admin, "Iniciar automaticamente con Windows", self.cfg.get("autoarranque", True))
 
+        # ---- categoria: COMISIONES ----
+        # Tablas de comision, metas/amonestaciones y reglas por campana.
+        # Igual que el resto del panel completo, solo llegan aca el
+        # Supervisor (ya autenticado) y Ejecutivo/Master (con su clave): el
+        # Agente solo abre el panel en modo solo_categoria="voz". Se pinta
+        # recien al entrar a la categoria (lee Supabase) y guarda por su
+        # cuenta, sin pasar por "Guardar configuracion".
+        con_comisiones = _comisiones_ui is not None and not solo_categoria
+        cat_comisiones = tk.Frame(vista_detalle, bg=COLORS["bg_panel"])
+        estado_comisiones = {"pintado": False}
+
         # -------------------------------------------------
-        # Grilla de entrada: 6 tarjetas con vista previa en vivo
+        # Grilla de entrada: tarjetas con vista previa en vivo
         # -------------------------------------------------
         tk.Frame(vista_grid, bg=COLORS["bg_panel"], height=14).pack(fill="x")
         tk.Label(vista_grid, text="Estado actual", bg=COLORS["bg_panel"], fg=COLORS["text"],
@@ -5156,10 +5335,12 @@ class MDYCallReminderApp:
         marcos_categoria = {
             "alertas": cat_alertas, "voz": cat_voz, "semaforo": cat_semaforo,
             "agentes": cat_agentes, "avisos": cat_avisos, "sistema": cat_sistema,
+            "comisiones": cat_comisiones,
         }
         titulos_categoria = {
             "alertas": "Alertas", "voz": "Detección de voz", "semaforo": "Semáforo de pendientes",
             "agentes": "Agentes", "avisos": "Notificaciones", "sistema": "Sistema",
+            "comisiones": "Comisiones",
         }
         # Mismos iconos que ya usa cada tarjeta de la grilla "Estado
         # actual" - el mockup pone este mismo icono, en color de acento y
@@ -5167,6 +5348,7 @@ class MDYCallReminderApp:
         iconos_categoria = {
             "alertas": "clock", "voz": "phone", "semaforo": "alert",
             "agentes": "user", "avisos": "bell", "sistema": "lock",
+            "comisiones": "wallet",
         }
 
         def mostrar_grid():
@@ -5181,6 +5363,9 @@ class MDYCallReminderApp:
             lbl_icono_titulo_cat.image = nueva_img
 
         def mostrar_categoria(nombre):
+            if nombre == "comisiones" and con_comisiones and not estado_comisiones["pintado"]:
+                estado_comisiones["pintado"] = True
+                _comisiones_ui.pintar_config_comisiones(self._contexto_kpi(), tarjeta(cat_comisiones), panel)
             vista_grid.pack_forget()
             for marco in marcos_categoria.values():
                 marco.pack_forget()
@@ -5377,8 +5562,17 @@ class MDYCallReminderApp:
                                     font=("Archivo", 8), wraplength=180, justify="left")
         lbl_prev_sistema.pack(anchor="w")
 
-        for _ext, _nombre in ((ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
-                               (ext_agentes, "agentes"), (ext_avisos, "avisos"), (ext_sistema, "sistema")):
+        # -- tile Comisiones (solo panel completo) --
+        tiles_click = [(ext_alertas, "alertas"), (ext_voz, "voz"), (ext_semaforo, "semaforo"),
+                       (ext_agentes, "agentes"), (ext_avisos, "avisos"), (ext_sistema, "sistema")]
+        if con_comisiones:
+            cont_comisiones, ext_comisiones = _tile("comisiones", "Comisiones", "wallet", 3, 0)
+            tk.Label(cont_comisiones, text="Tablas y metas", bg=COLORS["card"], fg=COLORS["accent"],
+                     font=("Archivo ExtraBold", 12)).pack(anchor="w")
+            tk.Label(cont_comisiones, text="por campaña · amonestaciones", bg=COLORS["card"],
+                     fg=COLORS["text_muted"], font=("Archivo", 8)).pack(anchor="w")
+            tiles_click.append((ext_comisiones, "comisiones"))
+        for _ext, _nombre in tiles_click:
             _vincular_click(_ext, _nombre)
 
         def _actualizar_previsualizaciones():
@@ -5432,6 +5626,9 @@ class MDYCallReminderApp:
             _fijar_titulo_categoria(solo_categoria)
             marcos_categoria[solo_categoria].pack(fill="both", expand=True)
             vista_detalle.pack(fill="both", expand=True)
+        elif categoria_inicial in marcos_categoria and (categoria_inicial != "comisiones" or con_comisiones):
+            _actualizar_previsualizaciones()
+            mostrar_categoria(categoria_inicial)
         else:
             _actualizar_previsualizaciones()
             vista_grid.pack(fill="both", expand=True)
@@ -5497,6 +5694,7 @@ class MDYCallReminderApp:
             canvas_scroll.unbind_all("<MouseWheel>")
             panel.destroy()
         panel.protocol("WM_DELETE_WINDOW", _al_cerrar)
+        return panel
 
     # -------------------------------------------------
     # GESTION DE AGENTES
@@ -5839,7 +6037,44 @@ class MDYCallReminderApp:
         if self.rol_actual != ROL_MASTER:
             btn_eliminar.btn_interno.configure(state="disabled")
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
+        if _carga_usuarios is not None:
+            boton_moderno(botonera, "Carga masiva (Excel)", lambda: self._abrir_carga_masiva(win, refrescar_tabla),
+                          primario=False, ancho=20).pack(side="left", padx=6)
         _finalizar_tamano_ventana(win, centrar_en=self.root)
+
+    def _abrir_carga_masiva(self, padre, al_terminar):
+        """Alta de varios usuarios desde Excel (carga_usuarios.py), con las
+        mismas reglas de esta pantalla: campanas del alcance de quien carga
+        y solo Master crea Ejecutivos/Masters."""
+        cliente = self.worksheet_agentes
+        permitidas, bloqueada, por_defecto = self._alcance_campana_creacion()
+
+        def campanas():
+            if bloqueada:
+                nombres = [por_defecto] if por_defecto else []
+            elif permitidas is not None:
+                nombres = list(permitidas)
+            else:
+                if self.worksheet_campanas is None:
+                    self.worksheet_campanas = conectar_hoja_campanas()
+                nombres = listar_campanas(self.worksheet_campanas)
+            return {n.strip().lower(): n.strip() for n in nombres if n and n.strip()}
+
+        def existentes():
+            return {str(r.get("usuario", "")).strip().lower()
+                    for r in _datos_supabase.listar_agentes(cliente, incluir_inactivos=True)}
+
+        def crear(f):
+            return crear_agente(cliente, f["usuario"], f["nombre"], f.get("campana") or "", f["clave"], rol=f["rol"])
+
+        ctx = self._contexto_kpi()
+        ctx.campanas = campanas
+        ctx.roles_permitidos = (["Agente", "Supervisor", "Ejecutivo", "Master"] if self.rol_actual == ROL_MASTER
+                                else ["Agente", "Supervisor"])
+        ctx.existentes = existentes
+        ctx.crear = crear
+        ctx.al_terminar = al_terminar
+        _carga_usuarios.abrir_carga_masiva(ctx, padre)
 
     # -------------------------------------------------
     # AGENTES CONECTADOS / CONFIGURACION MASIVA
@@ -6198,24 +6433,31 @@ class MDYCallReminderApp:
                     f"Se enviara a {len(usuarios)} agente(s) conectado(s):\n\n"
                     + ", ".join(usuarios)
                     + f"\n\n{len(cambios)} campo(s) seleccionado(s). Cada agente lo aplicará solo en los "
-                      "próximos segundos. ¿Continuar?",
+                      "próximos 5 minutos (o al iniciar sesión). ¿Continuar?",
                     parent=dlg):
+                return
+            espera = self._registrar_envio_config_remota()
+            if espera:
+                messagebox.showwarning(
+                    "Demasiados envíos",
+                    f"Se permite un máximo de {MAX_ENVIOS_CONFIG_REMOTA_POR_MINUTO} envíos de configuración "
+                    f"por minuto. Intenta de nuevo en {espera} segundo(s).",
+                    parent=dlg)
                 return
             def _trabajo():
                 if self.worksheet_config_remota is None:
                     self.worksheet_config_remota = conectar_hoja_config_remota()
                 enviados = 0
                 if self.worksheet_config_remota is not None:
-                    for u in usuarios:
-                        if enviar_config_remota(self.worksheet_config_remota, u, cambios):
-                            enviados += 1
+                    # Una sola peticion para todos los agentes seleccionados.
+                    enviados = enviar_config_remota_lote(self.worksheet_config_remota, usuarios, cambios)
                 self.root.after(0, lambda: _terminado(enviados))
             def _terminado(enviados):
                 _al_cerrar()
                 messagebox.showinfo(
                     "Configuración enviada",
                     f"Se envió a {enviados} de {len(usuarios)} agente(s). Cada uno la aplicará sola "
-                    "en los próximos segundos.",
+                    "en los próximos 5 minutos (o al iniciar sesión).",
                     parent=ventana_padre)
             threading.Thread(target=_trabajo, daemon=True).start()
 
@@ -6408,6 +6650,8 @@ class MDYCallReminderApp:
     def _iniciar_ciclo_agenda(self):
         if not hasattr(self, "recordatorios_cache"):
             self.recordatorios_cache = []
+        # Nueva sesion -> la primera lectura de agenda es completa (ventana).
+        self._agenda_sync = None
         self._refrescar_agenda_desde_sheet()
         self._programar_refresco_agenda()
         self._programar_chequeo_alarmas_agenda()
@@ -6431,15 +6675,82 @@ class MDYCallReminderApp:
         self._programar_chequeo_alarmas_agenda()
 
     def _refrescar_agenda_desde_sheet(self):
+        """Agenda del agente con sincronizacion incremental: al iniciar sesion
+        se descarga desde el primer dia del mes anterior en adelante (mas los
+        que siguen sin notificar, que las alarmas necesitan); despues solo se
+        piden los recordatorios que cambiaron (actualizado_en), incluidos los
+        que le reasignaron a otro agente (usuario_anterior) para sacarlos.
+        Antes se descargaba toda su agenda historica cada 15 min. Los meses
+        anteriores a la ventana se cargan a pedido al navegar el calendario
+        (_cargar_mes_agenda_si_falta)."""
         if self.worksheet_agenda is None:
             self.worksheet_agenda = conectar_hoja_agenda()
+        usuario = self.usuario
         def trabajo():
-            datos = listar_recordatorios_usuario(self.worksheet_agenda, self.usuario)
+            sync = getattr(self, "_agenda_sync", None)
+            try:
+                if sync is None or sync.get("usuario") != usuario or sync.get("cursor") is None:
+                    hoy = date.today()
+                    mes_ant = date(hoy.year - 1, 12, 1) if hoy.month == 1 else date(hoy.year, hoy.month - 1, 1)
+                    desde = datetime(mes_ant.year, mes_ant.month, 1)
+                    filas = listar_recordatorios_usuario(self.worksheet_agenda, usuario, desde=desde,
+                                                         incluir_sin_notificar=True, lanzar_error=True)
+                    nuevo = {"usuario": usuario, "desde": desde, "meses_cargados": set(),
+                             "por_id": {r["_fila"]: r for r in filas}, "cursor": _cursor_agenda(filas)}
+                else:
+                    cambios = listar_recordatorios_cambiados(self.worksheet_agenda,
+                                                             sync["cursor"] - MARGEN_SINCRONIZACION_AGENDA,
+                                                             usuario=usuario)
+                    por_id = dict(sync["por_id"])
+                    for r in cambios:
+                        if str(r.get("Usuario", "")).strip().lower() == usuario.strip().lower():
+                            por_id[r["_fila"]] = r
+                        else:
+                            por_id.pop(r["_fila"], None)  # se lo reasignaron a otro agente
+                    nuevo = dict(sync, por_id=por_id, cursor=_cursor_agenda(cambios, sync["cursor"]))
+            except Exception:
+                return  # sin conexion: se mantiene lo que ya habia en pantalla
+            datos = _ordenar_agenda(nuevo["por_id"].values())
             def aplicar():
+                if self.usuario != usuario:
+                    return  # cambio la sesion mientras se descargaba
+                self._agenda_sync = nuevo
                 self.recordatorios_cache = datos
                 self._renderizar_lista_agenda()
                 self._renderizar_pendientes_hoy()
                 self._actualizar_donut_asesor_periodo(getattr(self, "_donut_periodo_actual", "dia"))
+            self.root.after(0, aplicar)
+        threading.Thread(target=trabajo, daemon=True).start()
+
+    def _cargar_mes_agenda_si_falta(self, anio, mes):
+        """Al navegar el calendario a un mes anterior a la ventana cargada al
+        iniciar sesion, lo descarga una sola vez y lo suma al cache (despues
+        lo mantiene al dia la sincronizacion incremental)."""
+        sync = getattr(self, "_agenda_sync", None)
+        if sync is None:
+            return
+        inicio = datetime(anio, mes, 1)
+        if inicio >= sync["desde"] or (anio, mes) in sync["meses_cargados"]:
+            return
+        sync["meses_cargados"].add((anio, mes))
+        fin = datetime(anio + 1, 1, 1) if mes == 12 else datetime(anio, mes + 1, 1)
+        usuario = self.usuario
+        def trabajo():
+            try:
+                filas = listar_recordatorios_usuario(self.worksheet_agenda, usuario, desde=inicio, hasta=fin,
+                                                     lanzar_error=True)
+            except Exception:
+                sync["meses_cargados"].discard((anio, mes))  # reintentar la proxima vez
+                return
+            def aplicar():
+                actual = getattr(self, "_agenda_sync", None)
+                if actual is not sync or self.usuario != usuario:
+                    return
+                for r in filas:
+                    sync["por_id"].setdefault(r["_fila"], r)
+                self.recordatorios_cache = _ordenar_agenda(sync["por_id"].values())
+                self._renderizar_lista_agenda()
+                self._renderizar_pendientes_hoy()
             self.root.after(0, aplicar)
         threading.Thread(target=trabajo, daemon=True).start()
 
@@ -6583,6 +6894,7 @@ class MDYCallReminderApp:
             if m == 1: estado["mes"], estado["anio"] = 12, a - 1
             else: estado["mes"] = m - 1
             estado["dia_sel"] = None
+            self._cargar_mes_agenda_si_falta(estado["anio"], estado["mes"])
             self._renderizar_pendientes_hoy()
             _redibujar()
         def _mes_siguiente():
@@ -6962,7 +7274,7 @@ class MDYCallReminderApp:
             if ok:
                 dlg.destroy()
                 if modo_supervisor:
-                    self._cache_agenda_todos.clear()
+                    self._invalidar_agenda_todos()
                     if callback_refrescar:
                         callback_refrescar()
                 else:
@@ -7257,6 +7569,13 @@ class MDYCallReminderApp:
         # sacarles ninguna funcion.
         icono_sidebar("chart", self.abrir_cumplimiento_campana)
         icono_sidebar("plus", self.abrir_alta_personal)
+        if _kpi_dashboard is not None:
+            # Modulo de desempeno TNPS/TMG (vistas adicionales)
+            icono_sidebar("upload", lambda: _kpi_dashboard.abrir_carga_reporte(self._contexto_kpi()))
+            icono_sidebar("trophy", lambda: _kpi_dashboard.abrir_desempeno_equipo(self._contexto_kpi()))
+            icono_sidebar("flame", lambda: _kpi_dashboard.abrir_rachas_equipo(self._contexto_kpi()))
+        if _comisiones_ui is not None:
+            icono_sidebar("wallet", lambda: _comisiones_ui.abrir_comisiones_equipo(self._contexto_kpi()))
 
         tk.Frame(sidebar, bg=COLORS["card"]).pack(fill="both", expand=True)
         if self.rol_actual == ROL_SUPERVISOR:
@@ -7301,7 +7620,11 @@ class MDYCallReminderApp:
         def _trabajo():
             if self.worksheet_estado_en_vivo is None:
                 self.worksheet_estado_en_vivo = conectar_hoja_estado_en_vivo()
-            estados = (listar_estado_en_vivo(self.worksheet_estado_en_vivo, campana=campana)
+            # Solo los agentes en mute con latido reciente: casi siempre vuelve
+            # vacio (antes traia todos los agentes cada 7s).
+            latido_desde = datetime.now() - timedelta(seconds=UMBRAL_LATIDO_SEG)
+            estados = (listar_estado_en_vivo(self.worksheet_estado_en_vivo, campana=campana,
+                                             solo_en_mute=True, latido_desde=latido_desde)
                       if self.worksheet_estado_en_vivo else [])
             self.root.after(0, lambda: self._procesar_estados_mute(estados))
         threading.Thread(target=_trabajo, daemon=True).start()
@@ -7405,6 +7728,166 @@ class MDYCallReminderApp:
         self._programar_desvanecimiento(popup, 8000)
 
 
+    # -------------------------------------------------
+    # MODULO DE DESEMPENO (TNPS / TMG) - ver kpi_dashboard.py
+    # -------------------------------------------------
+    def _contexto_kpi(self):
+        """Colores, fuentes y helpers del app que usan las pantallas de
+        kpi_dashboard.py (asi ese modulo no importa este archivo)."""
+        import types
+        app = self
+
+        def campanas_permitidas():
+            if app.rol_actual == ROL_AGENTE:
+                return [app.campana] if app.campana else []
+            if app.campanas_asignadas:
+                return list(app.campanas_asignadas)
+            if app.rol_actual == ROL_SUPERVISOR:
+                return [app.campana] if app.campana else []
+            if app.worksheet_campanas is None:
+                app.worksheet_campanas = conectar_hoja_campanas()
+            return listar_campanas(app.worksheet_campanas) if app.worksheet_campanas else []
+
+        def campana_activa():
+            c = app._campana_activa() if app.rol_actual != ROL_AGENTE else app.campana
+            return c if isinstance(c, str) else None
+
+        def agentes_conocidos(campana):
+            if app.worksheet_agentes is None:
+                app.worksheet_agentes = conectar_hoja_agentes()
+            if app.worksheet_agentes is None:
+                return {}
+            return {str(a.get("Usuario", "")).strip(): str(a.get("Nombre del Agente", "")).strip()
+                    for a in listar_agentes(app.worksheet_agentes, campana=campana)
+                    if str(a.get("Usuario", "")).strip()}
+
+        return types.SimpleNamespace(
+            root=self.root, C=COLORS, base_dir=BASE_DIR,
+            F={"title": FONT_TITLE, "header": FONT_HEADER, "subtitle": FONT_SUBTITLE, "label": FONT_LABEL,
+               "label_bold": FONT_LABEL_BOLD, "small": FONT_SMALL},
+            boton_moderno=boton_moderno, configurar_ventana=configurar_ventana,
+            encabezado_ventana=encabezado_ventana, combobox_moderno=combobox_moderno,
+            campo_entry_moderno=campo_entry_moderno, messagebox=messagebox, filedialog=filedialog,
+            cliente=_conectar_supabase_con_log, usuario=self.usuario, nombre=self.nombre_agente,
+            campana=self.campana, rol=self.rol_actual, campanas_permitidas=campanas_permitidas,
+            campana_activa=campana_activa, agentes_conocidos=agentes_conocidos,
+            abrir_config_comisiones=(
+                (lambda: app._abrir_panel_configuracion(categoria_inicial="comisiones"))
+                if self.rol_actual in (ROL_SUPERVISOR, ROL_EJECUTIVO, ROL_MASTER) else None))
+
+    def abrir_mi_desempeno(self):
+        if _kpi_dashboard is not None:
+            _kpi_dashboard.abrir_mi_desempeno(self._contexto_kpi())
+
+    def _programar_resumen_kpi(self):
+        """Refresco periodico del resumen del agente (un solo ciclo por
+        sesion: si la sesion cambia, el ciclo viejo se corta solo)."""
+        usuario = self.usuario
+        self._ciclo_resumen_kpi = ciclo = object()
+
+        def _tick():
+            if getattr(self, "_ciclo_resumen_kpi", None) is not ciclo or self.usuario != usuario \
+                    or self.rol_actual != ROL_AGENTE or not self.root.winfo_exists():
+                return
+            self._cargar_resumen_kpi()
+            self.root.after(INTERVALO_RESUMEN_KPI_MS, _tick)
+        self.root.after(INTERVALO_RESUMEN_KPI_MS, _tick)
+
+    def _cargar_resumen_kpi(self):
+        """Agente: carga en segundo plano sus rachas, puesto y medallas para el
+        encabezado y la tarjeta 'Mis rachas', y muestra el desbloqueo de las
+        medallas nuevas. Lee solo los datos del propio agente."""
+        if _kpi_dashboard is None or self.rol_actual != ROL_AGENTE or not self.usuario:
+            return
+        ctx = self._contexto_kpi()
+        usuario = self.usuario
+
+        def _trabajo():
+            try:
+                res = _kpi_dashboard.cargar_datos_agente(ctx)
+            except Exception as e:
+                log_evento(f"Modulo de desempeno: no se pudo cargar el resumen del agente: {e}")
+                return
+            self.root.after(0, lambda: self._pintar_resumen_kpi(ctx, res, usuario))
+        threading.Thread(target=_trabajo, daemon=True).start()
+
+    def _pintar_resumen_kpi(self, ctx, res, usuario):
+        if self.usuario != usuario:
+            return
+        try:
+            if getattr(self, "_frame_etiquetas_kpi", None) is not None and self._frame_etiquetas_kpi.winfo_exists():
+                _kpi_dashboard.pintar_etiquetas_encabezado(ctx, self._frame_etiquetas_kpi, res, self.abrir_mi_desempeno)
+            if getattr(self, "_frame_mis_rachas", None) is not None and self._frame_mis_rachas.winfo_exists():
+                _kpi_dashboard.pintar_tarjeta_mis_rachas(ctx, self._frame_mis_rachas, res, self.abrir_mi_desempeno)
+        except Exception as e:
+            log_evento(f"Modulo de desempeno: error al pintar el resumen: {e}")
+            return
+        vistos_por_usuario = self.cfg.setdefault("medallas_vistas", {})
+        if usuario not in vistos_por_usuario:
+            # Primera vez con el modulo: lo ya ganado no se "desbloquea" de golpe.
+            vistos_por_usuario[usuario] = sorted(_kpi_dashboard.medallas.clave_logro(*l) for l in res["logros"])
+            guardar_config(self.cfg)
+            return
+        vistos = set(vistos_por_usuario.get(usuario, []))
+
+        def _guardar(v):
+            vistos_por_usuario[usuario] = sorted(v)
+            guardar_config(self.cfg)
+        _kpi_dashboard.mostrar_desbloqueos(ctx, res, vistos, _guardar)
+        self._mostrar_avisos_kpi(res, usuario)
+
+    def _mostrar_avisos_kpi(self, res, usuario):
+        """Racha en riesgo / subio de puesto: toasts en la esquina, sin
+        repetir (lo ya mostrado se recuerda por usuario en la config)."""
+        if _kpi_avisos is None:
+            return
+        estados = self.cfg.setdefault("avisos_kpi", {})
+        primera_vez = usuario not in estados
+        try:
+            avisos, estados[usuario] = _kpi_avisos.calcular_avisos(res, estados.get(usuario))
+        except Exception as e:
+            log_evento(f"Modulo de desempeno: no se pudieron calcular los avisos: {e}")
+            return
+        guardar_config(self.cfg)
+        if primera_vez:
+            avisos = [a for a in avisos if a["tipo"] == "riesgo"]   # el puesto de hoy no es "una subida"
+        for i, a in enumerate(avisos[:3]):
+            self.root.after(i * 7000, lambda a=a, i=i: self._toast_kpi(a, i))
+
+    def _toast_kpi(self, aviso, indice=0):
+        """Toast no bloqueante abajo a la derecha (mismo estilo que el aviso
+        de configuracion remota); clic -> abre Mi desempeno."""
+        if not hasattr(self, "root") or not self.root.winfo_exists():
+            return
+        riesgo = aviso["tipo"] == "riesgo"
+        fondo, franja = ("#7A4A00", "#E8A23A") if riesgo else (COLORS["accent_dim"], COLORS["accent"])
+        aviso_w = tk.Toplevel(self.root)
+        aviso_w.title(aviso["titulo"])
+        aviso_w.configure(bg=fondo)
+        aviso_w.attributes("-topmost", True)
+        ancho_p, alto_p = 340, 132
+        pantalla_w, pantalla_h = aviso_w.winfo_screenwidth(), aviso_w.winfo_screenheight()
+        # varios avisos seguidos se apilan hacia arriba en vez de taparse
+        y = pantalla_h - alto_p - 60 - indice * (alto_p + 10)
+        aviso_w.geometry(f"{ancho_p}x{alto_p}+{pantalla_w - ancho_p - 20}+{y}")
+        aviso_w.overrideredirect(True)
+        tk.Frame(aviso_w, bg=franja, height=5).pack(fill="x")
+        contenido = tk.Frame(aviso_w, bg=fondo)
+        contenido.pack(fill="both", expand=True, padx=16, pady=12)
+        tk.Label(contenido, text=("🔥 " if riesgo else "📈 ") + aviso["titulo"], bg=fondo, fg="#FFFFFF",
+                 font=("Archivo ExtraBold", 12)).pack(anchor="w")
+        tk.Label(contenido, text=aviso["texto"], bg=fondo, fg="#F4F1EA", font=FONT_SMALL, wraplength=305,
+                 justify="left").pack(anchor="w", pady=(6, 0))
+
+        def _abrir(_e=None):
+            if aviso_w.winfo_exists():
+                aviso_w.destroy()
+            self.abrir_mi_desempeno()
+        for w in (aviso_w, contenido, *contenido.winfo_children()):
+            w.bind("<Button-1>", _abrir)
+            w.configure(cursor="hand2")
+        self._programar_desvanecimiento(aviso_w, 12000)
+
     def _campana_activa(self):
         """Campana(s) por la que se debe filtrar la vista actual:
         - None: sin filtro, ve todo (Master siempre; Ejecutivo/Supervisor
@@ -7446,25 +7929,68 @@ class MDYCallReminderApp:
 
     def _obtener_agenda_todos(self, forzar=False, ttl_seg=25):
         """Trae los recordatorios visibles para la campana activa (todos si
-        no hay filtro), pero reutiliza el resultado por unos segundos en vez
-        de volver a leer la hoja completa cada vez que se abre/refresca una
-        pantalla. Esto evita golpear la cuota de la API de Sheets con
-        lecturas repetidas en poco tiempo, que es lo que hace que TODA
-        conexion con Sheets se sienta lenta. El cache es por campana para que
-        cambiar de campana (Ejecutivo) no muestre datos de otra."""
+        no hay filtro), con cache por campana para que cambiar de campana
+        (Ejecutivo) no muestre datos de otra.
+
+        Sincronizacion incremental (ver MIGRACION_SUPABASE.md): la primera
+        vez se descarga solo la ventana que usan las pantallas de supervisor
+        (desde el inicio del mes en curso o de la semana actual, lo que sea
+        antes); despues, cada refresco pide unicamente los recordatorios que
+        cambiaron desde el anterior (columna actualizado_en, la mantiene un
+        trigger en Postgres) y los mezcla con lo que ya habia. Antes se
+        descargaba la agenda historica completa cada 60s."""
+        with self._lock_agenda_todos:
+            return self._obtener_agenda_todos_sin_lock(forzar, ttl_seg)
+
+    def _obtener_agenda_todos_sin_lock(self, forzar, ttl_seg):
         clave = self._campana_activa() or "__todas__"
         ahora = time.time()
         cache = self._cache_agenda_todos.setdefault(clave, {"datos": None, "ts": 0.0})
         if not forzar and cache["datos"] is not None and (ahora - cache["ts"]) < ttl_seg:
             return cache["datos"]
+        hoy = date.today()
+        inicio = min(date(hoy.year, hoy.month, 1), hoy - timedelta(days=hoy.weekday()))
+        desde = datetime(inicio.year, inicio.month, inicio.day)
+        # El conjunto de usuarios de la campana se reconsulta cada 10 min, no
+        # en cada refresco (antes era otra consulta completa de agentes cada 60s).
+        if "permitidos" not in cache or (ahora - cache.get("ts_permitidos", 0.0)) > 600:
+            cache["permitidos"] = self._usuarios_permitidos_activos()
+            cache["ts_permitidos"] = ahora
+        permitidos = cache["permitidos"]
+        completa = (cache["datos"] is None or cache.get("cursor") is None
+                    or cache.get("desde") != desde or cache.get("permitidos_cargados") != permitidos)
         try:
-            datos = listar_recordatorios_todos(self.worksheet_agenda,
-                                               usuarios_permitidos=self._usuarios_permitidos_activos())
+            if completa:
+                filas = listar_recordatorios_todos(self.worksheet_agenda, usuarios_permitidos=permitidos,
+                                                   desde=desde, lanzar_error=True)
+                por_id = {r["_fila"]: r for r in filas}
+                cursor = _cursor_agenda(filas)
+            else:
+                cambios = listar_recordatorios_cambiados(self.worksheet_agenda,
+                                                         cache["cursor"] - MARGEN_SINCRONIZACION_AGENDA,
+                                                         usuarios_permitidos=permitidos)
+                por_id = dict(cache["por_id"])
+                for r in cambios:
+                    pertenece = ((permitidos is None or r.get("Usuario") in permitidos)
+                                 and r.get("_fecha_dt") is not None and r["_fecha_dt"] >= desde)
+                    if pertenece:
+                        por_id[r["_fila"]] = r
+                    else:
+                        por_id.pop(r["_fila"], None)
+                cursor = _cursor_agenda(cambios, cache["cursor"])
         except Exception:
-            datos = cache["datos"] or []
-        cache["datos"] = datos
-        cache["ts"] = ahora
+            # Sin conexion: se sigue mostrando lo ultimo que se tenia.
+            return cache["datos"] or []
+        datos = _ordenar_agenda(por_id.values())
+        cache.update({"datos": datos, "ts": ahora, "por_id": por_id, "cursor": cursor,
+                      "desde": desde, "permitidos_cargados": permitidos})
         return datos
+
+    def _invalidar_agenda_todos(self):
+        """Fuerza que la proxima lectura de la agenda de supervisor consulte
+        a Supabase (cambios incrementales), sin tirar lo ya descargado."""
+        for cache in self._cache_agenda_todos.values():
+            cache["ts"] = 0.0
 
     def _mostrar_home_supervisor(self, contenido):
         for w in contenido.winfo_children():
@@ -7876,6 +8402,8 @@ class MDYCallReminderApp:
 
 
     def _cerrar_sesion_supervisor(self):
+        if DATOS_SUPABASE_DISPONIBLE:
+            _datos_supabase.cerrar_sesion(self.worksheet_agentes)
         self.usuario = ""
         self.nombre_agente = ""
         self.campana = ""
@@ -8535,7 +9063,7 @@ class MDYCallReminderApp:
                 messagebox.showinfo("Reasignación exitosa",
                                     f"Pendiente reasignado a {nuevo_usuario}.", parent=dlg)
                 dlg.destroy()
-                self._cache_agenda_todos.clear()
+                self._invalidar_agenda_todos()
                 callback_refrescar()
         boton_moderno(card, "Confirmar reasignación", guardar, primario=True, ancho=26, icono="check").pack(pady=(12, 0), fill="x")
         _finalizar_tamano_ventana(dlg, centrar_en=parent_win)
@@ -8621,7 +9149,7 @@ class MDYCallReminderApp:
             if ok:
                 messagebox.showinfo("OK", "Pendiente marcado como atendido.", parent=dlg)
                 dlg.destroy()
-                self._cache_agenda_todos.clear()
+                self._invalidar_agenda_todos()
                 callback_refrescar()
             else:
                 messagebox.showerror("Error", "No se pudo actualizar.", parent=dlg)

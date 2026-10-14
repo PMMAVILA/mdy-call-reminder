@@ -49,6 +49,7 @@ Source: "assets\logotipo-horizontal.png"; DestDir: "{app}\assets"; Flags: ignore
 Source: "assets\Archivo-Regular.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\Archivo-SemiBold.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
 Source: "assets\Archivo-ExtraBold.ttf"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\medallas\*.png"; DestDir: "{app}\assets\medallas"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\MDY Call Reminder"; Filename: "{app}\MDYWatchdog.exe"; IconFilename: "{app}\assets\icon.ico"
