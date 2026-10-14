@@ -1004,9 +1004,8 @@ def listar_seguimientos(cliente, fila_agenda):
 # Sheets (el NOMBRE del cliente que llamo, no la conexion a la base) se
 # renombra aca a "nombre_cliente" para no chocar con el nombre de la
 # variable "cliente" (conexion a Supabase) en todo el resto de este
-# modulo - ese campo nunca se guarda en ninguna columna, ni en Sheets ni
-# aca (queda de un formulario viejo), se mantiene solo por compatibilidad
-# de firma con el llamador.
+# modulo. Se guarda en la columna bitacora.cliente (agregada el 2026-10-14;
+# antes el formulario lo pedia pero no se guardaba en ningun lado).
 
 def agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente, motivo, notas, remedio,
                             usuario="", nombre_agente="", sheets_fila=None):
@@ -1029,6 +1028,7 @@ def agregar_bloque_bitacora(cliente, sn_llamada, customer_id, nombre_cliente, mo
             "notas": notas or "",
             "solucion": remedio or "",
             "customer_id": customer_id or "",
+            "cliente": (nombre_cliente or "").strip(),
         }
         if sheets_fila is not None:
             datos["sheets_fila"] = sheets_fila
@@ -1125,7 +1125,7 @@ def listar_bitacora_todos(cliente, fecha=None, usuario=None, sn_llamada=None, us
 
 
 def actualizar_registro_bitacora(cliente, fila, motivo=None, notas=None,
-                                 remedio=None, sn_llamada=None, customer_id=None):
+                                 remedio=None, sn_llamada=None, customer_id=None, nombre_cliente=None):
     if cliente is None or fila is None:
         return False
     cambios = {}
@@ -1139,6 +1139,8 @@ def actualizar_registro_bitacora(cliente, fila, motivo=None, notas=None,
         cambios["notas"] = notas.strip()
     if remedio is not None:
         cambios["solucion"] = remedio.strip()
+    if nombre_cliente is not None:
+        cambios["cliente"] = nombre_cliente.strip()
     cambios["fecha_modificacion"] = datetime.now().isoformat()
     try:
         cliente.table("bitacora").update(cambios).eq("id", fila).execute()
