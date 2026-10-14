@@ -406,6 +406,43 @@ class TestCargaUsuarios(unittest.TestCase):
         self.assertIn("contraseña", errores[9])
 
 
+class TestDiaEnCurso(unittest.TestCase):
+    """Los reportes llegan por cortes cada hora: el dia de hoy no suma ni
+    corta rachas ni da medallas hasta que cierra."""
+
+    def setUp(self):
+        self._real = kr.hoy_real
+        kr.hoy_real = lambda: date(2026, 9, 4)
+
+    def tearDown(self):
+        kr.hoy_real = self._real
+
+    def _fila(self, dia, prom, det, enc=10):
+        return {"usuario": "A", "fecha": date(2026, 9, dia), "direccion": "Entrante", "encuestas": enc,
+                "promotores": prom, "neutros": enc - prom - det, "detractores": det, "llamadas": 10,
+                "segundos_conversacion": 3000}
+
+    def test_hoy_no_corta_ni_suma(self):
+        obj = kr.Objetivos([{"semana_inicio": date(2026, 8, 31), "usuario": "", "tnps_objetivo": 80,
+                             "tmg_objetivo_seg": 600}])
+        cumple = [self._fila(d, 10, 0) for d in (1, 2, 3)]
+        # hoy (4/09) va mal a media manana: la racha de 3 dias sigue en 3
+        ra = kr.rachas(cumple + [self._fila(4, 2, 6)], "A", obj, date(2026, 9, 4))
+        self.assertEqual(ra["tnps"]["dias"], 3)
+        self.assertIs(ra["tnps"]["hoy"], False)
+        self.assertTrue(ra["ultimos_dias"][-1]["en_curso"])
+        # hoy va bien: todavia no suma
+        self.assertEqual(kr.rachas(cumple + [self._fila(4, 10, 0)], "A", obj, date(2026, 9, 4))["tnps"]["dias"], 3)
+
+    def test_medalla_solo_al_cerrar_el_dia(self):
+        obj = kr.Objetivos([{"semana_inicio": date(2026, 8, 31), "usuario": "", "tnps_objetivo": 80,
+                             "tmg_objetivo_seg": 600}])
+        filas = [self._fila(d, 10, 0) for d in (2, 3, 4)]      # el 3.er dia seguido es hoy
+        self.assertNotIn("tnps_chispa", [m for m, _f in kr.medallas_agente(filas, "A", obj, date(2026, 9, 4))])
+        kr.hoy_real = lambda: date(2026, 9, 5)                   # al dia siguiente, el 4 ya cerro
+        self.assertIn(("tnps_chispa", date(2026, 9, 4)), kr.medallas_agente(filas, "A", obj, date(2026, 9, 4)))
+
+
 class TestPeriodosYObjetivos(unittest.TestCase):
     def test_objetivo_anterior_al_primero_cargado_usa_el_primero(self):
         # Objetivos fijados en octubre: septiembre (cargado despues) se evalua con ellos

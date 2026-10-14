@@ -43,6 +43,19 @@ MEDALLAS = [
 MEDALLAS_POR_ID = {m[0]: m for m in MEDALLAS}
 
 
+def hoy_real():
+    """Dia calendario de hoy. Los reportes se cargan por cortes durante el
+    dia, asi que el dia de hoy siempre esta EN CURSO (incompleto)."""
+    return date.today()
+
+
+def en_curso(fecha):
+    """True si la fecha es el dia en curso (o posterior): sus datos son un
+    corte parcial. Se muestra, pero no suma ni corta rachas ni da medallas
+    hasta que el dia cierra."""
+    return fecha >= hoy_real()
+
+
 class Objetivos:
     """Objetivos semanales. filas: dicts de kpi_objetivos con semana_inicio
     (date), usuario ('' = toda la campana), tnps_objetivo, tmg_objetivo_seg."""
@@ -143,20 +156,26 @@ def _racha_hacia_atras(valores):
 def rachas(filas_agente, usuario, objetivos, hoy):
     """{"tnps": {"dias", "semanas", "meses"}, "tmg": {...}, "ultimos_dias": [...]}.
     ultimos_dias: los ultimos 7 dias calendario con su estado por indicador
-    (True cumplio, False no, None sin datos/descanso), para la tira de la UI."""
+    (True cumplio, False no, None sin datos/descanso), para la tira de la UI.
+    El dia en curso no cuenta para la racha de dias (ni la suma ni la corta):
+    va aparte en "hoy" como estado provisional."""
     diario = dias_cumplidos([f for f in filas_agente if f["fecha"] <= hoy], usuario, objetivos)
+    cerrados = [d for f, d in sorted(diario.items()) if not en_curso(f)]
+    de_hoy = diario.get(hoy_real())
     semanas = periodos_cumplidos(filas_agente, usuario, objetivos, hoy, "semana")
     meses = periodos_cumplidos(filas_agente, usuario, objetivos, hoy, "mes")
     out = {}
     for k in ("tnps", "tmg"):
-        out[k] = {"dias": _racha_hacia_atras([d[k] for _, d in sorted(diario.items())]),
+        out[k] = {"dias": _racha_hacia_atras([d[k] for d in cerrados]),
+                  "hoy": de_hoy[k] if de_hoy and hoy >= hoy_real() else None,
                   "semanas": _racha_hacia_atras([p[k] for _, p in semanas]),
                   "meses": _racha_hacia_atras([p[k] for _, p in meses])}
     out["ultimos_dias"] = []
     for i in range(6, -1, -1):
         d = hoy - timedelta(days=i)
         e = diario.get(d, {})
-        out["ultimos_dias"].append({"fecha": d, "tnps": e.get("tnps"), "tmg": e.get("tmg")})
+        out["ultimos_dias"].append({"fecha": d, "tnps": e.get("tnps"), "tmg": e.get("tmg"),
+                                    "en_curso": en_curso(d)})
     return out
 
 
@@ -168,7 +187,9 @@ def medallas_agente(filas_agente, usuario, objetivos, hoy):
     """Logros individuales: lista de (medalla_id, fecha_logro), en orden.
     Una medalla se puede ganar varias veces (cada semana perfecta, cada mes)."""
     logros = []
-    diario = dias_cumplidos([f for f in filas_agente if f["fecha"] <= hoy], usuario, objetivos)
+    # el dia en curso no da medallas hasta que cierra
+    diario = dias_cumplidos([f for f in filas_agente if f["fecha"] <= hoy and not en_curso(f["fecha"])],
+                            usuario, objetivos)
     # Chispa / Agil: cada vez que una racha de dias llega a DIAS_CHISPA
     for k, mid in (("tnps", "tnps_chispa"), ("tmg", "tmg_agil")):
         n = 0
@@ -282,6 +303,10 @@ def progreso_medallas(filas_agente, usuario, objetivos, hoy, mio=None):
             restan = DIAS_CHISPA - n
             texto = (f"Llevas {n} de {DIAS_CHISPA} días seguidos con {nombre_k} cumplido: te falta"
                      f"{'n' if restan > 1 else ''} {restan}.")
+        if ra[k].get("hoy") is True:
+            texto += " Hoy (en curso) vas cumpliendo: si cierras el día así, suma uno más."
+        elif ra[k].get("hoy") is False:
+            texto += " Hoy (en curso) vas por debajo: todavía puedes recuperarlo antes de que cierre el día."
         out[mid] = {"avance": min(1.0, n / DIAS_CHISPA), "texto": texto}
 
     # Semana en curso

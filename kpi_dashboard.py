@@ -588,7 +588,8 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     sub = {"dia": f"Día {ref:%d/%m}", "semana": f"Semana del {desde:%d/%m} al {hasta:%d/%m}",
            "mes": f"{['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'][ref.month-1]} {ref.year}"}[periodo]
     lbl_titulo.configure(text=sub)
-    lbl_sub.configure(text=f"MI DESEMPEÑO · DATOS AL {ref:%d/%m/%Y}" + (f" · {direccion.upper()}S" if direccion else ""))
+    lbl_sub.configure(text=f"MI DESEMPEÑO · DATOS AL {ref:%d/%m/%Y}" + (f" · {direccion.upper()}S" if direccion else "")
+                           + (" · DÍA EN CURSO" if kr.en_curso(ref) else ""))
     if sin_datos:
         _relato(cont, ctx, f"Todavía no tienes notas ni llamadas cargadas en {_nombre_mes(ref).lower()}. "
                            "Igual puedes ver cómo va tu campaña y el ranking del equipo: tus números "
@@ -847,8 +848,14 @@ def pintar_rachas(ctx, parent, rachas, bg, compacto=False):
                               outline=C["border"])
             cv.create_polygon(b, a, b, b, a, b, fill=RAYO if m else ("#FFFFFF" if m is False else C["border"]),
                               outline=C["border"])
+        if d.get("en_curso") and (t is not None or m is not None):
+            cv.create_rectangle(a - 1, a - 1, b + 1, b + 1, outline=C["text"], dash=(2, 2))
+    hay_hoy = any(d.get("en_curso") and (d["tnps"] is not None or d["tmg"] is not None) for d in rachas["ultimos_dias"])
     if not compacto:
         _lbl(tira, "gris = descanso", ctx, ctx.F["small"], C["text_muted"], bg=bg).pack(side="left", padx=6)
+        if hay_hoy:
+            _lbl(parent, "Punteado = hoy, en curso: suma o corta la racha recién cuando cierra el día.", ctx,
+                 ctx.F["small"], C["text_muted"], bg=bg).pack(anchor="w", padx=12, pady=(0, 8))
 
 
 def pintar_vitrina(ctx, parent, vitrina, tam=72):
@@ -1480,7 +1487,8 @@ def _pintar_equipo(ctx, cont, estado, lbl_titulo, lbl_sub):
                     cumplen_previo += 1
     lbl_titulo.configure(text={"dia": f"Día {ref:%d/%m}", "semana": f"Semana del {desde:%d/%m} al {hasta:%d/%m}",
                                "mes": f"Mes de {ref:%m/%Y}"}[periodo])
-    lbl_sub.configure(text=f"DESEMPEÑO DEL EQUIPO · {estado['campana']} · {len(por_u)} AGENTES · DATOS AL {ref:%d/%m/%Y}")
+    lbl_sub.configure(text=f"DESEMPEÑO DEL EQUIPO · {estado['campana']} · {len(por_u)} AGENTES · DATOS AL {ref:%d/%m/%Y}"
+                           + (" · DÍA EN CURSO (CORTE PARCIAL)" if kr.en_curso(ref) else ""))
     _relato(cont, ctx, kpi_relatos.relato_equipo(act, obj_t, obj_m, proy, cumplen, len(por_u),
                                                  sobre_tmg, cumplen_previo))
 
@@ -1658,7 +1666,9 @@ def _mapa_resultados(ctx, cont, agentes, ref, obj, claves):
     if "tmg" in claves:
         partes.append(f"Azul: cumplió TMG (objetivo {_tmg_corto(obj_m)})" if obj_m is not None
                       else "TMG sin objetivo cargado")
-    partes += ["Rojo: no cumplió", "Gris: sin dato", "Racha: días seguidos al corte"]
+    partes += ["Rojo: no cumplió", "Gris: sin dato", "Racha: días seguidos ya cerrados"]
+    if kr.en_curso(ref):
+        partes.append("Hoy está en curso (borde punteado): cuenta para la racha recién al cerrar el día")
     _lbl(tarjeta, " · ".join(partes), ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(0, 6))
 
     alto, ancho_nombre, ancho_ind, ancho_mes, ancho_racha, celda = 21, 170, 40, 62, 46, 40
@@ -1702,7 +1712,8 @@ def _mapa_resultados(ctx, cont, agentes, ref, obj, claves):
     fijo.create_text(x_mes + ancho_mes / 2, 10, text="Mes", font=fuente_b, fill=C["text_dim"])
     fijo.create_text(x_mes + ancho_mes + ancho_racha / 2, 10, text="Racha", font=fuente_b, fill=C["text_dim"])
     for j, dd in enumerate(dias):
-        cv.create_text(j * celda + celda / 2, 10, text=f"{'LMMJVSD'[dd.weekday()]} {dd.day}",
+        cv.create_text(j * celda + celda / 2, 10,
+                       text="Hoy" if kr.en_curso(dd) else f"{'LMMJVSD'[dd.weekday()]} {dd.day}",
                        font=fuente_b if dd == ref else fuente,
                        fill=FUEGO_OSCURO if dd == ref else C["text_dim"])
 
@@ -1756,11 +1767,15 @@ def _mapa_resultados(ctx, cont, agentes, ref, obj, claves):
             v = e["valor_" + k]
             fondo, color = colores(e[k], k)
             cv.create_rectangle(x + 2, y + 2, x + celda - 2, y + alto - 1, fill=fondo, width=0)
+            if kr.en_curso(dd):
+                cv.create_rectangle(x + 2, y + 2, x + celda - 2, y + alto - 1, outline=C["text"], dash=(2, 2))
             cv.create_text(x + celda / 2, y + alto / 2 + 1, font=fuente, fill=color, text=texto(k, v))
             detalle[(i, j)] = (f"{a['nombre']} · {dd:%d/%m}: "
                                + (f"TNPS {kc.formato_tnps(v)} con {e['encuestas']} encuesta(s)" if k == "tnps"
                                   else f"TMG {_tmg_corto(v)} en {e['llamadas']} llamada(s)")
-                               + {True: " · cumplió", False: " · no cumplió", None: ""}[e[k]])
+                               + ({True: " · va cumpliendo", False: " · va por debajo", None: ""}[e[k]]
+                                  + " (día en curso, corte parcial)" if kr.en_curso(dd) else
+                                  {True: " · cumplió", False: " · no cumplió", None: ""}[e[k]]))
 
     ayuda = "Pasa el mouse por una celda para ver el detalle."
     lbl_det = _lbl(tarjeta, ayuda, ctx, ctx.F["small"], C["text_dim"])
@@ -1820,11 +1835,13 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub, filtro="Am
             elif n == 6:
                 a_un_paso.append((a["nombre"], f"{nombre_k} {n} → 7 días seguidos"))
     cortadas = []
+    # el dia en curso no corta rachas: se mira el ultimo dia ya cerrado
+    cierre = ref - timedelta(days=1) if kr.en_curso(ref) else ref
     for a in agentes:
         for k, nombre_k in ind:
-            if a["ra"][k]["dias"] == 0 and a["diario"].get(ref, {}).get(k) is False:
-                previo = kr.rachas([f for f in d["filas"] if f["usuario"] == a["usuario"] and f["fecha"] < ref],
-                                   a["usuario"], obj, ref - timedelta(days=1))[k]["dias"]
+            if a["ra"][k]["dias"] == 0 and a["diario"].get(cierre, {}).get(k) is False:
+                previo = kr.rachas([f for f in d["filas"] if f["usuario"] == a["usuario"] and f["fecha"] < cierre],
+                                   a["usuario"], obj, cierre - timedelta(days=1))[k]["dias"]
                 if previo >= kr.DIAS_CHISPA:
                     cortadas.append((a["nombre"], nombre_k, previo))
     mes_ini = kc.inicio_mes(ref)
@@ -1832,7 +1849,8 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub, filtro="Am
     lbl_titulo.configure(text={"Ambos": f"{activas_t} en racha de TNPS y {activas_m} en racha de TMG",
                                "TNPS": f"{activas_t} en racha de TNPS",
                                "TMG": f"{activas_m} en racha de TMG"}[filtro])
-    lbl_sub.configure(text=f"RACHAS E INSIGNIAS · {campana} · {_nombre_mes(ref).upper()} · DATOS AL {ref:%d/%m/%Y}")
+    lbl_sub.configure(text=f"RACHAS E INSIGNIAS · {campana} · {_nombre_mes(ref).upper()} · DATOS AL {ref:%d/%m/%Y}"
+                           + (" · DÍA EN CURSO" if kr.en_curso(ref) else ""))
     _relato(cont, ctx, kpi_relatos.relato_rachas(nuevas, a_un_paso, cortadas))
     # (a_un_paso puede traer al mismo agente dos veces: TNPS y TMG)
 
@@ -1843,7 +1861,7 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub, filtro="Am
             ("Rachas TNPS activas", str(activas_t), "3 días o más"),
             ("Rachas TMG activas", str(activas_m), "3 días o más"),
             (f"Insignias ganadas en {ref:%m/%Y}", str(insignias_mes), "todas las medallas"),
-            ("Rachas cortadas el último día", str(len(cortadas)),
+            (f"Rachas cortadas el {cierre:%d/%m}", str(len(cortadas)),
              ", ".join(f"{n} ({k} {dias})" for n, k, dias in cortadas[:1]) + (" y más" if len(cortadas) > 1 else ""))]):
         t = _tarjeta(kpis, ctx)
         t.grid(row=0, column=i, sticky="nsew", padx=4)

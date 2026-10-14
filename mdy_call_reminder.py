@@ -367,7 +367,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-14.43 (comisiones: graficos y banners de la calculadora web, tablas explicadas y configuracion guiada)"
+APP_BUILD = "2026-10-14.44 (dia en curso: el corte parcial de hoy no suma ni corta rachas ni da medallas hasta cerrar)"
 
 
 SCOPES = [
