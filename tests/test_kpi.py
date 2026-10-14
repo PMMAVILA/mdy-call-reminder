@@ -242,5 +242,68 @@ class TestComisiones(unittest.TestCase):
             ui._texto_a_reglas("1; 150")
 
 
+
+class TestProgresoMedallas(unittest.TestCase):
+    def test_avance_y_textos(self):
+        obj = kr.Objetivos([{"semana_inicio": date(2026, 8, 31), "usuario": "", "tnps_objetivo": 50,
+                             "tmg_objetivo_seg": 600}])
+        # 2 dias seguidos cumpliendo TNPS: le falta 1 para Chispa
+        fs = [fila(date(2026, 9, d), pro=1, llamadas=1, segundos=900) for d in (14, 15)]
+        p = kr.progreso_medallas(fs, "E1", obj, date(2026, 9, 15),
+                                 {"puesto": 3, "total_agentes": 10, "puesto_semana_anterior": 6})
+        self.assertEqual(set(p), {m[0] for m in kr.MEDALLAS})
+        self.assertAlmostEqual(p["tnps_chispa"]["avance"], 2 / 3)
+        self.assertIn("te falta 1", p["tnps_chispa"]["texto"])
+        self.assertEqual(p["tmg_agil"]["avance"], 0)            # TMG 900 s > 600: no cumple
+        self.assertIn("subiste 3 puestos", p["remontada"]["texto"])
+        self.assertTrue(all(d["como"] for d in p.values()))
+        sin_rk = kr.progreso_medallas(fs, "E1", obj, date(2026, 9, 15))
+        self.assertIsNone(sin_rk["numero_uno"]["avance"])
+
+
+class TestCargaUsuarios(unittest.TestCase):
+    def setUp(self):
+        try:
+            import openpyxl  # noqa: F401
+        except ImportError:
+            self.skipTest("openpyxl no instalado")
+        import carga_usuarios as cu
+        self.cu = cu
+
+    def test_plantilla_ida_y_vuelta_y_validacion(self):
+        import openpyxl
+        with tempfile.TemporaryDirectory() as d:
+            ruta = os.path.join(d, "plantilla.xlsx")
+            self.cu.generar_plantilla(ruta, ["CLARO PREMIUM", "FULL CLARO"], ["Agente", "Supervisor"])
+            wb = openpyxl.load_workbook(ruta)
+            ws = wb["Usuarios"]
+            for fila_x in (["E1", "Ana Torres", "claro premium", "agente", "clave1"],
+                           ["E2", "Beto", "CLARO PREMIUM", "Supervisor", ""],          # usa la clave por defecto
+                           ["E1", "Repetido", "CLARO PREMIUM", "Agente", "abcd"],      # repetido en el archivo
+                           ["E 3", "Con espacio", "CLARO PREMIUM", "Agente", "abcd"],  # usuario invalido
+                           ["E4", "Otra campana", "OTRA", "Agente", "abcd"],           # campana fuera de alcance
+                           ["E5", "Quiere ser Master", "CLARO PREMIUM", "Master", "abcd"],
+                           ["EXISTE", "Ya existe", "CLARO PREMIUM", "Agente", "abcd"],
+                           ["E6", "Clave corta", "CLARO PREMIUM", "Agente", "12"]):
+                ws.append(fila_x)
+            wb.save(ruta)
+            filas = self.cu.leer_archivo(ruta)
+        campanas = {"claro premium": "CLARO PREMIUM", "full claro": "FULL CLARO"}
+        res = self.cu.validar(filas, campanas, ["Agente", "Supervisor"], {"existe"}, "inicial1")
+        por_u = {(r["usuario"], r["fila"]): r for r in res}
+        ok = [r["usuario"] for r in res if not r["errores"]]
+        self.assertEqual(ok, ["E1", "E2"])
+        self.assertEqual(por_u[("E1", 2)]["campana"], "CLARO PREMIUM")   # normalizada
+        self.assertEqual(por_u[("E1", 2)]["rol"], "Agente")
+        self.assertEqual(por_u[("E2", 3)]["clave"], "inicial1")
+        errores = {r["fila"]: " ".join(r["errores"]) for r in res if r["errores"]}
+        self.assertIn("repetido", errores[4])
+        self.assertIn("inválido", errores[5])
+        self.assertIn("campaña", errores[6])
+        self.assertIn("Master", errores[7])
+        self.assertIn("ya existe", errores[8])
+        self.assertIn("contraseña", errores[9])
+
+
 if __name__ == "__main__":
     unittest.main()

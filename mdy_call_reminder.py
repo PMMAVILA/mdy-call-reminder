@@ -105,6 +105,10 @@ try:
 except Exception:
     _comisiones_ui = None
 try:
+    import carga_usuarios as _carga_usuarios
+except Exception:
+    _carga_usuarios = None
+try:
     import datos_supabase as _datos_supabase
     DATOS_SUPABASE_DISPONIBLE = True
 except Exception:
@@ -363,7 +367,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-14.35 (login con Supabase Auth: lista para activar RLS)"
+APP_BUILD = "2026-10-14.36 (login Supabase Auth, vitrina de medallas, carga masiva de usuarios)"
 
 
 SCOPES = [
@@ -6024,7 +6028,44 @@ class MDYCallReminderApp:
         if self.rol_actual != ROL_MASTER:
             btn_eliminar.btn_interno.configure(state="disabled")
         boton_moderno(botonera, "Refrescar", refrescar_tabla, primario=False, ancho=14, icono="refresh").pack(side="left", padx=6)
+        if _carga_usuarios is not None:
+            boton_moderno(botonera, "Carga masiva (Excel)", lambda: self._abrir_carga_masiva(win, refrescar_tabla),
+                          primario=False, ancho=20).pack(side="left", padx=6)
         _finalizar_tamano_ventana(win, centrar_en=self.root)
+
+    def _abrir_carga_masiva(self, padre, al_terminar):
+        """Alta de varios usuarios desde Excel (carga_usuarios.py), con las
+        mismas reglas de esta pantalla: campanas del alcance de quien carga
+        y solo Master crea Ejecutivos/Masters."""
+        cliente = self.worksheet_agentes
+        permitidas, bloqueada, por_defecto = self._alcance_campana_creacion()
+
+        def campanas():
+            if bloqueada:
+                nombres = [por_defecto] if por_defecto else []
+            elif permitidas is not None:
+                nombres = list(permitidas)
+            else:
+                if self.worksheet_campanas is None:
+                    self.worksheet_campanas = conectar_hoja_campanas()
+                nombres = listar_campanas(self.worksheet_campanas)
+            return {n.strip().lower(): n.strip() for n in nombres if n and n.strip()}
+
+        def existentes():
+            return {str(r.get("usuario", "")).strip().lower()
+                    for r in _datos_supabase.listar_agentes(cliente, incluir_inactivos=True)}
+
+        def crear(f):
+            return crear_agente(cliente, f["usuario"], f["nombre"], f.get("campana") or "", f["clave"], rol=f["rol"])
+
+        ctx = self._contexto_kpi()
+        ctx.campanas = campanas
+        ctx.roles_permitidos = (["Agente", "Supervisor", "Ejecutivo", "Master"] if self.rol_actual == ROL_MASTER
+                                else ["Agente", "Supervisor"])
+        ctx.existentes = existentes
+        ctx.crear = crear
+        ctx.al_terminar = al_terminar
+        _carga_usuarios.abrir_carga_masiva(ctx, padre)
 
     # -------------------------------------------------
     # AGENTES CONECTADOS / CONFIGURACION MASIVA

@@ -233,3 +233,123 @@ def vitrina(logros):
         v["veces"] += 1
         v["ultima"] = fecha if v["ultima"] is None or fecha > v["ultima"] else v["ultima"]
     return out
+
+
+# -----------------------------------------------------
+# Avance hacia cada medalla (vitrina del agente)
+# -----------------------------------------------------
+
+COMO_SE_GANA = {
+    "tnps_chispa": f"Cumple el TNPS objetivo {DIAS_CHISPA} días seguidos. Los días sin encuestas "
+                   "(descanso) no cortan la racha.",
+    "tnps_llama": "En una misma semana (lunes a domingo), todos tus días con encuestas sobre el TNPS objetivo.",
+    "tnps_corazon_fuego": "Cierra el mes con tu TNPS acumulado igual o sobre el objetivo.",
+    "tmg_agil": f"Mantén tu TMG dentro del objetivo {DIAS_CHISPA} días seguidos. Los días de descanso "
+                "no cortan la racha.",
+    "tmg_relampago": "En una misma semana, todos tus días con llamadas con TMG dentro del objetivo.",
+    "tmg_maestro_tiempo": "Cierra el mes con tu TMG acumulado dentro del objetivo.",
+    "doble_corona": "Cierra una semana con TNPS y TMG acumulados cumpliendo el objetivo a la vez.",
+    "numero_uno": "Cierra el mes en el primer puesto del ranking de tu campaña.",
+    "remontada": f"Sube {PUESTOS_REMONTADA} puestos o más en el ranking del mes de una semana a la otra.",
+    "leyenda_mdy": f"Cierra {MESES_LEYENDA} meses seguidos cumpliendo TNPS y TMG a la vez.",
+}
+
+
+def _fmt_tnps(v):
+    return "--" if v is None else f"{v:.0f}"
+
+
+def progreso_medallas(filas_agente, usuario, objetivos, hoy, mio=None):
+    """{medalla_id: {"como": texto, "avance": 0..1 o None, "texto": donde va hoy}}.
+    hoy: ultimo dia con datos. mio: fila del ranking del mes (puesto,
+    total_agentes, puesto_semana_anterior) o None."""
+    out = {}
+    obj_t, obj_m = objetivos.para(usuario, hoy)
+    ra = rachas(filas_agente, usuario, objetivos, hoy)
+    for k, mid, nombre_k in (("tnps", "tnps_chispa", "TNPS"), ("tmg", "tmg_agil", "TMG")):
+        n = ra[k]["dias"]
+        if n >= DIAS_CHISPA:
+            texto = (f"Racha actual: {n} días seguidos. Ya la ganaste con esta racha; si se corta, "
+                     f"vuelves a ganarla con {DIAS_CHISPA} días seguidos.")
+        else:
+            restan = DIAS_CHISPA - n
+            texto = (f"Llevas {n} de {DIAS_CHISPA} días seguidos con {nombre_k} cumplido: te falta"
+                     f"{'n' if restan > 1 else ''} {restan}.")
+        out[mid] = {"avance": min(1.0, n / DIAS_CHISPA), "texto": texto}
+
+    # Semana en curso
+    lunes = kc.inicio_semana(hoy)
+    fs_sem = kc.filtrar_periodo(filas_agente, lunes, hoy)
+    a_sem = kc.acumular(fs_sem)
+    diario = dias_cumplidos(fs_sem, usuario, objetivos)
+    for k, mid, nombre_k in (("tnps", "tnps_llama", "TNPS"), ("tmg", "tmg_relampago", "TMG")):
+        dias = [d[k] for d in diario.values() if d[k] is not None]
+        ok = sum(1 for d in dias if d)
+        if not dias:
+            texto, av = "Esta semana todavía no tienes días con datos.", 0.0
+        elif ok == len(dias):
+            texto, av = f"Vas perfecto: {ok} de {ok} días de esta semana cumplidos. ¡Sigue así hasta el domingo!", 1.0
+        else:
+            texto, av = (f"Esta semana {len(dias) - ok} día{'s' if len(dias) - ok > 1 else ''} no cumpli"
+                         f"{'eron' if len(dias) - ok > 1 else 'ó'}: va para la próxima semana."), ok / len(dias)
+        out[mid] = {"avance": av, "texto": texto}
+    ok_t = kc.cumple_tnps(a_sem["tnps"], obj_t)
+    ok_m = kc.cumple_tmg(a_sem["tmg"], obj_m)
+    out["doble_corona"] = {
+        "avance": (bool(ok_t) + bool(ok_m)) / 2,
+        "texto": (f"Esta semana: TNPS {_fmt_tnps(a_sem['tnps'])} (objetivo {_fmt_tnps(obj_t)}) "
+                  f"{'✓' if ok_t else '✗'} · TMG {kc.formato_hms(a_sem['tmg'])} "
+                  f"(objetivo {kc.formato_hms(obj_m)}) {'✓' if ok_m else '✗'}")}
+
+    # Mes en curso
+    a_mes = kc.acumular(kc.filtrar_periodo(filas_agente, kc.inicio_mes(hoy), hoy))
+    ok_t = kc.cumple_tnps(a_mes["tnps"], obj_t)
+    ok_m = kc.cumple_tmg(a_mes["tmg"], obj_m)
+    if a_mes["tnps"] is None or obj_t is None:
+        av_t = 0.0
+    else:
+        av_t = 1.0 if ok_t else max(0.0, min(1.0, (a_mes["tnps"] + 100) / (obj_t + 100)))
+    out["tnps_corazon_fuego"] = {
+        "avance": av_t,
+        "texto": (f"Tu TNPS del mes va en {_fmt_tnps(a_mes['tnps'])} (objetivo {_fmt_tnps(obj_t)}): "
+                  + ("si cierras así, la ganas." if ok_t else
+                     f"te faltan {(obj_t or 0) - (a_mes['tnps'] or 0):.0f} puntos." if a_mes["tnps"] is not None
+                     else "todavía no tienes encuestas este mes."))}
+    if a_mes["tmg"] is None or obj_m is None:
+        av_m = 0.0
+    else:
+        av_m = 1.0 if ok_m else max(0.0, min(1.0, obj_m / a_mes["tmg"]))
+    out["tmg_maestro_tiempo"] = {
+        "avance": av_m,
+        "texto": (f"Tu TMG del mes va en {kc.formato_hms(a_mes['tmg'])} (objetivo {kc.formato_hms(obj_m)}): "
+                  + ("si cierras así, la ganas." if ok_m else
+                     f"te sobran {int(a_mes['tmg'] - obj_m)} s por llamada." if a_mes["tmg"] is not None
+                     and obj_m is not None else "todavía no tienes llamadas este mes."))}
+    meses = periodos_cumplidos(filas_agente, usuario, objetivos, hoy, "mes")
+    seguidos = _racha_hacia_atras([(p["tnps"] and p["tmg"]) if p["tnps"] is not None else None for _, p in meses])
+    actual = seguidos % MESES_LEYENDA
+    out["leyenda_mdy"] = {
+        "avance": actual / MESES_LEYENDA,
+        "texto": (f"Llevas {actual} de {MESES_LEYENDA} meses seguidos cumpliendo ambos. Este mes: "
+                  f"TNPS {'✓' if ok_t else '✗'} · TMG {'✓' if ok_m else '✗'}.")}
+
+    # Ranking
+    if mio and mio.get("puesto"):
+        p, total = mio["puesto"], mio.get("total_agentes") or 0
+        out["numero_uno"] = {"avance": 1.0 if p == 1 else max(0.0, 1 - (p - 1) / max(total - 1, 1)),
+                             "texto": ("Vas 1.º: mantén el primer puesto hasta el cierre del mes." if p == 1
+                                       else f"Vas {p}.º de {total}: te faltan {p - 1} puesto"
+                                            f"{'s' if p > 2 else ''} para el primero.")}
+        previo = mio.get("puesto_semana_anterior")
+        subio = (previo - p) if previo else 0
+        out["remontada"] = {"avance": max(0.0, min(1.0, subio / PUESTOS_REMONTADA)),
+                            "texto": (f"Desde el cierre de la semana pasada subiste {subio} puesto"
+                                      f"{'s' if subio != 1 else ''} (necesitas {PUESTOS_REMONTADA})."
+                                      if previo else f"Vas {p}.º. Sube {PUESTOS_REMONTADA} puestos en una "
+                                                     "semana para ganarla.")}
+    else:
+        for mid in ("numero_uno", "remontada"):
+            out[mid] = {"avance": None, "texto": "Aparece cuando tu supervisor cargue el reporte del mes."}
+    for mid, d in out.items():
+        d["como"] = COMO_SE_GANA[mid]
+    return out

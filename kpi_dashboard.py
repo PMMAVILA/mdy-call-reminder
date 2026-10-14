@@ -467,8 +467,12 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
 
     # --- Vitrina de medallas
     v = _tarjeta(cont, ctx, fill="x", padx=18, pady=(14, 18))
-    _lbl(v, "Mis medallas", ctx, ("Archivo ExtraBold", 13)).pack(anchor="w", padx=14, pady=(12, 2))
-    _lbl(v, "Las grises con candado todavía no las ganas. Pasa el mouse sobre una para ver cómo se gana.",
+    fila_v = tk.Frame(v, bg=C["card"])
+    fila_v.pack(fill="x", padx=14, pady=(12, 2))
+    _lbl(fila_v, "Mis medallas", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+    ctx.boton_moderno(fila_v, "Ver vitrina y cómo ganarlas", lambda: abrir_mis_medallas(ctx, res),
+                      primario=False, ancho=24).pack(side="right")
+    _lbl(v, "Las grises con candado todavía no las ganas. En la vitrina ves cómo ganar cada una y cuánto te falta.",
          ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14)
     pintar_vitrina(ctx, v, res["vitrina"])
 
@@ -543,6 +547,105 @@ def pintar_vitrina(ctx, parent, vitrina, tam=72):
     return grilla
 
 
+def abrir_mis_medallas(ctx, res=None):
+    """Vitrina completa del agente: las 10 medallas, ganadas (con brillo y
+    cuantas veces) o bloqueadas, con como se gana cada una y cuanto le
+    falta hoy. res: resumen_agente() ya cargado, o None para leerlo."""
+    C = ctx.C
+    win, cuerpo = _ventana(ctx, "Mis medallas", 1140, 780)
+    cab = tk.Frame(cuerpo, bg=C["bg"])
+    cab.pack(fill="x", padx=18, pady=(14, 6))
+    lbl_sub = _lbl(cab, "MIS MEDALLAS", ctx, ("Archivo SemiBold", 9), C["text_dim"], bg=C["bg"])
+    lbl_sub.pack(anchor="w")
+    lbl_titulo = _lbl(cab, "Vitrina de medallas", ctx, ("Archivo ExtraBold", 18), bg=C["bg"])
+    lbl_titulo.pack(anchor="w")
+    contenido = tk.Frame(cuerpo, bg=C["bg"])
+    contenido.pack(fill="both", expand=True)
+    aviso = _cargando(contenido, ctx)
+
+    def pintar(r):
+        if not win.winfo_exists():
+            return
+        for w in contenido.winfo_children():
+            w.destroy()
+        _pintar_mis_medallas(ctx, contenido, r, lbl_sub, lbl_titulo)
+
+    if res is not None:
+        pintar(res)
+    else:
+        _en_hilo(ctx, lambda: cargar_datos_agente(ctx), pintar,
+                 lambda e: win.winfo_exists() and aviso.configure(text=f"No se pudieron cargar tus medallas: {e}"))
+    return win
+
+
+def _pintar_mis_medallas(ctx, cont, res, lbl_sub, lbl_titulo):
+    C = ctx.C
+    vit = res["vitrina"]
+    prog = kr.progreso_medallas(res["filas"], res["usuario"], res["objetivos"], res["ref"], res.get("mio"))
+    ganadas = sum(1 for m in kr.MEDALLAS if m[0] in vit)
+    total_logros = sum(v["veces"] for v in vit.values())
+    lbl_titulo.configure(text=f"Tienes {ganadas} de {len(kr.MEDALLAS)} medallas")
+    lbl_sub.configure(text=f"MIS MEDALLAS · {total_logros} LOGRO{'S' if total_logros != 1 else ''} EN TOTAL"
+                           f" · DATOS AL {res['ref']:%d/%m/%Y}")
+    # La que esta mas cerca (sin ganar) va en el relato, para dar un paso concreto
+    en_camino = [mid for mid, p in prog.items() if mid not in vit and (p["avance"] or 0) >= 1]
+    cerca = sorted(((p["avance"], mid) for mid, p in prog.items()
+                    if mid not in vit and p["avance"] is not None and p["avance"] < 1), reverse=True)
+    frases = []
+    if en_camino:
+        nombres = [medallas.nombre(m) for m in en_camino]
+        lista = nombres[0] if len(nombres) == 1 else ", ".join(nombres[:-1]) + " y " + nombres[-1]
+        frases.append(f"Vas en camino de desbloquear {lista}: mantén el ritmo hasta el cierre.")
+    if cerca:
+        mid = cerca[0][1]
+        frases.append(f"La siguiente más cercana es {medallas.nombre(mid)}: {prog[mid]['texto']}")
+    if frases:
+        _relato(cont, ctx, " ".join(frases))
+    elif ganadas == len(kr.MEDALLAS):
+        _relato(cont, ctx, "¡Tienes todas las medallas! Cada semana y cada mes puedes volver a ganarlas.")
+    grilla = tk.Frame(cont, bg=C["bg"])
+    grilla.pack(fill="both", expand=True, padx=14, pady=(4, 18))
+    columnas = 5
+    for c in range(columnas):
+        grilla.columnconfigure(c, weight=1, uniform="med")
+    animaciones = []
+    # primero las ganadas, despues las bloqueadas de la mas cercana a la mas lejana
+    orden = sorted(kr.MEDALLAS, key=lambda m: (m[0] not in vit,
+                                                -(prog.get(m[0], {}).get("avance") or 0)))
+    for i, (mid, nombre_m, _desc, _ind) in enumerate(orden):
+        info = vit.get(mid)
+        p = prog.get(mid, {})
+        bg = C["card"]
+        tarjeta = _tarjeta(grilla, ctx, borde=C["accent"] if info else None)
+        tarjeta.grid(row=i // columnas, column=i % columnas, sticky="nsew", padx=5, pady=5)
+        lbl_img = tk.Label(tarjeta, bg=bg)
+        lbl_img.pack(pady=(12, 2))
+        if info:
+            animaciones.append(medallas.MedallaAnimada(lbl_img, ctx.base_dir, mid, 96, "brillo"))
+        else:
+            img = medallas.imagen(ctx.base_dir, mid, 96, bloqueada=True)
+            lbl_img.configure(image=img)
+            lbl_img.image = img
+        _lbl(tarjeta, nombre_m, ctx, ("Archivo ExtraBold", 11), bg=bg).pack()
+        if info:
+            estado = f"Ganada ×{info['veces']} · última {info['ultima']:%d/%m}"
+            _lbl(tarjeta, estado, ctx, ("Archivo SemiBold", 9), C["accent"], bg=bg).pack()
+        else:
+            _lbl(tarjeta, "Bloqueada", ctx, ("Archivo SemiBold", 9), C["text_muted"], bg=bg).pack()
+        _lbl(tarjeta, "CÓMO SE GANA", ctx, ("Archivo SemiBold", 7), C["text_dim"], bg=bg).pack(
+            anchor="w", padx=12, pady=(8, 0))
+        _lbl(tarjeta, p.get("como", ""), ctx, ("Archivo", 9), bg=bg, wraplength=180, justify="left",
+             anchor="w").pack(anchor="w", fill="x", padx=12)
+        _lbl(tarjeta, "TU AVANCE", ctx, ("Archivo SemiBold", 7), C["text_dim"], bg=bg).pack(
+            anchor="w", padx=12, pady=(8, 0))
+        if p.get("avance") is not None:
+            color = C["accent"] if (p["avance"] >= 1 or info) else FUEGO
+            _barra_progreso(tarjeta, ctx, p["avance"], color, bg).pack(fill="x", padx=12, pady=(2, 2))
+        _lbl(tarjeta, p.get("texto", ""), ctx, ("Archivo", 9), C["text_dim"], bg=bg, wraplength=180,
+             justify="left", anchor="w").pack(anchor="w", fill="x", padx=12, pady=(0, 12))
+    cont.animaciones_medallas = animaciones
+
+
 def _tooltip(widget, ctx, texto):
     estado = {"tip": None}
 
@@ -604,10 +707,17 @@ def pintar_tarjeta_mis_rachas(ctx, parent, res, al_click):
     for w in parent.winfo_children():
         w.destroy()
     pintar_rachas(ctx, parent, res["rachas"], bg=C["card"], compacto=True)
-    enlace = tk.Label(parent, text="Ver mi desempeño →", bg=C["card"], fg=C["accent"],
+    pie = tk.Frame(parent, bg=C["card"])
+    pie.pack(fill="x", padx=12, pady=(0, 6))
+    enlace = tk.Label(pie, text="Ver mi desempeño →", bg=C["card"], fg=C["accent"],
                       font=("Archivo SemiBold", 8), cursor="hand2")
-    enlace.pack(anchor="e", padx=12, pady=(0, 6))
+    enlace.pack(side="right")
     enlace.bind("<Button-1>", lambda _e: al_click())
+    vit = res.get("vitrina") or {}
+    medallas_lbl = tk.Label(pie, text=f"Mis medallas ({sum(1 for m in kr.MEDALLAS if m[0] in vit)}/{len(kr.MEDALLAS)}) →",
+                            bg=C["card"], fg=C["accent"], font=("Archivo SemiBold", 8), cursor="hand2")
+    medallas_lbl.pack(side="left")
+    medallas_lbl.bind("<Button-1>", lambda _e: abrir_mis_medallas(ctx, res))
 
 
 def mostrar_desbloqueos(ctx, res, vistos, guardar_vistos):
