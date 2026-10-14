@@ -65,6 +65,20 @@ class TestCalculo(unittest.TestCase):
         self.assertEqual([r["usuario"] for r in rk[:2]], ["A", "B"])
         self.assertEqual({r["usuario"]: r["puesto_tnps"] for r in rk}["C"], 3)  # sin encuestas -> al final
 
+    def test_volumen_primero(self):
+        d = date(2026, 9, 1)
+        fs = [fila(d, "POCO", pro=1, llamadas=1, segundos=60),                     # 100 con 1 encuesta, TMG 60 s
+              fila(d, "A", pro=9, det=1, llamadas=40, segundos=40 * 600),           # 80 con 10 encuestas
+              fila(d, "B", pro=8, det=2, llamadas=50, segundos=50 * 500),           # 60 con 10 encuestas
+              fila(d, "C", pro=17, det=3, llamadas=60, segundos=60 * 500)]          # 70 con 20 encuestas
+        rk = {r["usuario"]: r for r in kc.ranking(fs)}
+        # mediana de encuestas = 10: POCO (1) compite despues aunque tenga 100
+        self.assertEqual(sorted(rk, key=lambda u: rk[u]["puesto_tnps"]), ["A", "C", "B", "POCO"])
+        # mediana de llamadas = 45: compiten primero B y C (empatan en 500 s; gana C por mas
+        # llamadas); A (40) y POCO (1) quedan debajo de la mediana y se ordenan entre ellos por TMG
+        self.assertEqual(sorted(rk, key=lambda u: rk[u]["puesto_tmg"]), ["C", "B", "POCO", "A"])
+        self.assertFalse(rk["POCO"]["volumen_ok_tnps"])
+
     def test_proyeccion_repite_ritmo_del_mes(self):
         lunes = date(2026, 9, 14)
         mes = [fila(date(2026, 9, d), pro=4, det=1, llamadas=10, segundos=6000) for d in range(1, 11)]

@@ -263,6 +263,12 @@ def _tabla_ranking(ctx, parent, filas, vista, yo=None, alto=8):
                   "_u": f["usuario"]} for f in orden]
     else:
         clave = {"General": "puesto", "TNPS": "puesto_tnps", "TMG": "puesto_tmg"}[vista]
+        if vista in ("TNPS", "TMG"):
+            vol = "encuestas" if vista == "TNPS" else "llamadas"
+            minimo = kc.umbral_volumen([f.get(vol) for f in filas])
+            _lbl(parent, f"Compiten primero quienes tienen al menos {minimo:g} {vol} (la mediana del equipo); "
+                         f"a igualdad, gana quien tiene más {vol}.", ctx, ctx.F["small"], C["text_dim"],
+                 wraplength=560, justify="left").pack(anchor="w", padx=14, pady=(0, 4))
         orden = sorted(filas, key=lambda f: (f.get(clave) or 10 ** 6, f["puesto"]))
         if vista == "General":
             cols = [("pos", "#"), ("nombre", "Agente"), ("tnps", "TNPS"), ("tmg", "TMG"), ("encuestas", "Encuestas")]
@@ -570,8 +576,8 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
         for w in zona_tabla.winfo_children():
             w.destroy()
         nota = {"General": "Puesto general = promedio de tu puesto en TNPS y en TMG",
-                "TNPS": "Ordenado por TNPS del mes (más alto primero)",
-                "TMG": "Ordenado por TMG del mes (más bajo primero)",
+                "TNPS": "Mejor TNPS del mes con más encuestas",
+                "TMG": "Menor TMG del mes con más llamadas recibidas",
                 "Racha TNPS": "Días seguidos cumpliendo el TNPS objetivo, al corte del ranking",
                 "Racha TMG": "Días seguidos con TMG dentro del objetivo, al corte del ranking"}[vista]
         _lbl(zona_tabla, nota, ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(0, 6))

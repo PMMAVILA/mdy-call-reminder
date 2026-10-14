@@ -178,13 +178,26 @@ def tmg_necesario(filas_semana, objetivo_seg, llamadas_restantes):
 # Ranking
 # -----------------------------------------------------
 
-def ranking(filas_periodo, nombres=None):
-    """Ranking de todos los agentes del periodo (sin minimo de encuestas).
+def umbral_volumen(valores):
+    """Volumen minimo para competir primero en un ranking: la mediana del
+    equipo en el periodo (encuestas para TNPS, llamadas para TMG)."""
+    v = sorted(x or 0 for x in valores)
+    if not v:
+        return 0
+    m = len(v) // 2
+    return v[m] if len(v) % 2 else (v[m - 1] + v[m]) / 2
 
-    Puesto combinado = promedio de su puesto en TNPS (mayor es mejor) y su
-    puesto en TMG (menor es mejor). Un agente sin encuestas va al final del
-    ranking de TNPS; sin llamadas, al final del de TMG. Empates: mas
-    encuestas primero, luego mas llamadas.
+
+def ranking(filas_periodo, nombres=None):
+    """Ranking de todos los agentes del periodo (todos aparecen).
+
+    TNPS: primero compiten quienes tienen al menos la mediana de encuestas
+    del equipo (volumen representativo); entre ellos, mayor TNPS y, a
+    igualdad, mas encuestas. Despues, con el mismo criterio, los de menos
+    encuestas; al final, sin encuestas.
+    TMG: igual con la mediana de llamadas recibidas: menor TMG y, a
+    igualdad, mas llamadas.
+    Puesto general = promedio del puesto en TNPS y en TMG.
     Devuelve una lista de dicts ordenada: usuario, nombre, tnps, tmg,
     encuestas, llamadas, puesto_tnps, puesto_tmg, puesto.
     """
@@ -196,15 +209,19 @@ def ranking(filas_periodo, nombres=None):
         filas.append({"usuario": usuario, "nombre": nombre, "tnps": a["tnps"], "tmg": a["tmg"],
                       "encuestas": a["encuestas"], "llamadas": a["llamadas"]})
 
-    def _puestos(clave, mejor_mayor):
+    def _puestos(clave, mejor_mayor, volumen):
+        minimo = umbral_volumen([f[volumen] for f in filas])
         con = [f for f in filas if f[clave] is not None]
         sin = [f for f in filas if f[clave] is None]
-        con.sort(key=lambda f: ((-f[clave]) if mejor_mayor else f[clave], -f["encuestas"], -f["llamadas"]))
-        for i, f in enumerate(con + sin):
+        orden = lambda f: ((-f[clave]) if mejor_mayor else f[clave], -f[volumen])  # noqa: E731
+        altos = sorted([f for f in con if f[volumen] >= minimo], key=orden)
+        bajos = sorted([f for f in con if f[volumen] < minimo], key=orden)
+        for i, f in enumerate(altos + bajos + sin):
             f["puesto_" + clave] = i + 1
+            f["volumen_ok_" + clave] = f in altos
 
-    _puestos("tnps", True)
-    _puestos("tmg", False)
+    _puestos("tnps", True, "encuestas")
+    _puestos("tmg", False, "llamadas")
     filas.sort(key=lambda f: ((f["puesto_tnps"] + f["puesto_tmg"]) / 2, f["puesto_tnps"], -f["encuestas"]))
     for i, f in enumerate(filas):
         f["puesto"] = i + 1
