@@ -205,6 +205,96 @@ def nombre_corto(nombre):
     return " ".join(p.capitalize() for p in partes)
 
 
+MESES_NOMBRE = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre",
+                "Octubre", "Noviembre", "Diciembre"]
+
+
+def _nombre_mes(d):
+    return f"{MESES_NOMBRE[d.month - 1]} {d.year}"
+
+
+def _fin_mes(d):
+    ini = kc.inicio_mes(d)
+    return (date(ini.year + 1, 1, 1) if ini.month == 12 else date(ini.year, ini.month + 1, 1)) - timedelta(days=1)
+
+
+def _hasta_para_mes(mes, hoy):
+    """Ultimo dia a mirar: hoy si es el mes en curso, fin de mes si es uno pasado."""
+    return hoy if mes is None or kc.inicio_mes(mes) >= kc.inicio_mes(hoy) else _fin_mes(mes)
+
+
+def _selector_mes(ctx, parent, meses, actual, al_elegir, bg):
+    """Combobox 'Octubre 2026' con los meses que tienen datos (mas el actual)."""
+    meses = sorted(set(meses) | {kc.inicio_mes(actual)}, reverse=True)
+    etiquetas = {_nombre_mes(m): m for m in meses}
+    _lbl(parent, "Mes", ctx, ctx.F["label_bold"], bg=bg).pack(side="left", padx=(0, 6))
+    combo = ctx.combobox_moderno(parent, values=list(etiquetas), state="readonly", width=16)
+    combo.set(_nombre_mes(actual))
+    combo.pack(side="left", padx=(0, 10))
+    combo.bind("<<ComboboxSelected>>", lambda _e: al_elegir(etiquetas[combo.get()]))
+    return combo
+
+
+VISTAS_RANKING = ["General", "TNPS", "TMG", "Racha TNPS", "Racha TMG"]
+
+
+def _tabla_ranking(ctx, parent, filas, vista, yo=None, alto=8):
+    """Ranking en una de sus vistas. filas: dicts con usuario, nombre, puesto,
+    puesto_tnps, puesto_tmg, tnps, tmg, encuestas, llamadas, racha_tnps,
+    racha_tmg. Devuelve el Treeview (o None si no hay datos para esa vista)."""
+    C = ctx.C
+    yo = (yo or "").lower()
+    if vista in ("Racha TNPS", "Racha TMG"):
+        clave = "racha_tnps" if vista == "Racha TNPS" else "racha_tmg"
+        if all(f.get(clave) is None for f in filas):
+            _lbl(parent, "Las rachas aparecen en el ranking desde la próxima carga del reporte.", ctx,
+                 ctx.F["label"], C["text_dim"]).pack(anchor="w", padx=14, pady=(4, 12))
+            return None
+        orden = sorted(filas, key=lambda f: (-(f.get(clave) or 0), f["puesto"]))
+        puestos, previo, pos = {}, None, 0
+        for i, f in enumerate(orden, 1):
+            if f.get(clave) != previo:
+                pos, previo = i, f.get(clave)
+            puestos[f["usuario"]] = pos
+        cols = [("pos", "#"), ("nombre", "Agente"), ("racha", "Días seguidos"),
+                ("valor", "TNPS" if clave == "racha_tnps" else "TMG")]
+        datos = [{"pos": puestos[f["usuario"]], "nombre": f["nombre"], "racha": f.get(clave) or 0,
+                  "valor": kc.formato_tnps(f["tnps"]) if clave == "racha_tnps" else kc.formato_hms(f["tmg"]),
+                  "_u": f["usuario"]} for f in orden]
+    else:
+        clave = {"General": "puesto", "TNPS": "puesto_tnps", "TMG": "puesto_tmg"}[vista]
+        orden = sorted(filas, key=lambda f: (f.get(clave) or 10 ** 6, f["puesto"]))
+        if vista == "General":
+            cols = [("pos", "#"), ("nombre", "Agente"), ("tnps", "TNPS"), ("tmg", "TMG"), ("encuestas", "Encuestas")]
+        elif vista == "TNPS":
+            cols = [("pos", "#"), ("nombre", "Agente"), ("tnps", "TNPS"), ("encuestas", "Encuestas")]
+        else:
+            cols = [("pos", "#"), ("nombre", "Agente"), ("tmg", "TMG"), ("llamadas", "Llamadas")]
+        datos = [{"pos": f.get(clave) or "-", "nombre": f["nombre"], "tnps": kc.formato_tnps(f["tnps"]),
+                  "tmg": kc.formato_hms(f["tmg"]), "encuestas": f.get("encuestas") or 0,
+                  "llamadas": f.get("llamadas") or 0, "_u": f["usuario"]} for f in orden]
+    for d in datos:
+        if d["_u"].lower() == yo:
+            d["nombre"] = "Tú · " + d["nombre"]
+    tv = _tabla(parent, ctx, cols, datos, alto=alto, resaltar=lambda d: "yo" if d["_u"].lower() == yo else None,
+                anchos={"pos": 50, "nombre": 250, "racha": 110, "valor": 90, "tnps": 80, "tmg": 90,
+                        "encuestas": 90, "llamadas": 90})
+    for i, (iid, d) in enumerate(zip(tv.get_children(), datos)):
+        if d["_u"].lower() == yo and i >= alto - 1:
+            # solo se desplaza si la fila propia no entra en lo visible
+            tv.after_idle(lambda iid=iid: tv.winfo_exists() and tv.see(iid))
+    return tv
+
+
+def _filas_ranking_guardado(rk):
+    """kpi_ranking (lo que lee el agente) -> formato de _tabla_ranking."""
+    return [{"usuario": r["usuario"], "nombre": nombre_corto(r.get("nombre_agente")) or r["usuario"],
+             "puesto": r["puesto"], "puesto_tnps": r.get("puesto_tnps"), "puesto_tmg": r.get("puesto_tmg"),
+             "tnps": r.get("tnps"), "tmg": r.get("tmg_seg"), "encuestas": r.get("encuestas"),
+             "llamadas": r.get("llamadas"), "racha_tnps": r.get("racha_tnps"), "racha_tmg": r.get("racha_tmg")}
+            for r in rk]
+
+
 def _texto_tnps(v):
     return kc.formato_tnps(v)
 
@@ -266,35 +356,44 @@ def _serie_diaria(filas, desde, hasta, campo):
 # AGENTE: Mi desempeno
 # -----------------------------------------------------
 
-def cargar_datos_agente(ctx, hoy=None):
+def cargar_datos_agente(ctx, hoy=None, mes=None):
     """Lo que necesita el agente, leyendo solo lo suyo: su historia,
     objetivos de su campana, el ranking guardado del mes y sus medallas de
-    ranking. Corre en un hilo."""
-    hoy = hoy or date.today()
+    ranking. mes: date del mes a mirar (None = el mes de los ultimos datos).
+    Corre en un hilo."""
+    hoy_real = hoy or date.today()
+    hasta = _hasta_para_mes(mes, hoy_real)
     cli = ctx.cliente()
-    filas = datos_kpi.listar_kpi(cli, hoy - timedelta(days=DIAS_HISTORIA), hoy, usuario=ctx.usuario)
+    filas = datos_kpi.listar_kpi(cli, hasta - timedelta(days=DIAS_HISTORIA), hasta, usuario=ctx.usuario)
     objetivos = datos_kpi.listar_objetivos(cli, ctx.campana) if ctx.campana else []
-    ref = max([f["fecha"] for f in filas], default=hoy)
+    if mes is not None:
+        del_mes = [f["fecha"] for f in filas if kc.inicio_mes(f["fecha"]) == kc.inicio_mes(mes)]
+        ref = max(del_mes, default=hasta)
+    else:
+        ref = max([f["fecha"] for f in filas], default=hasta)
     rk = datos_kpi.ranking_mes(cli, ctx.campana, kc.inicio_mes(ref)) if ctx.campana else []
-    logros_rk = datos_kpi.logros_ranking(cli, usuario=ctx.usuario)
-    return resumen_agente(ctx.usuario, filas, objetivos, rk, logros_rk, hoy)
+    logros_rk = [l for l in datos_kpi.logros_ranking(cli, usuario=ctx.usuario) if l[1] <= hasta]
+    res = resumen_agente(ctx.usuario, filas, objetivos, rk, logros_rk, hasta, ref=ref)
+    res["meses"] = datos_kpi.meses_con_ranking(cli, ctx.campana) if ctx.campana else []
+    return res
 
 
-def resumen_agente(usuario, filas, objetivos_filas, rk, logros_rk, hoy):
+def resumen_agente(usuario, filas, objetivos_filas, rk, logros_rk, hoy, ref=None):
     """Calculos del agente (puro, sin UI): lo usan la pantalla y la vista principal."""
     obj = kr.Objetivos(objetivos_filas)
-    ref = max([f["fecha"] for f in filas], default=hoy)
+    ref = ref or max([f["fecha"] for f in filas], default=hoy)
     mio = next((r for r in rk if r["usuario"].lower() == (usuario or "").lower()), None)
     logros = kr.medallas_agente(filas, usuario, obj, hoy) + list(logros_rk)
     return {"usuario": usuario, "filas": filas, "objetivos": obj, "ref": ref, "hoy": hoy,
             "rachas": kr.rachas(filas, usuario, obj, ref), "ranking": rk, "mio": mio,
-            "logros": logros, "vitrina": kr.vitrina(logros)}
+            "logros": logros, "vitrina": kr.vitrina(logros),
+            "campana_res": kc.resumen_campana_desde_ranking(rk) if rk else None}
 
 
 def abrir_mi_desempeno(ctx):
     C = ctx.C
     win, cuerpo = _ventana(ctx, "Mi desempeño", 1120, 760)
-    estado = {"periodo": "Semana", "direccion": "Total", "res": None}
+    estado = {"periodo": "Semana", "direccion": "Total", "res": None, "rk_vista": "General", "mes": None}
     cab = tk.Frame(cuerpo, bg=C["bg"])
     cab.pack(fill="x", padx=18, pady=(14, 6))
     izq = tk.Frame(cab, bg=C["bg"])
@@ -321,18 +420,30 @@ def abrir_mi_desempeno(ctx):
                 lambda v: (estado.update(direccion=v), repintar())).pack(side="right", padx=(8, 0))
     _segmentado(der, ctx, ["Día", "Semana", "Mes"], "Semana",
                 lambda v: (estado.update(periodo=v), repintar())).pack(side="right")
+    zona_mes = tk.Frame(der, bg=C["bg"])
+    zona_mes.pack(side="right")
 
-    def listo(res):
-        if not win.winfo_exists():
-            return
-        estado["res"] = res
-        repintar()
+    def cargar(mes=None):
+        estado["mes"] = mes
+        for w in contenido.winfo_children():
+            w.destroy()
+        aviso = _cargando(contenido, ctx)
 
-    def fallo(e):
-        if win.winfo_exists():
-            aviso.configure(text=f"No se pudieron cargar tus datos: {e}")
+        def listo(res):
+            if not win.winfo_exists():
+                return
+            estado["res"] = res
+            if not zona_mes.winfo_children():
+                _selector_mes(ctx, zona_mes, res.get("meses", []), res["ref"], cargar, C["bg"])
+            repintar()
 
-    _en_hilo(ctx, lambda: cargar_datos_agente(ctx), listo, fallo)
+        def fallo(e):
+            if win.winfo_exists():
+                aviso.configure(text=f"No se pudieron cargar tus datos: {e}")
+
+        _en_hilo(ctx, lambda: cargar_datos_agente(ctx, mes=mes), listo, fallo)
+
+    cargar()
 
 
 def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
@@ -361,6 +472,8 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     _relato(cont, ctx, kpi_relatos.relato_agente(periodo, act, obj_t, obj_m, proy,
                                                  mio["puesto"] if mio else None,
                                                  mio.get("puesto_semana_anterior") if mio else None))
+    _pintar_resultado_campana(ctx, cont, res, ref,
+                              kc.acumular(kc.filtrar_periodo(res["filas"], kc.inicio_mes(ref), ref)))
 
     fila_kpi = tk.Frame(cont, bg=C["bg"])
     fila_kpi.pack(fill="x", padx=18)
@@ -429,19 +542,29 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     abajo.columnconfigure(1, weight=2, uniform="ab")
     r = _tarjeta(abajo, ctx)
     r.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-    _lbl(r, "Ranking del mes", ctx, ("Archivo ExtraBold", 13)).pack(anchor="w", padx=14, pady=(12, 2))
-    _lbl(r, "Puesto combinado = promedio de tu puesto en TNPS y en TMG", ctx, ctx.F["small"],
-         C["text_dim"]).pack(anchor="w", padx=14, pady=(0, 6))
     rk = res["ranking"]
+    cab_r = tk.Frame(r, bg=C["card"])
+    cab_r.pack(fill="x", padx=14, pady=(12, 2))
+    _lbl(cab_r, f"Ranking de {_nombre_mes(ref)}", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+    zona_tabla = tk.Frame(r, bg=C["card"])
+
+    def pintar_ranking(vista):
+        estado["rk_vista"] = vista
+        for w in zona_tabla.winfo_children():
+            w.destroy()
+        nota = {"General": "Puesto general = promedio de tu puesto en TNPS y en TMG",
+                "TNPS": "Ordenado por TNPS del mes (más alto primero)",
+                "TMG": "Ordenado por TMG del mes (más bajo primero)",
+                "Racha TNPS": "Días seguidos cumpliendo el TNPS objetivo, al corte del ranking",
+                "Racha TMG": "Días seguidos con TMG dentro del objetivo, al corte del ranking"}[vista]
+        _lbl(zona_tabla, nota, ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(0, 6))
+        _tabla_ranking(ctx, zona_tabla, _filas_ranking_guardado(rk), vista, res["usuario"], alto=7)
+
     if rk:
-        yo = (res["usuario"] or "").lower()
-        visibles = [x for x in rk if x["puesto"] <= 5 or x["usuario"].lower() == yo]
-        filas_t = [{"puesto": x["puesto"], "nombre": ("Tú · " if x["usuario"].lower() == yo else "") + (x.get("nombre_agente") or x["usuario"]),
-                    "tnps": kc.formato_tnps(x["tnps"]), "tmg": kc.formato_hms(x["tmg_seg"]),
-                    "encuestas": x["encuestas"], "_yo": x["usuario"].lower() == yo} for x in visibles]
-        _tabla(r, ctx, [("puesto", "#"), ("nombre", "Agente"), ("tnps", "TNPS"), ("tmg", "TMG"),
-                        ("encuestas", "Encuestas")], filas_t, alto=min(7, len(filas_t)),
-               resaltar=lambda f: "yo" if f["_yo"] else None, anchos={"nombre": 260, "puesto": 50})
+        _segmentado(cab_r, ctx, VISTAS_RANKING, estado.get("rk_vista", "General"), pintar_ranking,
+                    bg=C["card"]).pack(side="right")
+        zona_tabla.pack(fill="both", expand=True)
+        pintar_ranking(estado.get("rk_vista", "General"))
         mio = res["mio"]
         if mio and mio["puesto"] > 1:
             arriba = next((x for x in rk if x["puesto"] == mio["puesto"] - 1), None)
@@ -475,6 +598,50 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     _lbl(v, "Las grises con candado todavía no las ganas. En la vitrina ves cómo ganar cada una y cuánto te falta.",
          ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14)
     pintar_vitrina(ctx, v, res["vitrina"])
+
+
+def _pintar_resultado_campana(ctx, cont, res, ref, mes_propio):
+    """Banda con el TNPS y TMG de toda la campana en el mes (del ranking
+    publicado) frente al objetivo, y la comparacion con el propio agente:
+    que todo el equipo sepa como va la campana."""
+    C = ctx.C
+    cres = res.get("campana_res")
+    if not cres or (cres["tnps"] is None and cres["tmg"] is None):
+        return
+    obj_t, obj_m = res["objetivos"].para("", ref)
+    caja = _tarjeta(cont, ctx, fill="x", padx=18, pady=(0, 10))
+    fila = tk.Frame(caja, bg=C["card"])
+    fila.pack(fill="x", padx=14, pady=10)
+    izq = tk.Frame(fila, bg=C["card"])
+    izq.pack(side="left", fill="x", expand=True)
+    corte = cres.get("corte")
+    _etiqueta_seccion(izq, f"Resultado de toda la campaña · {_nombre_mes(ref)}"
+                      + (f" · al {corte:%d/%m}" if hasattr(corte, "day") else ""), ctx).pack(anchor="w")
+    frases = []
+    if cres["tnps"] is not None and obj_t is not None:
+        d = cres["tnps"] - obj_t
+        frases.append(f"TNPS {d:+.1f} vs objetivo" if abs(d) >= 0.05 else "TNPS justo en el objetivo")
+    if cres["tmg"] is not None and obj_m is not None:
+        d = cres["tmg"] - obj_m
+        frases.append(f"TMG {int(round(abs(d)))} s {'sobre' if d > 0 else 'dentro del'} objetivo")
+    texto = " · ".join(frases) or "Sin objetivo de campaña cargado."
+    tu = []
+    if mes_propio["tnps"] is not None and cres["tnps"] is not None:
+        tu.append(f"tu TNPS {'suma' if mes_propio['tnps'] >= cres['tnps'] else 'resta'} al de la campaña")
+    if mes_propio["tmg"] is not None and cres["tmg"] is not None:
+        tu.append(f"tu TMG {'ayuda a bajar' if mes_propio['tmg'] <= cres['tmg'] else 'sube'} el de la campaña")
+    _lbl(izq, texto + (f". Este mes {' y '.join(tu)}." if tu else ""), ctx, ctx.F["label"], C["text_dim"],
+         wraplength=520, justify="left").pack(anchor="w")
+    der = tk.Frame(fila, bg=C["card"])
+    der.pack(side="right")
+    for etq, val, nota, ok in (
+            ("TNPS campaña", kc.formato_tnps(cres["tnps"]),
+             f"objetivo {kc.formato_tnps(obj_t)} · {cres['encuestas']:,} encuestas" if obj_t is not None
+             else f"{cres['encuestas']:,} encuestas", kc.cumple_tnps(cres["tnps"], obj_t)),
+            ("TMG campaña", kc.formato_hms(cres["tmg"]),
+             f"objetivo {kc.formato_hms(obj_m)} · {cres['llamadas']:,} llamadas" if obj_m is not None
+             else f"{cres['llamadas']:,} llamadas", kc.cumple_tmg(cres["tmg"], obj_m))):
+        _bloque_numero(der, ctx, etq, val, nota, ok).pack(side="left", padx=(18, 0))
 
 
 def pintar_rachas(ctx, parent, rachas, bg, compacto=False):
@@ -699,6 +866,10 @@ def pintar_etiquetas_encabezado(ctx, frame, res, al_click):
         if prev and prev > mio["puesto"]:
             txt += f" ▲{prev - mio['puesto']}"
         _chip(None, txt, C["accent_dark"], C["accent_dim"])
+    cres = res.get("campana_res")
+    if cres and (cres["tnps"] is not None or cres["tmg"] is not None):
+        _chip(None, f"Campaña: TNPS {kc.formato_tnps(cres['tnps'])} · TMG {kc.formato_hms(cres['tmg'])}",
+              C["card_alt"], C["text"])
 
 
 def pintar_tarjeta_mis_rachas(ctx, parent, res, al_click):
@@ -981,14 +1152,22 @@ def abrir_carga_reporte(ctx):
 # SUPERVISOR: datos de la campana
 # -----------------------------------------------------
 
-def _cargar_campana(ctx, campana, dias):
+def _cargar_campana(ctx, campana, dias, mes=None):
+    """Datos de la campana hasta el fin del mes elegido (o hoy si es el mes
+    en curso). ref = ultimo dia con datos de ese mes."""
     hoy = date.today()
+    hasta = _hasta_para_mes(mes, hoy)
     cli = ctx.cliente()
-    filas = datos_kpi.listar_kpi(cli, hoy - timedelta(days=dias), hoy, campana=campana)
+    filas = datos_kpi.listar_kpi(cli, hasta - timedelta(days=dias), hasta, campana=campana)
     obj = kr.Objetivos(datos_kpi.listar_objetivos(cli, campana))
     nombres = ctx.agentes_conocidos(campana)
-    return {"filas": filas, "obj": obj, "nombres": nombres, "hoy": hoy,
-            "ref": max([f["fecha"] for f in filas], default=hoy)}
+    if mes is not None:
+        ref = max([f["fecha"] for f in filas if kc.inicio_mes(f["fecha"]) == kc.inicio_mes(mes)], default=None)
+    else:
+        ref = max([f["fecha"] for f in filas], default=hoy)
+    return {"filas": filas, "obj": obj, "nombres": nombres, "hoy": hasta, "ref": ref or hasta,
+            "sin_datos_mes": mes is not None and ref is None, "mes": mes,
+            "meses": datos_kpi.meses_con_ranking(cli, campana)}
 
 
 def _selector_campana(ctx, parent, al_elegir, bg):
@@ -1011,7 +1190,8 @@ def _selector_campana(ctx, parent, al_elegir, bg):
 def abrir_desempeno_equipo(ctx):
     C = ctx.C
     win, cuerpo = _ventana(ctx, "Desempeño del equipo", 1180, 780)
-    estado = {"periodo": "Semana", "direccion": "Total", "datos": None, "campana": None}
+    estado = {"periodo": "Semana", "direccion": "Total", "datos": None, "campana": None, "mes": None,
+              "rk_vista": "General"}
     cab = tk.Frame(cuerpo, bg=C["bg"])
     cab.pack(fill="x", padx=18, pady=(14, 6))
     izq = tk.Frame(cab, bg=C["bg"])
@@ -1032,7 +1212,14 @@ def abrir_desempeno_equipo(ctx):
             w.destroy()
         _pintar_equipo(ctx, contenido, estado, lbl_titulo, lbl_sub)
 
-    def cargar(campana):
+    fila2 = tk.Frame(cuerpo, bg=C["bg"])
+    fila2.pack(fill="x", padx=18, pady=(0, 6), before=contenido)
+    zona_mes = tk.Frame(fila2, bg=C["bg"])
+
+    def cargar(campana=None, mes="igual"):
+        campana = campana or estado["campana"]
+        if mes != "igual":
+            estado["mes"] = mes
         estado.update(campana=campana, datos=None)
         for w in contenido.winfo_children():
             w.destroy()
@@ -1044,15 +1231,20 @@ def abrir_desempeno_equipo(ctx):
         def listo(d):
             if win.winfo_exists():
                 estado["datos"] = d
+                for w in zona_mes.winfo_children():
+                    w.destroy()
+                _selector_mes(ctx, zona_mes, d["meses"], estado["mes"] or d["ref"],
+                              lambda m: cargar(mes=m), C["bg"])
                 repintar()
-        _en_hilo(ctx, lambda: _cargar_campana(ctx, campana, 70), listo,
+        _en_hilo(ctx, lambda: _cargar_campana(ctx, campana, 70, estado["mes"]), listo,
                  lambda e: win.winfo_exists() and aviso.configure(text=f"No se pudieron cargar los datos: {e}"))
 
     _segmentado(der, ctx, ["Total", "Entrante", "Saliente"], "Total",
                 lambda v: (estado.update(direccion=v), repintar())).pack(side="right", padx=(8, 0))
     _segmentado(der, ctx, ["Día", "Semana", "Mes"], "Semana",
                 lambda v: (estado.update(periodo=v), repintar())).pack(side="right", padx=(8, 0))
-    inicial = _selector_campana(ctx, der, cargar, C["bg"])
+    inicial = _selector_campana(ctx, fila2, lambda c: cargar(c, mes=None), C["bg"])
+    zona_mes.pack(side="left", padx=(12, 0))
     cargar(inicial)
 
 
@@ -1063,9 +1255,11 @@ def _pintar_equipo(ctx, cont, estado, lbl_titulo, lbl_sub):
     direccion = None if estado["direccion"] == "Total" else estado["direccion"]
     filas = [f for f in d["filas"] if direccion is None or f["direccion"] == direccion]
     ref = d["ref"]
-    if not d["filas"]:
-        _relato(cont, ctx, f"Todavía no hay reportes cargados para {estado['campana']}. Cárgalo desde "
-                           "'Cargar reporte' en la barra lateral.")
+    if not d["filas"] or d.get("sin_datos_mes"):
+        _relato(cont, ctx, (f"No hay datos de {_nombre_mes(d['mes'])} para {estado['campana']}."
+                            if d.get("sin_datos_mes") else
+                            f"Todavía no hay reportes cargados para {estado['campana']}. Cárgalo desde "
+                            "'Cargar reporte' en la barra lateral."))
         return
     desde, hasta = _periodo_rango(periodo, ref)
     fs_per = kc.filtrar_periodo(filas, desde, min(hasta, ref))
@@ -1127,13 +1321,31 @@ def _pintar_equipo(ctx, cont, estado, lbl_titulo, lbl_sub):
     abajo.columnconfigure(1, weight=2, uniform="ab")
     r = _tarjeta(abajo, ctx)
     r.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-    _lbl(r, "Ranking del periodo", ctx, ("Archivo ExtraBold", 13)).pack(anchor="w", padx=14, pady=(12, 6))
     rk = kc.ranking(fs_per, d["nombres"])
-    filas_t = [{"puesto": x["puesto"], "nombre": x["nombre"], "tnps": _texto_tnps(x["tnps"]),
-                "tmg": kc.formato_hms(x["tmg"]), "encuestas": x["encuestas"], "llamadas": x["llamadas"]} for x in rk]
-    _tabla(r, ctx, [("puesto", "#"), ("nombre", "Agente"), ("tnps", "TNPS"), ("tmg", "TMG"),
-                    ("encuestas", "Encuestas"), ("llamadas", "Llamadas")], filas_t, alto=12,
-           anchos={"nombre": 230, "puesto": 40, "tnps": 70, "tmg": 80, "encuestas": 80, "llamadas": 80})
+    por_u_hist = kc.por_usuario([f for f in filas if f["fecha"] <= ref])
+    filas_rk = []
+    for x in rk:
+        ra = kr.rachas(por_u_hist.get(x["usuario"], []), x["usuario"], d["obj"], ref)
+        filas_rk.append({"usuario": x["usuario"], "nombre": nombre_corto(x["nombre"]) or x["usuario"],
+                         "puesto": x["puesto"], "puesto_tnps": x["puesto_tnps"], "puesto_tmg": x["puesto_tmg"],
+                         "tnps": x["tnps"], "tmg": x["tmg"], "encuestas": x["encuestas"],
+                         "llamadas": x["llamadas"], "racha_tnps": ra["tnps"]["dias"],
+                         "racha_tmg": ra["tmg"]["dias"]})
+    cab_r = tk.Frame(r, bg=C["card"])
+    cab_r.pack(fill="x", padx=14, pady=(12, 6))
+    _lbl(cab_r, "Ranking del periodo", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+    zona_rk = tk.Frame(r, bg=C["card"])
+
+    def pintar_rk(vista):
+        estado["rk_vista"] = vista
+        for w in zona_rk.winfo_children():
+            w.destroy()
+        _tabla_ranking(ctx, zona_rk, filas_rk, vista, alto=12)
+
+    _segmentado(cab_r, ctx, VISTAS_RANKING, estado.get("rk_vista", "General"), pintar_rk,
+                bg=C["card"]).pack(side="right")
+    zona_rk.pack(fill="both", expand=True)
+    pintar_rk(estado.get("rk_vista", "General"))
 
     a = _tarjeta(abajo, ctx)
     a.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
@@ -1180,7 +1392,24 @@ def abrir_rachas_equipo(ctx):
     contenido = tk.Frame(cuerpo, bg=C["bg"])
     contenido.pack(fill="both", expand=True)
 
-    def cargar(campana):
+    estado = {"campana": None, "mes": None, "filtro": "Ambos", "datos": None}
+    fila2 = tk.Frame(cuerpo, bg=C["bg"])
+    fila2.pack(fill="x", padx=18, pady=(0, 6), before=contenido)
+    zona_mes = tk.Frame(fila2, bg=C["bg"])
+
+    def repintar():
+        if estado["datos"] is None:
+            return
+        for w in contenido.winfo_children():
+            w.destroy()
+        _pintar_rachas_equipo(ctx, contenido, estado["datos"], estado["campana"], lbl_titulo, lbl_sub,
+                              estado["filtro"])
+
+    def cargar(campana=None, mes="igual"):
+        campana = campana or estado["campana"]
+        if mes != "igual":
+            estado["mes"] = mes
+        estado.update(campana=campana, datos=None)
         for w in contenido.winfo_children():
             w.destroy()
         aviso = _cargando(contenido, ctx)
@@ -1189,26 +1418,38 @@ def abrir_rachas_equipo(ctx):
             return
 
         def trabajo():
-            dts = _cargar_campana(ctx, campana, 100)
+            dts = _cargar_campana(ctx, campana, 100, estado["mes"])
             dts["logros_rk"] = datos_kpi.logros_ranking(ctx.cliente(), campana=campana)
             return dts
 
         def listo(d):
             if win.winfo_exists():
-                for w in contenido.winfo_children():
+                estado["datos"] = d
+                for w in zona_mes.winfo_children():
                     w.destroy()
-                _pintar_rachas_equipo(ctx, contenido, d, campana, lbl_titulo, lbl_sub)
+                _selector_mes(ctx, zona_mes, d["meses"], estado["mes"] or d["ref"],
+                              lambda m: cargar(mes=m), C["bg"])
+                repintar()
         _en_hilo(ctx, trabajo, listo,
                  lambda e: win.winfo_exists() and aviso.configure(text=f"No se pudieron cargar los datos: {e}"))
 
-    cargar(_selector_campana(ctx, der, cargar, C["bg"]))
+    _segmentado(der, ctx, ["Ambos", "TNPS", "TMG"], "Ambos",
+                lambda v: (estado.update(filtro=v), repintar())).pack(side="right", padx=(8, 0))
+    inicial = _selector_campana(ctx, fila2, lambda c: cargar(c, mes=None), C["bg"])
+    zona_mes.pack(side="left", padx=(12, 0))
+    cargar(inicial)
 
 
-def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
+def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub, filtro="Ambos"):
+    """filtro: "Ambos", "TNPS" o "TMG" (que indicador mostrar en el mapa y las listas)."""
     C = ctx.C
     ref, obj = d["ref"], d["obj"]
-    if not d["filas"]:
-        _relato(cont, ctx, "Todavía no hay datos para calcular rachas.")
+    ind = {"Ambos": (("tnps", "TNPS"), ("tmg", "TMG")), "TNPS": (("tnps", "TNPS"),),
+           "TMG": (("tmg", "TMG"),)}[filtro]
+    claves = [k for k, _n in ind]
+    if not d["filas"] or d.get("sin_datos_mes"):
+        _relato(cont, ctx, f"No hay datos de {_nombre_mes(d['mes'])}." if d.get("sin_datos_mes")
+                else "Todavía no hay datos para calcular rachas.")
         return
     lunes = kc.inicio_semana(ref)
     agentes = []
@@ -1222,10 +1463,10 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
     activas_t = sum(a["ra"]["tnps"]["dias"] >= kr.DIAS_CHISPA for a in agentes)
     activas_m = sum(a["ra"]["tmg"]["dias"] >= kr.DIAS_CHISPA for a in agentes)
     nuevas = sum((a["ra"][k]["dias"] >= kr.DIAS_CHISPA) and (a["ra_ini"][k]["dias"] < kr.DIAS_CHISPA)
-                 for a in agentes for k in ("tnps", "tmg"))
+                 for a in agentes for k in claves)
     a_un_paso = []
     for a in agentes:
-        for k, nombre_k in (("tnps", "TNPS"), ("tmg", "TMG")):
+        for k, nombre_k in ind:
             n = a["ra"][k]["dias"]
             if n == kr.DIAS_CHISPA - 1:
                 a_un_paso.append((a["nombre"], f"{nombre_k} {n} → {'Chispa' if k == 'tnps' else 'Ágil'}"))
@@ -1233,7 +1474,7 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
                 a_un_paso.append((a["nombre"], f"{nombre_k} {n} → 7 días seguidos"))
     cortadas = []
     for a in agentes:
-        for k, nombre_k in (("tnps", "TNPS"), ("tmg", "TMG")):
+        for k, nombre_k in ind:
             if a["ra"][k]["dias"] == 0 and a["diario"].get(ref, {}).get(k) is False:
                 previo = kr.rachas([f for f in d["filas"] if f["usuario"] == a["usuario"] and f["fecha"] < ref],
                                    a["usuario"], obj, ref - timedelta(days=1))[k]["dias"]
@@ -1241,8 +1482,10 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
                     cortadas.append((a["nombre"], nombre_k, previo))
     mes_ini = kc.inicio_mes(ref)
     insignias_mes = sum(1 for a in agentes for _m, f in a["logros"] if f >= mes_ini)
-    lbl_titulo.configure(text=f"{activas_t} en racha de TNPS y {activas_m} en racha de TMG")
-    lbl_sub.configure(text=f"RACHAS E INSIGNIAS · {campana} · DATOS AL {ref:%d/%m/%Y}")
+    lbl_titulo.configure(text={"Ambos": f"{activas_t} en racha de TNPS y {activas_m} en racha de TMG",
+                               "TNPS": f"{activas_t} en racha de TNPS",
+                               "TMG": f"{activas_m} en racha de TMG"}[filtro])
+    lbl_sub.configure(text=f"RACHAS E INSIGNIAS · {campana} · {_nombre_mes(ref).upper()} · DATOS AL {ref:%d/%m/%Y}")
     _relato(cont, ctx, kpi_relatos.relato_rachas(nuevas, a_un_paso, cortadas))
     # (a_un_paso puede traer al mismo agente dos veces: TNPS y TMG)
 
@@ -1266,11 +1509,13 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
     mapa = _tarjeta(abajo, ctx)
     mapa.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
     _lbl(mapa, "Cumplimiento diario · últimos 10 días", ctx, ("Archivo ExtraBold", 13)).pack(anchor="w", padx=14, pady=(12, 2))
-    _lbl(mapa, "Naranja: TNPS · Azul: TMG · Mitad y mitad: ambos · Blanco: ninguno · Gris: descanso",
+    _lbl(mapa, {"Ambos": "Naranja: TNPS · Azul: TMG · Mitad y mitad: ambos · Blanco: ninguno · Gris: descanso",
+                "TNPS": "Naranja: cumplió TNPS · Blanco: no cumplió · Gris: sin encuestas",
+                "TMG": "Azul: cumplió TMG · Blanco: no cumplió · Gris: sin llamadas"}[filtro],
          ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(0, 6))
     dias = [ref - timedelta(days=i) for i in range(9, -1, -1)]
     alto_fila, ancho_nombre, celda = 24, 200, 26
-    filas_mapa = sorted(agentes, key=lambda a: -(a["ra"]["tnps"]["dias"] + a["ra"]["tmg"]["dias"]))
+    filas_mapa = sorted(agentes, key=lambda a: -sum(a["ra"][k]["dias"] for k in claves))
     cv = tk.Canvas(mapa, height=alto_fila * (len(filas_mapa) + 1) + 6, bg=C["card"], highlightthickness=0)
     cv.pack(fill="x", padx=14, pady=(0, 12))
     for j, dd in enumerate(dias):
@@ -1282,8 +1527,13 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
         for j, dd in enumerate(dias):
             x = ancho_nombre + j * celda + 2
             e = a["diario"].get(dd)
-            if not e or (e["tnps"] is None and e["tmg"] is None):
+            if not e or all(e[k] is None for k in claves):
                 cv.create_rectangle(x, y + 1, x + 20, y + 21, fill=C["border"], width=0)
+                continue
+            if len(claves) == 1:
+                k = claves[0]
+                color = (FUEGO if k == "tnps" else RAYO) if e[k] else "#FFFFFF"
+                cv.create_rectangle(x, y + 1, x + 20, y + 21, fill=color, outline=C["border"])
                 continue
             cv.create_polygon(x, y + 1, x + 20, y + 1, x, y + 21,
                               fill=FUEGO if e["tnps"] else "#FFFFFF", outline=C["border"])
@@ -1304,11 +1554,14 @@ def _pintar_rachas_equipo(ctx, cont, d, campana, lbl_titulo, lbl_sub):
     tk.Frame(paso, bg=C["card"], height=8).pack()
     largas = _tarjeta(lado, ctx, fill="x", pady=(12, 0))
     _lbl(largas, "Rachas más largas", ctx, ("Archivo ExtraBold", 13)).pack(anchor="w", padx=14, pady=(12, 6))
-    top = sorted(agentes, key=lambda a: -max(a["ra"]["tnps"]["dias"], a["ra"]["tmg"]["dias"]))[:5]
+    top = sorted(agentes, key=lambda a: -max(a["ra"][k]["dias"] for k in claves))[:5]
     for i, a in enumerate(top, 1):
         f = tk.Frame(largas, bg=C["card"])
         f.pack(fill="x", padx=14, pady=2)
         _lbl(f, f"{i}. {a['nombre']}", ctx, ctx.F["label"]).pack(side="left")
-        _lbl(f, f"TMG {a['ra']['tmg']['dias']}", ctx, ctx.F["label_bold"], RAYO).pack(side="right")
-        _lbl(f, f"TNPS {a['ra']['tnps']['dias']} · ", ctx, ctx.F["label_bold"], FUEGO_OSCURO).pack(side="right")
+        if "tmg" in claves:
+            _lbl(f, f"TMG {a['ra']['tmg']['dias']}", ctx, ctx.F["label_bold"], RAYO).pack(side="right")
+        if "tnps" in claves:
+            _lbl(f, f"TNPS {a['ra']['tnps']['dias']}" + (" · " if "tmg" in claves else ""), ctx,
+                 ctx.F["label_bold"], FUEGO_OSCURO).pack(side="right")
     tk.Frame(largas, bg=C["card"], height=8).pack()

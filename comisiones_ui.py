@@ -16,7 +16,7 @@ import customtkinter as ctk
 
 import comisiones as cm
 import datos_comisiones as dc
-from kpi_dashboard import (RELATO_BG, _bloque_numero, _cargando, _en_hilo, _etiqueta_seccion, _lbl, _relato,
+from kpi_dashboard import (RELATO_BG, _hasta_para_mes, _selector_mes, _bloque_numero, _cargando, _en_hilo, _etiqueta_seccion, _lbl, _relato,
                            _selector_campana, _tabla, _tarjeta, _ventana, nombre_corto)
 
 COLORES_TIPO = {"jade": "#17B381", "blue": "#3D7DE0", "violet": "#8B5CF6", "pink": "#EC6FA8", "amber": "#E8A23A"}
@@ -55,6 +55,15 @@ def _fecha(texto):
 def _slug(nombre):
     t = unicodedata.normalize("NFKD", nombre).encode("ascii", "ignore").decode().lower()
     return re.sub(r"[^a-z0-9]+", "-", t).strip("-") or "tipo"
+
+
+def _ultimos_meses(hoy, n=12):
+    """Primeros dias de los ultimos n meses (incluido el actual)."""
+    out, m = [], cm.inicio_mes(hoy)
+    for _ in range(n):
+        out.append(m)
+        m = cm.mes_anterior(m)
+    return out
 
 
 def _cabecera(ctx, cuerpo, subtitulo, titulo):
@@ -123,11 +132,17 @@ def abrir_mis_comisiones(ctx):
     C = ctx.C
     win, cuerpo = _ventana(ctx, "Mis comisiones", 1120, 780)
     hoy = date.today()
-    lbl_sub, lbl_titulo, _der = _cabecera(ctx, cuerpo, f"COMISIONES · {MESES[hoy.month - 1].upper()} {hoy.year}",
-                                          "Mis comisiones")
+    lbl_sub, lbl_titulo, der = _cabecera(ctx, cuerpo, f"COMISIONES · {MESES[hoy.month - 1].upper()} {hoy.year}",
+                                         "Mis comisiones")
     contenido = tk.Frame(cuerpo, bg=C["bg"])
     contenido.pack(fill="both", expand=True)
-    estado = {"datos": None}
+    estado = {"datos": None, "hasta": hoy}
+
+    def elegir_mes(mes):
+        estado["hasta"] = _hasta_para_mes(mes, hoy)
+        recargar()
+
+    _selector_mes(ctx, der, _ultimos_meses(hoy), hoy, elegir_mes, C["bg"])
 
     def recargar():
         for w in contenido.winfo_children():
@@ -140,7 +155,7 @@ def abrir_mis_comisiones(ctx):
                 for w in contenido.winfo_children():
                     w.destroy()
                 _pintar_mis_comisiones(ctx, contenido, d, lbl_sub, lbl_titulo, recargar)
-        _en_hilo(ctx, lambda: cargar_datos_agente(ctx), listo,
+        _en_hilo(ctx, lambda: cargar_datos_agente(ctx, estado["hasta"]), listo,
                  lambda e: win.winfo_exists() and aviso.configure(text=f"No se pudieron cargar tus comisiones: {e}"))
 
     recargar()
@@ -160,21 +175,39 @@ def _pintar_mis_comisiones(ctx, cont, d, lbl_sub, lbl_titulo, recargar):
         lbl_titulo.configure(text="Mis comisiones")
         _relato(cont, ctx, f"Tu supervisor todavía no configuró las tablas de comisión de {ctx.campana or 'tu campaña'}.")
         return
-    relato = cm.relato_agente(r)
-    lbl_titulo.configure(text=relato.split(". ")[0].rstrip(".") + ".")
+    cerrado = cm.inicio_mes(hoy) < cm.inicio_mes(date.today())
+    if cerrado:
+        nombre_mes = f"{MESES[hoy.month - 1].lower()} {hoy.year}"
+        relato = (f"Cerraste {nombre_mes} con {_soles(r['total'])}"
+                  + (f": el {r['total'] / meta * 100:.0f} % de tu meta ({_soles(meta)})." if meta else ".")
+                  + (f" Tuviste {amon} amonestación(es): se descontó el {(1 - r['factor']) * 100:.0f} % en los "
+                     "tipos afectados." if amon and r["factor"] < 1 else ""))
+    else:
+        relato = cm.relato_agente(r)
+    lbl_titulo.configure(text=relato.split(". ")[0].split(": ")[0].rstrip(".") + ".")
     _relato(cont, ctx, relato)
     _lbl(cont, AVISO, ctx, ("Archivo", 9), C["text_dim"], bg=C["bg"]).pack(anchor="w", padx=22, pady=(0, 8))
 
     dif = a["proyeccion"] - meta
-    _kpis(ctx, cont, [
-        ("Acumulado", _soles(r["total"]), f"{r['ventas']} venta{'s' if r['ventas'] != 1 else ''}", None),
-        ("Proyección de cierre", _soles(a["proyeccion"]),
-         (f"{_soles(abs(dif))} {'sobre' if dif >= 0 else 'bajo'} la meta" if meta else "a tu ritmo actual"),
-         (dif >= 0) if meta else None),
-        ("Meta del mes", _soles(meta) if meta else "Sin meta",
-         "asignada por tu supervisor" if meta else "tu supervisor aún no la asigna", None),
-        ("Necesitas por día", _soles(a["necesario_diario"]) if meta else "--",
-         f"hoy llevas {_soles(r['hoy_total'])}", (r["hoy_total"] >= a["necesario_diario"]) if meta else None)])
+    if cerrado:
+        _kpis(ctx, cont, [
+            ("Comisión del mes", _soles(r["total"]), f"{r['ventas']} venta{'s' if r['ventas'] != 1 else ''}", None),
+            ("Meta del mes", _soles(meta) if meta else "Sin meta", "", None),
+            ("Cumplimiento", f"{r['total'] / meta * 100:.0f} %" if meta else "--",
+             ("cumplió la meta" if r["total"] >= meta else f"faltaron {_soles(meta - r['total'])}") if meta else "",
+             (r["total"] >= meta) if meta else None),
+            ("Amonestaciones", str(amon), "sin descuento" if r["factor"] >= 1 else
+             f"descuento del {(1 - r['factor']) * 100:.0f} %", None if r["factor"] >= 1 else False)])
+    else:
+        _kpis(ctx, cont, [
+            ("Acumulado", _soles(r["total"]), f"{r['ventas']} venta{'s' if r['ventas'] != 1 else ''}", None),
+            ("Proyección de cierre", _soles(a["proyeccion"]),
+             (f"{_soles(abs(dif))} {'sobre' if dif >= 0 else 'bajo'} la meta" if meta else "a tu ritmo actual"),
+             (dif >= 0) if meta else None),
+            ("Meta del mes", _soles(meta) if meta else "Sin meta",
+             "asignada por tu supervisor" if meta else "tu supervisor aún no la asigna", None),
+            ("Necesitas por día", _soles(a["necesario_diario"]) if meta else "--",
+             f"hoy llevas {_soles(r['hoy_total'])}", (r["hoy_total"] >= a["necesario_diario"]) if meta else None)])
 
     medio = tk.Frame(cont, bg=C["bg"])
     medio.pack(fill="both", expand=True, padx=18, pady=(14, 0))
@@ -182,7 +215,14 @@ def _pintar_mis_comisiones(ctx, cont, d, lbl_sub, lbl_titulo, recargar):
     medio.columnconfigure(1, weight=2, uniform="m")
     calc = _tarjeta(medio, ctx)
     calc.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-    _formulario_venta(ctx, calc, d, r, recargar)
+    mes_cerrado = cerrado
+    if mes_cerrado:
+        _lbl(calc, "Mes cerrado", ctx, ("Archivo ExtraBold", 13)).pack(anchor="w", padx=14, pady=(12, 4))
+        _lbl(calc, f"Estás viendo {MESES[hoy.month - 1].lower()} {hoy.year}. Las ventas se registran en el mes "
+                   "en curso: vuelve al mes actual en el selector de arriba.", ctx, ctx.F["label"],
+             C["text_dim"], wraplength=520, justify="left").pack(anchor="w", padx=14, pady=(0, 12))
+    else:
+        _formulario_venta(ctx, calc, d, r, recargar)
 
     des = _tarjeta(medio, ctx)
     des.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
@@ -223,7 +263,8 @@ def _pintar_mis_comisiones(ctx, cont, d, lbl_sub, lbl_titulo, recargar):
                  lambda ok: recargar() if ok else ctx.messagebox.showerror(
                      "Eliminar venta", "No se pudo eliminar la venta.", parent=cont.winfo_toplevel()))
 
-    ctx.boton_moderno(top, "Eliminar seleccionada", eliminar, primario=False, ancho=20).pack(side="right")
+    if not mes_cerrado:
+        ctx.boton_moderno(top, "Eliminar seleccionada", eliminar, primario=False, ancho=20).pack(side="right")
 
 
 def _formulario_venta(ctx, parent, d, r, recargar):
@@ -388,7 +429,11 @@ def abrir_comisiones_equipo(ctx):
     der.pack(fill="x", padx=18, pady=(0, 6))
     contenido = tk.Frame(cuerpo, bg=C["bg"])
     contenido.pack(fill="both", expand=True)
-    estado = {"campana": None, "datos": None}
+    estado = {"campana": None, "datos": None, "hasta": hoy}
+
+    def elegir_mes(mes):
+        estado["hasta"] = _hasta_para_mes(mes, hoy)
+        cargar()
 
     def cargar(campana=None):
         campana = campana or estado["campana"]
@@ -406,7 +451,7 @@ def abrir_comisiones_equipo(ctx):
                 for w in contenido.winfo_children():
                     w.destroy()
                 _pintar_equipo(ctx, contenido, d, lbl_sub, lbl_titulo)
-        _en_hilo(ctx, lambda: _cargar_equipo(ctx, campana, hoy), listo,
+        _en_hilo(ctx, lambda: _cargar_equipo(ctx, campana, estado["hasta"]), listo,
                  lambda e: win.winfo_exists() and aviso.configure(text=f"No se pudieron cargar los datos: {e}"))
 
     abrir_config = getattr(ctx, "abrir_config_comisiones", None)
@@ -415,7 +460,9 @@ def abrir_comisiones_equipo(ctx):
         # Configuracion, como la de voz: aca solo se mira.
         ctx.boton_moderno(der, "Configurar comisiones", abrir_config, primario=False,
                           ancho=22).pack(side="right", padx=(8, 0))
-    cargar(_selector_campana(ctx, der, cargar, C["bg"]))
+    inicial = _selector_campana(ctx, der, cargar, C["bg"])
+    _selector_mes(ctx, der, _ultimos_meses(hoy), hoy, elegir_mes, C["bg"])
+    cargar(inicial)
     return win
 
 
@@ -432,17 +479,25 @@ def _pintar_equipo(ctx, cont, d, lbl_sub, lbl_titulo):
                            "Configuración > Comisiones (supervisor o Ejecutivo): puedes partir de las tablas "
                            "base de la calculadora y ajustarlas a la tabla vigente.")
         return
-    relato = cm.relato_equipo(e)
-    lbl_titulo.configure(text=relato.split(". ")[0].rstrip(".") + ".")
+    cerrado = cm.inicio_mes(hoy) < cm.inicio_mes(date.today())
+    if cerrado:
+        relato = (f"El equipo cerró {MESES[hoy.month - 1].lower()} {hoy.year} con {_soles(e['total'])}"
+                  + (f": el {e['total'] / e['meta'] * 100:.0f} % de la meta del equipo." if e["meta"] else ".")
+                  + (f" {e['al_ritmo']} de {e['con_meta']} agentes cumplieron su meta." if e["con_meta"] else ""))
+    else:
+        relato = cm.relato_equipo(e)
+    lbl_titulo.configure(text=relato.split(". ")[0].split(": ")[0].rstrip(".") + ".")
     _relato(cont, ctx, relato)
     _kpis(ctx, cont, [
         ("Acumulado del equipo", _soles(e["total"]), f"{e['ventas']} ventas", None),
-        ("Proyección de cierre", _soles(a["proyeccion"]),
+        ("Cierre del mes" if cerrado else "Proyección de cierre", _soles(a["proyeccion"]),
          f"meta {_soles(e['meta'])} · {a['avance_proyectado'] * 100:.0f} %" if e["meta"] else "sin metas asignadas",
          (a["proyeccion"] >= e["meta"]) if e["meta"] else None),
-        ("Ventas de hoy", str(e["hoy_ventas"]), f"{_soles(e['hoy_total'])} en comisiones", None),
-        ("Al ritmo de su meta", f"{e['al_ritmo']} de {e['con_meta']}" if e["con_meta"] else "--",
-         "proyección ≥ 100 % de la meta", None)])
+        ("Ventas del mes" if cerrado else "Ventas de hoy", str(e["ventas"] if cerrado else e["hoy_ventas"]),
+         f"{_soles(e['total'] if cerrado else e['hoy_total'])} en comisiones", None),
+        ("Cumplieron su meta" if cerrado else "Al ritmo de su meta",
+         f"{e['al_ritmo']} de {e['con_meta']}" if e["con_meta"] else "--",
+         "100 % o más de la meta" if cerrado else "proyección ≥ 100 % de la meta", None)])
 
     medio = tk.Frame(cont, bg=C["bg"])
     medio.pack(fill="x", padx=18, pady=(14, 0))

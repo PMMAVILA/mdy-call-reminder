@@ -243,6 +243,19 @@ class TestComisiones(unittest.TestCase):
 
 
 
+class TestResumenCampana(unittest.TestCase):
+    def test_igual_al_acumulado_del_equipo(self):
+        fs = [fila(date(2026, 9, 1), "A", pro=3, det=1, llamadas=4, segundos=2400),
+              fila(date(2026, 9, 2), "B", pro=1, neu=1, llamadas=10, segundos=3000),
+              fila(date(2026, 9, 2), "C", llamadas=2, segundos=1000)]          # sin encuestas
+        rk = [{"usuario": r["usuario"], "tnps": r["tnps"], "encuestas": r["encuestas"], "tmg_seg": r["tmg"],
+               "llamadas": r["llamadas"]} for r in kc.instantanea_ranking(fs, date(2026, 9, 2))]
+        c = kc.resumen_campana_desde_ranking(rk)
+        total = kc.acumular(fs)
+        self.assertAlmostEqual(c["tnps"], total["tnps"])
+        self.assertAlmostEqual(c["tmg"], total["tmg"])
+        self.assertEqual((c["encuestas"], c["llamadas"]), (total["encuestas"], total["llamadas"]))
+
 class TestProgresoMedallas(unittest.TestCase):
     def test_avance_y_textos(self):
         obj = kr.Objetivos([{"semana_inicio": date(2026, 8, 31), "usuario": "", "tnps_objetivo": 50,

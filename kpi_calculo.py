@@ -224,3 +224,17 @@ def instantanea_ranking(filas_campana, corte):
     for r in actual:
         r["puesto_semana_anterior"] = previos.get(r["usuario"])
     return actual
+
+
+def resumen_campana_desde_ranking(rk):
+    """TNPS y TMG de toda la campana a partir del ranking publicado (lo que
+    puede leer un agente). Es el mismo acumulado que ve el supervisor: TNPS
+    ponderado por encuestas y TMG por llamadas. rk: filas de kpi_ranking."""
+    enc = sum(r.get("encuestas") or 0 for r in rk if r.get("tnps") is not None)
+    llam = sum(r.get("llamadas") or 0 for r in rk if r.get("tmg_seg") is not None)
+    tnps = (sum(r["tnps"] * (r.get("encuestas") or 0) for r in rk if r.get("tnps") is not None) / enc) if enc else None
+    tmg = (sum(r["tmg_seg"] * (r.get("llamadas") or 0) for r in rk if r.get("tmg_seg") is not None) / llam) \
+        if llam else None
+    return {"tnps": tnps, "tmg": tmg, "encuestas": enc, "llamadas": llam, "agentes": len(rk),
+            "corte": max((r.get("corte") for r in rk if r.get("corte")), default=None)}
+

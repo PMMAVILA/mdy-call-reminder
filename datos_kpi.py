@@ -176,7 +176,10 @@ def publicar_ranking(cliente, campana, fechas_cargadas, hoy=None):
     # dependa de los dias recargados tambien se recalcule
     desde = kc.inicio_mes(desde - timedelta(days=1))
     try:
-        filas = listar_kpi(cliente, desde, hoy, campana=campana)
+        # 90 dias mas de historia: las rachas de cada agente pueden venir de antes
+        filas = listar_kpi(cliente, desde - timedelta(days=90), hoy, campana=campana)
+        objetivos = kr.Objetivos(listar_objetivos(cliente, campana))
+        por_u = kc.por_usuario(filas)
         meses = sorted({kc.inicio_mes(f) for f in fechas_cargadas})
         for mes in meses:
             fs_mes = [f for f in filas if kc.inicio_mes(f["fecha"]) == mes]
@@ -184,12 +187,15 @@ def publicar_ranking(cliente, campana, fechas_cargadas, hoy=None):
                 continue
             corte = max(f["fecha"] for f in fs_mes)
             rk = kc.instantanea_ranking(filas, corte)
+            rachas = {r["usuario"]: kr.rachas([f for f in por_u.get(r["usuario"], []) if f["fecha"] <= corte],
+                                              r["usuario"], objetivos, corte) for r in rk}
             registros = [{
                 "campana": campana, "mes": mes.isoformat(), "usuario": r["usuario"],
                 "nombre_agente": r["nombre"], "puesto": r["puesto"], "puesto_tnps": r["puesto_tnps"],
                 "puesto_tmg": r["puesto_tmg"], "tnps": r["tnps"], "tmg_seg": r["tmg"],
                 "encuestas": r["encuestas"], "llamadas": r["llamadas"], "total_agentes": len(rk),
                 "puesto_semana_anterior": r["puesto_semana_anterior"], "corte": corte.isoformat(),
+                "racha_tnps": rachas[r["usuario"]]["tnps"]["dias"], "racha_tmg": rachas[r["usuario"]]["tmg"]["dias"],
                 "actualizado_en": datetime.now().isoformat()} for r in rk]
             for i in range(0, len(registros), _LOTE):
                 cliente.table("kpi_ranking").upsert(registros[i:i + _LOTE]).execute()
@@ -220,6 +226,15 @@ def ranking_mes(cliente, campana, mes):
         f["corte"] = _a_fecha(f["corte"])
     filas.sort(key=lambda f: f["puesto"])
     return filas
+
+
+def meses_con_ranking(cliente, campana):
+    """Meses (date, dia 1) que tienen ranking publicado para la campana,
+    del mas reciente al mas viejo. Lo usa el selector de mes."""
+    if cliente is None or not campana:
+        return []
+    filas = _traer_todas(lambda: cliente.table("kpi_ranking").select("mes").eq("campana", campana), "mes")
+    return sorted({_a_fecha(f["mes"]) for f in filas}, reverse=True)
 
 
 def puesto_agente(cliente, campana, mes, usuario):
