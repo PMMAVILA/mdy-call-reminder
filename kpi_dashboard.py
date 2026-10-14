@@ -366,15 +366,25 @@ def cargar_datos_agente(ctx, hoy=None, mes=None):
     cli = ctx.cliente()
     filas = datos_kpi.listar_kpi(cli, hasta - timedelta(days=DIAS_HISTORIA), hasta, usuario=ctx.usuario)
     objetivos = datos_kpi.listar_objetivos(cli, ctx.campana) if ctx.campana else []
+    meses = datos_kpi.meses_con_ranking(cli, ctx.campana) if ctx.campana else []
+    # Mes a mostrar: el elegido o, por defecto, el ultimo con ranking de la
+    # campana (asi un asesor SIN notas propias igual ve el ranking y el
+    # resultado de la campana); si no hay ranking, el de sus ultimos datos.
     if mes is not None:
-        del_mes = [f["fecha"] for f in filas if kc.inicio_mes(f["fecha"]) == kc.inicio_mes(mes)]
-        ref = max(del_mes, default=hasta)
+        mes_vista = kc.inicio_mes(mes)
+    elif meses:
+        mes_vista = meses[0]
     else:
-        ref = max([f["fecha"] for f in filas], default=hasta)
-    rk = datos_kpi.ranking_mes(cli, ctx.campana, kc.inicio_mes(ref)) if ctx.campana else []
+        mes_vista = kc.inicio_mes(max([f["fecha"] for f in filas], default=hasta))
+    rk = datos_kpi.ranking_mes(cli, ctx.campana, mes_vista) if ctx.campana else []
+    propios = [f["fecha"] for f in filas if kc.inicio_mes(f["fecha"]) == mes_vista]
+    corte_rk = max((r["corte"] for r in rk if r.get("corte")), default=None)
+    ref = max(propios, default=None) or corte_rk or min(hasta, _fin_mes(mes_vista))
     logros_rk = [l for l in datos_kpi.logros_ranking(cli, usuario=ctx.usuario) if l[1] <= hasta]
-    res = resumen_agente(ctx.usuario, filas, objetivos, rk, logros_rk, hasta, ref=ref)
-    res["meses"] = datos_kpi.meses_con_ranking(cli, ctx.campana) if ctx.campana else []
+    res = resumen_agente(ctx.usuario, [f for f in filas if f["fecha"] <= ref], objetivos, rk, logros_rk,
+                         hasta, ref=ref)
+    res["meses"] = meses
+    res["sin_datos_mes"] = not propios
     return res
 
 
@@ -452,8 +462,9 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     direccion = None if estado["direccion"] == "Total" else estado["direccion"]
     filas = [f for f in res["filas"] if direccion is None or f["direccion"] == direccion]
     ref = res["ref"]
-    if not res["filas"]:
-        _relato(cont, ctx, "Todavía no hay datos de TNPS y TMG cargados para ti. Aparecerán cuando tu "
+    sin_datos = res.get("sin_datos_mes", not res["filas"])
+    if sin_datos and not res["ranking"]:
+        _relato(cont, ctx, "Todavía no hay datos de TNPS y TMG de tu campaña. Aparecerán cuando tu "
                            "supervisor cargue el reporte del día.")
         return
     desde, hasta = _periodo_rango(periodo, ref)
@@ -467,73 +478,79 @@ def _pintar_mi_desempeno(ctx, cont, res, estado, lbl_titulo, lbl_sub):
     mio = res["mio"]
     sub = {"dia": f"Día {ref:%d/%m}", "semana": f"Semana del {desde:%d/%m} al {hasta:%d/%m}",
            "mes": f"{['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'][ref.month-1]} {ref.year}"}[periodo]
-    lbl_titulo.configure(text=sub)
+    lbl_titulo.configure(text=sub if not sin_datos else f"Ranking de {_nombre_mes(ref)}")
     lbl_sub.configure(text=f"MI DESEMPEÑO · DATOS AL {ref:%d/%m/%Y}" + (f" · {direccion.upper()}S" if direccion else ""))
-    _relato(cont, ctx, kpi_relatos.relato_agente(periodo, act, obj_t, obj_m, proy,
-                                                 mio["puesto"] if mio else None,
-                                                 mio.get("puesto_semana_anterior") if mio else None))
+    if sin_datos:
+        _relato(cont, ctx, f"Todavía no tienes notas ni llamadas cargadas en {_nombre_mes(ref).lower()}. "
+                           "Igual puedes ver cómo va tu campaña y el ranking del equipo: tus números "
+                           "aparecerán cuando tengas atenciones en el reporte.")
+    else:
+        _relato(cont, ctx, kpi_relatos.relato_agente(periodo, act, obj_t, obj_m, proy,
+                                                     mio["puesto"] if mio else None,
+                                                     mio.get("puesto_semana_anterior") if mio else None))
     _pintar_resultado_campana(ctx, cont, res, ref,
                               kc.acumular(kc.filtrar_periodo(res["filas"], kc.inicio_mes(ref), ref)))
 
-    fila_kpi = tk.Frame(cont, bg=C["bg"])
-    fila_kpi.pack(fill="x", padx=18)
-    fila_kpi.columnconfigure((0, 1), weight=1, uniform="kpi")
+    if not sin_datos:
+        fila_kpi = tk.Frame(cont, bg=C["bg"])
+        fila_kpi.pack(fill="x", padx=18)
+        fila_kpi.columnconfigure((0, 1), weight=1, uniform="kpi")
 
-    # --- TNPS
-    t = _tarjeta(fila_kpi, ctx)
-    t.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-    cab = tk.Frame(t, bg=C["card"])
-    cab.pack(fill="x", padx=14, pady=(12, 4))
-    _lbl(cab, "TNPS", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
-    _lbl(cab, f"Objetivo {kc.formato_tnps(obj_t)}" if obj_t is not None else "Sin objetivo",
-         ctx, ctx.F["label"], C["text_dim"]).pack(side="right")
-    nums = tk.Frame(t, bg=C["card"])
-    nums.pack(fill="x", padx=14)
-    nota, ok = _delta_tnps(act["tnps"], obj_t)
-    _bloque_numero(nums, ctx, estado["periodo"], _texto_tnps(act["tnps"]), nota, ok).pack(side="left", expand=True, anchor="w")
-    if proy:
-        n2, ok2 = _delta_tnps(proy["tnps"], obj_t)
-        _bloque_numero(nums, ctx, "Proyección cierre", _texto_tnps(proy["tnps"]),
-                       "cumple" if ok2 else ("no cumple aún" if ok2 is False else ""), ok2).pack(side="left", expand=True, anchor="w")
-    _bloque_numero(nums, ctx, "Mes acumulado", _texto_tnps(mes["tnps"]),
-                   f"{mes['encuestas']} encuestas").pack(side="left", expand=True, anchor="w")
-    detalle = (f"{act['promotores']} promotores · {act['neutros']} neutros · {act['detractores']} detractores "
-               f"({act['encuestas']} encuestas)")
-    _lbl(t, detalle, ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(6, 0))
-    serie_desde, serie_hasta = (kc.inicio_semana(ref), kc.inicio_semana(ref) + timedelta(days=6)) \
-        if periodo != "mes" else (desde, hasta)
-    _grafico_barras(t, ctx, _serie_diaria(filas, serie_desde, min(serie_hasta, ref + timedelta(days=6)), "tnps"),
-                    obj_t, False, FUEGO, "#F6C3A4")
+        # --- TNPS
+        t = _tarjeta(fila_kpi, ctx)
+        t.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        cab = tk.Frame(t, bg=C["card"])
+        cab.pack(fill="x", padx=14, pady=(12, 4))
+        _lbl(cab, "TNPS", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+        _lbl(cab, f"Objetivo {kc.formato_tnps(obj_t)}" if obj_t is not None else "Sin objetivo",
+             ctx, ctx.F["label"], C["text_dim"]).pack(side="right")
+        nums = tk.Frame(t, bg=C["card"])
+        nums.pack(fill="x", padx=14)
+        nota, ok = _delta_tnps(act["tnps"], obj_t)
+        _bloque_numero(nums, ctx, estado["periodo"], _texto_tnps(act["tnps"]), nota, ok).pack(side="left", expand=True, anchor="w")
+        if proy:
+            n2, ok2 = _delta_tnps(proy["tnps"], obj_t)
+            _bloque_numero(nums, ctx, "Proyección cierre", _texto_tnps(proy["tnps"]),
+                           "cumple" if ok2 else ("no cumple aún" if ok2 is False else ""), ok2).pack(side="left", expand=True, anchor="w")
+        _bloque_numero(nums, ctx, "Mes acumulado", _texto_tnps(mes["tnps"]),
+                       f"{mes['encuestas']} encuestas").pack(side="left", expand=True, anchor="w")
+        detalle = (f"{act['promotores']} promotores · {act['neutros']} neutros · {act['detractores']} detractores "
+                   f"({act['encuestas']} encuestas)")
+        _lbl(t, detalle, ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(6, 0))
+        serie_desde, serie_hasta = (kc.inicio_semana(ref), kc.inicio_semana(ref) + timedelta(days=6)) \
+            if periodo != "mes" else (desde, hasta)
+        _grafico_barras(t, ctx, _serie_diaria(filas, serie_desde, min(serie_hasta, ref + timedelta(days=6)), "tnps"),
+                        obj_t, False, FUEGO, "#F6C3A4")
 
-    # --- TMG
-    m = _tarjeta(fila_kpi, ctx)
-    m.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
-    cab = tk.Frame(m, bg=C["card"])
-    cab.pack(fill="x", padx=14, pady=(12, 4))
-    _lbl(cab, "TMG", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
-    _lbl(cab, (f"Objetivo {kc.formato_hms(obj_m)} · menos es mejor") if obj_m is not None else "Sin objetivo",
-         ctx, ctx.F["label"], C["text_dim"]).pack(side="right")
-    nums = tk.Frame(m, bg=C["card"])
-    nums.pack(fill="x", padx=14)
-    nota, ok = _delta_tmg(act["tmg"], obj_m)
-    _bloque_numero(nums, ctx, estado["periodo"], kc.formato_hms(act["tmg"]), nota, ok).pack(side="left", expand=True, anchor="w")
-    if proy:
-        n2, ok2 = _delta_tmg(proy["tmg"], obj_m)
-        _bloque_numero(nums, ctx, "Proyección cierre", kc.formato_hms(proy["tmg"]),
-                       "cumple" if ok2 else ("no cumple aún" if ok2 is False else ""), ok2).pack(side="left", expand=True, anchor="w")
-    _bloque_numero(nums, ctx, "Mes acumulado", kc.formato_hms(mes["tmg"]),
-                   f"{mes['llamadas']} llamadas").pack(side="left", expand=True, anchor="w")
-    if periodo == "semana" and obj_m is not None and proy and proy.get("dias_restantes"):
-        dias_mes = len({f["fecha"] for f in kc.filtrar_periodo(filas, kc.inicio_mes(ref), ref)}) or 1
-        llam_rest = mes["llamadas"] / dias_mes * proy["dias_restantes"]
-        nec = kc.tmg_necesario(kc.filtrar_periodo(filas, desde, ref), obj_m, llam_rest)
-        txt = (f"Para cumplir: promedio de {kc.formato_hms(nec)} en los próximos {proy['dias_restantes']} días"
-               if nec else "Esta semana ya no alcanza el objetivo de TMG; la próxima arranca de cero.")
-    else:
-        txt = f"{act['llamadas']} llamadas con conversación"
-    _lbl(m, txt, ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(6, 0))
-    _grafico_barras(m, ctx, _serie_diaria(filas, serie_desde, min(serie_hasta, ref + timedelta(days=6)), "tmg"),
-                    obj_m, True, RAYO, "#BFD3FF", formato=lambda v: kc.formato_hms(v)[3:])
+        # --- TMG
+        m = _tarjeta(fila_kpi, ctx)
+        m.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        cab = tk.Frame(m, bg=C["card"])
+        cab.pack(fill="x", padx=14, pady=(12, 4))
+        _lbl(cab, "TMG", ctx, ("Archivo ExtraBold", 13)).pack(side="left")
+        _lbl(cab, (f"Objetivo {kc.formato_hms(obj_m)} · menos es mejor") if obj_m is not None else "Sin objetivo",
+             ctx, ctx.F["label"], C["text_dim"]).pack(side="right")
+        nums = tk.Frame(m, bg=C["card"])
+        nums.pack(fill="x", padx=14)
+        nota, ok = _delta_tmg(act["tmg"], obj_m)
+        _bloque_numero(nums, ctx, estado["periodo"], kc.formato_hms(act["tmg"]), nota, ok).pack(side="left", expand=True, anchor="w")
+        if proy:
+            n2, ok2 = _delta_tmg(proy["tmg"], obj_m)
+            _bloque_numero(nums, ctx, "Proyección cierre", kc.formato_hms(proy["tmg"]),
+                           "cumple" if ok2 else ("no cumple aún" if ok2 is False else ""), ok2).pack(side="left", expand=True, anchor="w")
+        _bloque_numero(nums, ctx, "Mes acumulado", kc.formato_hms(mes["tmg"]),
+                       f"{mes['llamadas']} llamadas").pack(side="left", expand=True, anchor="w")
+        if periodo == "semana" and obj_m is not None and proy and proy.get("dias_restantes"):
+            dias_mes = len({f["fecha"] for f in kc.filtrar_periodo(filas, kc.inicio_mes(ref), ref)}) or 1
+            llam_rest = mes["llamadas"] / dias_mes * proy["dias_restantes"]
+            nec = kc.tmg_necesario(kc.filtrar_periodo(filas, desde, ref), obj_m, llam_rest)
+            txt = (f"Para cumplir: promedio de {kc.formato_hms(nec)} en los próximos {proy['dias_restantes']} días"
+                   if nec else "Esta semana ya no alcanza el objetivo de TMG; la próxima arranca de cero.")
+        else:
+            txt = f"{act['llamadas']} llamadas con conversación"
+        _lbl(m, txt, ctx, ctx.F["small"], C["text_dim"]).pack(anchor="w", padx=14, pady=(6, 0))
+        _grafico_barras(m, ctx, _serie_diaria(filas, serie_desde, min(serie_hasta, ref + timedelta(days=6)), "tmg"),
+                        obj_m, True, RAYO, "#BFD3FF", formato=lambda v: kc.formato_hms(v)[3:])
 
     # --- Ranking + rachas
     abajo = tk.Frame(cont, bg=C["bg"])
