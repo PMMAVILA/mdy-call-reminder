@@ -394,9 +394,25 @@ def cargar_datos_agente(ctx, hoy=None, mes=None):
     return res
 
 
+def reordenar_ranking_guardado(rk):
+    """El ranking guardado en kpi_ranking trae los puestos calculados al
+    cargar el reporte. Se recalculan aca con la regla vigente (volumen
+    primero) a partir de TNPS, TMG, encuestas y llamadas, para que la
+    pantalla siempre ordene igual aunque el reporte se haya cargado con una
+    version anterior. El puesto de la semana anterior se conserva."""
+    if not rk:
+        return rk
+    filas = [dict(r, tmg=r.get("tmg_seg")) for r in rk]
+    kc.asignar_puestos(filas)
+    for f in filas:
+        f.pop("tmg", None)
+    return filas
+
+
 def resumen_agente(usuario, filas, objetivos_filas, rk, logros_rk, hoy, ref=None):
     """Calculos del agente (puro, sin UI): lo usan la pantalla y la vista principal."""
     obj = kr.Objetivos(objetivos_filas)
+    rk = reordenar_ranking_guardado(rk)
     ref = ref or max([f["fecha"] for f in filas], default=hoy)
     mio = next((r for r in rk if r["usuario"].lower() == (usuario or "").lower()), None)
     logros = kr.medallas_agente(filas, usuario, obj, hoy) + list(logros_rk)

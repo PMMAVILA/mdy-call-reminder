@@ -367,7 +367,7 @@ APP_NAME = "MDYCallReminder"
 # Tiempo minimo que se muestra la animacion de inicio (2 ciclos de 1.3 s
 # del ecualizador), aunque la conexion termine antes.
 DURACION_MINIMA_CARGA_SEG = 2.6
-APP_BUILD = "2026-10-14.39 (ranking: volumen primero - TNPS con mas encuestas, TMG con mas llamadas)"
+APP_BUILD = "2026-10-14.40 (ranking del asesor reordenado con la regla de volumen aunque se haya cargado antes)"
 
 
 SCOPES = [

@@ -209,16 +209,29 @@ def ranking(filas_periodo, nombres=None):
         filas.append({"usuario": usuario, "nombre": nombre, "tnps": a["tnps"], "tmg": a["tmg"],
                       "encuestas": a["encuestas"], "llamadas": a["llamadas"]})
 
+    return asignar_puestos(filas)
+
+
+def asignar_puestos(filas):
+    """Pone puesto_tnps, puesto_tmg y puesto (general) a filas con tnps, tmg,
+    encuestas y llamadas, con la regla de volumen primero (ver ranking()).
+    Sirve tambien para reordenar un ranking ya publicado con la regla
+    vigente. Devuelve la lista ordenada por puesto general."""
+    for f in filas:
+        f["encuestas"] = f.get("encuestas") or 0
+        f["llamadas"] = f.get("llamadas") or 0
+
     def _puestos(clave, mejor_mayor, volumen):
         minimo = umbral_volumen([f[volumen] for f in filas])
-        con = [f for f in filas if f[clave] is not None]
-        sin = [f for f in filas if f[clave] is None]
+        con = [f for f in filas if f.get(clave) is not None]
+        sin = [f for f in filas if f.get(clave) is None]
         orden = lambda f: ((-f[clave]) if mejor_mayor else f[clave], -f[volumen])  # noqa: E731
         altos = sorted([f for f in con if f[volumen] >= minimo], key=orden)
         bajos = sorted([f for f in con if f[volumen] < minimo], key=orden)
-        for i, f in enumerate(altos + bajos + sin):
-            f["puesto_" + clave] = i + 1
-            f["volumen_ok_" + clave] = f in altos
+        for i, f in enumerate(altos):
+            f["puesto_" + clave], f["volumen_ok_" + clave] = i + 1, True
+        for i, f in enumerate(bajos + sin, start=len(altos)):
+            f["puesto_" + clave], f["volumen_ok_" + clave] = i + 1, False
 
     _puestos("tnps", True, "encuestas")
     _puestos("tmg", False, "llamadas")

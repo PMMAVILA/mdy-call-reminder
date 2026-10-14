@@ -79,6 +79,25 @@ class TestCalculo(unittest.TestCase):
         self.assertEqual(sorted(rk, key=lambda u: rk[u]["puesto_tmg"]), ["C", "B", "POCO", "A"])
         self.assertFalse(rk["POCO"]["volumen_ok_tnps"])
 
+    def test_ranking_guardado_se_reordena_con_la_regla_vigente(self):
+        try:
+            import kpi_dashboard as kd
+        except Exception as e:  # sin tkinter
+            self.skipTest(str(e))
+        # Como quedo guardado septiembre con la regla anterior: 100 con pocas encuestas arriba
+        guardado = [
+            {"usuario": "MARY", "puesto": 1, "puesto_tnps": 1, "puesto_tmg": 9, "tnps": 100.0, "encuestas": 23, "tmg_seg": 900, "llamadas": 60},
+            {"usuario": "SILVANA", "puesto": 2, "puesto_tnps": 2, "puesto_tmg": 8, "tnps": 100.0, "encuestas": 8, "tmg_seg": 880, "llamadas": 30},
+            {"usuario": "ANTONY", "puesto": 3, "puesto_tnps": 3, "puesto_tmg": 2, "tnps": 93.6, "encuestas": 171, "tmg_seg": 729, "llamadas": 404},
+            {"usuario": "FRANCO", "puesto": 4, "puesto_tnps": 4, "puesto_tmg": 1, "tnps": 92.5, "encuestas": 107, "tmg_seg": 654, "llamadas": 220},
+            {"usuario": "OTRO", "puesto": 5, "puesto_tnps": 5, "puesto_tmg": 3, "tnps": 80.0, "encuestas": 40, "tmg_seg": 700, "llamadas": 300}]
+        rk = kd.reordenar_ranking_guardado(guardado)
+        por_tnps = [r["usuario"] for r in sorted(rk, key=lambda r: r["puesto_tnps"])]
+        por_tmg = [r["usuario"] for r in sorted(rk, key=lambda r: r["puesto_tmg"])]
+        self.assertEqual(por_tnps, ["ANTONY", "FRANCO", "OTRO", "MARY", "SILVANA"])   # mediana 40 encuestas
+        self.assertEqual(por_tmg, ["FRANCO", "OTRO", "ANTONY", "SILVANA", "MARY"])    # mediana 220 llamadas; debajo, por TMG
+        self.assertIn("tmg_seg", rk[0])
+
     def test_proyeccion_repite_ritmo_del_mes(self):
         lunes = date(2026, 9, 14)
         mes = [fila(date(2026, 9, d), pro=4, det=1, llamadas=10, segundos=6000) for d in range(1, 11)]
