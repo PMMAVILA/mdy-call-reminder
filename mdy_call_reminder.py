@@ -139,7 +139,8 @@ def _conectar_supabase_con_log():
     if not _supabase_conexion_logueada:
         if cliente is None:
             log_evento("SUPABASE: conectar_supabase() devolvio None (revisar que exista "
-                      "supabase_config.json junto al .exe, bien formado).")
+                      "supabase_config.json junto al .exe, bien formado, y que su \"key\" "
+                      "sea la publishable/anon: la service_role se rechaza).")
         else:
             log_evento("SUPABASE: conexion establecida correctamente.")
         _supabase_conexion_logueada = True
