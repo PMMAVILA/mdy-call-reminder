@@ -351,5 +351,31 @@ class TestCargaUsuarios(unittest.TestCase):
         self.assertIn("contraseña", errores[9])
 
 
+class TestPeriodosYObjetivos(unittest.TestCase):
+    def test_objetivo_anterior_al_primero_cargado_usa_el_primero(self):
+        # Objetivos fijados en octubre: septiembre (cargado despues) se evalua con ellos
+        obj = kr.Objetivos([{"semana_inicio": date(2026, 10, 12), "usuario": "",
+                             "tnps_objetivo": 91.0, "tmg_objetivo_seg": 648}])
+        self.assertEqual(obj.para("x", date(2026, 9, 10)), (91.0, 648))
+        self.assertEqual(kr.Objetivos([]).para("x", date(2026, 9, 10)), (None, None))
+
+    def test_opciones_de_fecha_y_ranking_del_periodo(self):
+        try:
+            import kpi_dashboard as kd
+        except Exception as e:  # sin entorno grafico
+            self.skipTest(str(e))
+        dias = [date(2026, 9, 14), date(2026, 9, 15), date(2026, 9, 21)]
+        self.assertEqual(kd._opciones_fecha("Día", dias)[0], ("Lun 21/09", date(2026, 9, 21)))
+        self.assertEqual(kd._opciones_fecha("Semana", dias),
+                         [("Semana del 21/09", date(2026, 9, 21)), ("Semana del 14/09", date(2026, 9, 15))])
+        self.assertEqual(kd._opciones_fecha("Mes", dias), [])
+        filas = [{"usuario": "a", "nombre_agente": "Ana Diaz", "tnps": 100.0, "tmg": 600, "encuestas": 2, "llamadas": 5},
+                 {"usuario": "b", "nombre_agente": "Beto Paz", "tnps": 90.0, "tmg": 500, "encuestas": 20, "llamadas": 30}]
+        out = kd._filas_ranking_periodo(filas, [{"usuario": "A", "racha_tnps": 4, "racha_tmg": 1}])
+        por = {f["usuario"]: f for f in out}
+        self.assertEqual(por["b"]["puesto_tnps"], 1)    # volumen primero
+        self.assertEqual(por["a"]["racha_tnps"], 4)     # la racha sale del ranking del mes
+
+
 if __name__ == "__main__":
     unittest.main()

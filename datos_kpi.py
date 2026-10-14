@@ -5,6 +5,7 @@
 # consultas paginadas con _traer_todas), separado en su propio modulo.
 # Tablas: supabase/migrations/20261013_kpi_desempeno.sql
 from datetime import date, datetime, timedelta
+import kpi_calculo as kc
 
 from datos_supabase import _traer_todas
 
@@ -235,6 +236,41 @@ def meses_con_ranking(cliente, campana):
         return []
     filas = _traer_todas(lambda: cliente.table("kpi_ranking").select("mes").eq("campana", campana), "mes")
     return sorted({_a_fecha(f["mes"]) for f in filas}, reverse=True)
+
+
+def ranking_periodo(cliente, campana, desde, hasta, direccion=None):
+    """Totales por agente de la campana entre desde y hasta (funcion
+    kpi_ranking_periodo de la base: el agente no puede leer kpi_diario de sus
+    companeros, pero si este resumen de su campana). Devuelve dicts con
+    usuario, nombre_agente, encuestas, promotores, neutros, detractores,
+    llamadas, segundos_conversacion, tnps y tmg."""
+    if cliente is None or not campana:
+        return []
+    r = cliente.rpc("kpi_ranking_periodo", {"p_campana": campana, "p_desde": desde.isoformat(),
+                                            "p_hasta": hasta.isoformat(), "p_direccion": direccion}).execute()
+    out = []
+    for f in r.data or []:
+        fila = {"usuario": f["usuario"], "nombre_agente": f.get("nombre_agente")}
+        for c in ("encuestas", "promotores", "neutros", "detractores", "llamadas"):
+            fila[c] = int(f.get(c) or 0)
+        fila["segundos_conversacion"] = int(f.get("segundos") or 0)
+        fila["tnps"] = kc.tnps(fila["promotores"], fila["detractores"], fila["encuestas"])
+        fila["tmg"] = kc.tmg(fila["segundos_conversacion"], fila["llamadas"])
+        out.append(fila)
+    return out
+
+
+def dias_con_datos(cliente, campana, desde, hasta):
+    """Fechas con datos cargados de la campana entre desde y hasta (asc)."""
+    if cliente is None or not campana:
+        return []
+    r = cliente.rpc("kpi_dias_con_datos", {"p_campana": campana, "p_desde": desde.isoformat(),
+                                           "p_hasta": hasta.isoformat()}).execute()
+    out = []
+    for f in r.data or []:
+        v = f if not isinstance(f, dict) else next(iter(f.values()))
+        out.append(_a_fecha(v))
+    return sorted(out)
 
 
 def puesto_agente(cliente, campana, mes, usuario):

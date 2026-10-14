@@ -65,6 +65,12 @@ class Objetivos:
         anteriores = [s for s in self._semanas_campana if s <= lunes]
         if anteriores:
             return self._campana[anteriores[-1]]
+        # Dias anteriores al primer objetivo cargado: rige ese primer objetivo
+        # (si no, un mes cargado despues de fijar objetivos queda sin evaluar).
+        if propio:
+            return propio[min(propio)]
+        if self._semanas_campana:
+            return self._campana[self._semanas_campana[0]]
         return (None, None)
 
 
@@ -79,7 +85,8 @@ def dias_cumplidos(filas_agente, usuario, objetivos):
         a = kc.acumular(fs)
         obj_t, obj_m = objetivos.para(usuario, fecha)
         out[fecha] = {"tnps": kc.cumple_tnps(a["tnps"], obj_t), "tmg": kc.cumple_tmg(a["tmg"], obj_m),
-                      "valor_tnps": a["tnps"], "valor_tmg": a["tmg"]}
+                      "valor_tnps": a["tnps"], "valor_tmg": a["tmg"],
+                      "encuestas": a["encuestas"], "llamadas": a["llamadas"]}
     return out
 
 
