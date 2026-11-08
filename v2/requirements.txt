@@ -1,0 +1,10 @@
+# MDY Call Reminder v2 — solo detección de audio (alertador, sin almacenamiento)
+# Windows. Instalar con:  pip install -r v2/requirements.txt
+numpy
+sounddevice            # micrófono del agente (obligatorio)
+PyAudioWPatch          # loopback WASAPI del cliente (opcional; sin él no hay detección del cliente)
+webrtcvad-wheels       # fase 2: VAD voz/no-voz (opcional; sin él se usa solo el nivel)
+pycaw                  # estado de mute + procesos usando el micrófono (opcional, Windows)
+comtypes               # requerido por pycaw (Windows)
+psutil                 # nombres de procesos (opcional)
+pywin32                # detección por título de ventana / autoarranque (opcional, Windows)
