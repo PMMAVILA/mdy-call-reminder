@@ -87,6 +87,20 @@ else:
 # tocaba Supabase / Google Sheets / almacenamiento.
 # ===========================================================================
 
+
+def _log_error(origen):
+    """Registra la excepción actual en error.log (sin romper si no se puede)."""
+    try:
+        import sys
+        try:
+            from . import errores
+        except ImportError:
+            import errores
+        errores.registrar(*sys.exc_info(), origen="audio:" + origen)
+    except Exception:
+        pass
+
+
 # --- configurar_autoarranque, procesos, COM, mute, procesos_usando_microfono (792-1076) ---
 
 def configurar_autoarranque(activar: bool):
@@ -501,6 +515,7 @@ class MonitorAudio:
                              input=True, input_device_index=salida["index"])
             return (pa, stream, blocksize)
         except Exception:
+            _log_error("_abrir_stream_audifono")
             return None
 
     def _loop_audifono(self):
@@ -652,6 +667,7 @@ class MonitorAudio:
                         self.on_procesos_mic(procesos_usando_microfono())
         except Exception as e:
             print("Error en monitor de audio:", e)
+            _log_error("_loop")
         finally:
             self._cache_endpoints_mute.clear()
             if PYCAW_AVAILABLE:

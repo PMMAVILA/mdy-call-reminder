@@ -26,11 +26,10 @@ INTERVALO_PROCESO_SEG = 5.0    # cada cuánto se refresca el proceso que usa el 
 
 
 def debe_escuchar(cfg):
-    """True si el monitor debe estar activo: hay micrófono de hardware y el
-    proceso/URL objetivo está activo. Mismo criterio que el v1."""
-    disponible = audio_core.microfono_hardware_disponible()
-    if disponible is False:
-        return False
+    """True si el monitor debe estar activo. Solo se condiciona al proceso/URL
+    objetivo: si no hay proceso configurado, escucha siempre. (No se usa la
+    disponibilidad de micrófono de pycaw como gate: un falso-negativo ahí
+    congelaría la detección; si de verdad no hay mic, el loop lee silencio.)"""
     return audio_core.proceso_objetivo_activo(cfg)
 
 

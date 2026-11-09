@@ -224,6 +224,11 @@ class TopBar:
                              bg=PAL["accent_dark"], fg=PAL["accent_dim"], padx=12, pady=3)
         self.pill.pack(side="right", padx=6)
 
+        # Contador de tiempo (espera / mute) a la izquierda del pill
+        self.lbl_tiempo = tk.Label(cont, text="", font=("Archivo SemiBold", 10),
+                                   bg=PAL["card"], fg=PAL["text_dim"])
+        self.lbl_tiempo.pack(side="right", padx=6)
+
         # Proceso (derecha, tenue)
         self.lbl_proc = tk.Label(cont, text="", font=("Archivo", 8),
                                  bg=PAL["card"], fg=PAL["text_muted"])
@@ -319,11 +324,29 @@ class TopBar:
         self._buf_cl = self._buf_cl[1:] + [self._niv_cl]
         self._dibujar_onda(self.cv_ag, self._buf_ag, self.cv_ag._color)
         self._dibujar_onda(self.cv_cl, self._buf_cl, self.cv_cl._color)
-        # Estado + proceso
+        # Estado + proceso + contador de tiempo (espera/mute)
         txt, bg, fg = self._estado()
         self.pill.config(text=txt, bg=bg, fg=fg)
         self.lbl_proc.config(text=(f"mic: {self._proceso}" if self._proceso else ""))
+        self.lbl_tiempo.config(text=self._texto_tiempo(), fg=fg)
         root.after(80, self._tick)
+
+    def _texto_tiempo(self):
+        """Contador en vivo: tiempo de mute o de espera (silencio contado)."""
+        m = self.monitor
+        if m is None:
+            return ""
+        try:
+            if getattr(m, "en_mute", False):
+                seg = getattr(m, "segundos_mute", 0.0)
+                return f"\U0001f507 {int(seg) // 60}:{int(seg) % 60:02d}"
+            if getattr(m, "en_silencio", False) and getattr(m, "contando_activo", False):
+                gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
+                seg = max(0.0, getattr(m, "segundos_silencio_bruto", 0.0) - gracia)
+                return f"⏱ {int(seg) // 60}:{int(seg) % 60:02d}"
+        except Exception:
+            pass
+        return ""
 
     def _atender(self, accion, args):
         import sys
