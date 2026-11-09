@@ -142,7 +142,7 @@ def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
 
     w, h = 460, 150
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    px, py = sw - w - 24, sh - h - 56
+    px, py = (sw - w) // 2, (sh - h) // 2     # centrado en la pantalla
     root.geometry(f"{w}x{h}+{px}+{py}")
 
     tint = {"#C0433C": _PAL["card_danger"],

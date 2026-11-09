@@ -3,7 +3,8 @@ Panel de ajustes (tkinter) — MDY Call Reminder v2.
 
 Edita la configuración (umbrales, VAD, proceso objetivo, alertas, interruptores)
 y la guarda en el `config.json` local (ver config.py). Solo configuración; no
-toca ni guarda datos de cliente/agente.
+toca ni guarda datos de cliente/agente. Estilo del Call Reminder original
+(paleta jade, tema claro, tipografía Archivo).
 
 Uso:
     python -m v2.settings_panel          # abrir el panel suelto
@@ -13,11 +14,26 @@ o desde la app, con el menú "Configuración" de la bandeja.
 import sys
 
 try:
-    from . import config, audio_core
+    from . import config, audio_core, fonts
 except ImportError:  # ejecutado como script suelto
     import config
     import audio_core
+    import fonts
 
+
+# Paleta del Call Reminder original (tema claro, jade).
+PAL = {
+    "bg":        "#F4F8F5",
+    "card":      "#FFFFFF",
+    "card_alt":  "#EDF3EE",
+    "text":      "#16301F",
+    "text_dim":  "#5C8B71",
+    "text_muted":"#8AA898",
+    "border":    "#DCE7DE",
+    "accent":    "#188A5C",
+    "accent_dim":"#12704A",
+    "on_accent": "#FFFFFF",
+}
 
 # (clave, etiqueta, tipo) por pestaña. tipo: float|int|bool|str|proceso
 PESTANAS = [
@@ -54,6 +70,20 @@ PESTANAS = [
     ]),
 ]
 
+F_TITULO = ("Archivo ExtraBold", 13)
+F_TAB = ("Archivo SemiBold", 10)
+F_LABEL = ("Archivo", 10)
+F_BTN = ("Archivo SemiBold", 10)
+F_SMALL = ("Archivo", 8)
+
+
+def _entry(tab, var):
+    import tkinter as tk
+    return tk.Entry(tab, textvariable=var, width=28, font=F_LABEL,
+                    bg=PAL["card"], fg=PAL["text"], relief="flat",
+                    highlightthickness=1, highlightbackground=PAL["border"],
+                    highlightcolor=PAL["accent"], insertbackground=PAL["text"])
+
 
 def abrir_panel(cfg=None, on_guardar=None):
     """Abre el panel. `cfg` es el dict a editar (si None, se carga de disco).
@@ -62,46 +92,69 @@ def abrir_panel(cfg=None, on_guardar=None):
     import tkinter as tk
     from tkinter import ttk, messagebox
 
+    try:
+        fonts.activar()
+    except Exception:
+        pass
+
     if cfg is None:
         cfg = config.cargar()
 
     root = tk.Tk()
     root.title("MDY Call Reminder v2 — Configuración")
-    root.configure(bg="#F4F8F5")
+    root.configure(bg=PAL["bg"])
     root.resizable(False, False)
 
+    estilo = ttk.Style(root)
+    try:
+        estilo.theme_use("clam")
+    except Exception:
+        pass
+    estilo.configure("TNotebook", background=PAL["bg"], borderwidth=0)
+    estilo.configure("TNotebook.Tab", background=PAL["card_alt"], foreground=PAL["text_dim"],
+                     padding=(16, 8), font=F_TAB, borderwidth=0)
+    estilo.map("TNotebook.Tab",
+               background=[("selected", PAL["card"])],
+               foreground=[("selected", PAL["accent"])])
+    estilo.configure("MDY.TCombobox", fieldbackground=PAL["card"], background=PAL["card"],
+                     foreground=PAL["text"], bordercolor=PAL["border"], arrowcolor=PAL["accent"])
+
+    tk.Label(root, text="Configuración", font=F_TITULO, bg=PAL["bg"],
+             fg=PAL["accent"]).pack(anchor="w", padx=16, pady=(14, 6))
+
     nb = ttk.Notebook(root)
-    nb.pack(fill="both", expand=True, padx=10, pady=10)
+    nb.pack(fill="both", expand=True, padx=12, pady=4)
 
     vars_por_clave = {}
     tipos = {}
 
-    # Procesos que usan el micrófono ahora (para el combo del proceso objetivo).
     try:
         procesos = [p["nombre"] for p in audio_core.procesos_usando_microfono()]
     except Exception:
         procesos = []
 
     for titulo, campos in PESTANAS:
-        tab = tk.Frame(nb, bg="#FFFFFF")
+        tab = tk.Frame(nb, bg=PAL["card"])
         nb.add(tab, text=titulo)
+        tab.columnconfigure(0, weight=1)
         for fila, (clave, etiqueta, tipo) in enumerate(campos):
-            tk.Label(tab, text=etiqueta, bg="#FFFFFF", fg="#16301F",
-                     anchor="w").grid(row=fila, column=0, sticky="w", padx=10, pady=6)
+            tk.Label(tab, text=etiqueta, bg=PAL["card"], fg=PAL["text"], font=F_LABEL,
+                     anchor="w").grid(row=fila, column=0, sticky="w", padx=(16, 10), pady=7)
             tipos[clave] = tipo
             valor = cfg.get(clave, config.DEFAULTS.get(clave))
             if tipo == "bool":
                 var = tk.BooleanVar(value=bool(valor))
-                tk.Checkbutton(tab, variable=var, bg="#FFFFFF").grid(
-                    row=fila, column=1, sticky="w", padx=10)
+                tk.Checkbutton(tab, variable=var, bg=PAL["card"], activebackground=PAL["card"],
+                               selectcolor=PAL["card"], highlightthickness=0, bd=0).grid(
+                    row=fila, column=1, sticky="w", padx=(0, 16))
             elif tipo == "proceso":
                 var = tk.StringVar(value=str(valor))
-                combo = ttk.Combobox(tab, textvariable=var, values=procesos, width=28)
-                combo.grid(row=fila, column=1, sticky="w", padx=10)
+                ttk.Combobox(tab, textvariable=var, values=procesos, width=26,
+                             style="MDY.TCombobox", font=F_LABEL).grid(
+                    row=fila, column=1, sticky="w", padx=(0, 16))
             else:
                 var = tk.StringVar(value=str(valor))
-                tk.Entry(tab, textvariable=var, width=30).grid(
-                    row=fila, column=1, sticky="w", padx=10)
+                _entry(tab, var).grid(row=fila, column=1, sticky="w", padx=(0, 16), ipady=3)
             vars_por_clave[clave] = var
 
     def _guardar():
@@ -116,7 +169,7 @@ def abrir_panel(cfg=None, on_guardar=None):
                     nuevo[clave] = int(float(var.get()))
                 elif tipo == "float":
                     nuevo[clave] = float(var.get())
-                else:  # str / proceso
+                else:
                     nuevo[clave] = var.get().strip()
             except Exception:
                 errores.append(clave)
@@ -137,14 +190,16 @@ def abrir_panel(cfg=None, on_guardar=None):
         else:
             messagebox.showerror("Configuración", "No se pudo guardar.")
 
-    barra = tk.Frame(root, bg="#F4F8F5")
-    barra.pack(fill="x", padx=10, pady=(0, 10))
-    tk.Button(barra, text="  Guardar  ", bg="#188A5C", fg="white", relief="flat",
-              command=_guardar).pack(side="right", padx=4)
-    tk.Button(barra, text="  Cancelar  ", bg="#DCE7DE", fg="#16301F", relief="flat",
-              command=root.destroy).pack(side="right", padx=4)
-    tk.Label(root, text=f"Se guarda en: {config.CONFIG_PATH}", bg="#F4F8F5",
-             fg="#5C8B71", font=("Segoe UI", 8)).pack(padx=10, pady=(0, 8), anchor="w")
+    barra = tk.Frame(root, bg=PAL["bg"])
+    barra.pack(fill="x", padx=16, pady=(2, 6))
+    tk.Button(barra, text="  Guardar  ", font=F_BTN, bg=PAL["accent"], fg=PAL["on_accent"],
+              activebackground=PAL["accent_dim"], activeforeground=PAL["on_accent"],
+              relief="flat", cursor="hand2", command=_guardar).pack(side="right", padx=4, ipady=2)
+    tk.Button(barra, text="  Cancelar  ", font=F_BTN, bg=PAL["card_alt"], fg=PAL["text_dim"],
+              activebackground=PAL["border"], relief="flat", cursor="hand2",
+              command=root.destroy).pack(side="right", padx=4, ipady=2)
+    tk.Label(root, text=f"Se guarda en: {config.CONFIG_PATH}", bg=PAL["bg"],
+             fg=PAL["text_muted"], font=F_SMALL).pack(padx=16, pady=(0, 10), anchor="w")
 
     root.mainloop()
 
