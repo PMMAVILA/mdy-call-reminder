@@ -96,6 +96,18 @@ Desde la app, el botón **"Configuración"** de la barra superior abre el mismo
 panel; al guardar, la app toma los nuevos valores **sin reiniciar**. Si no hay
 `config.json`, se usan los valores por defecto de `config.py`.
 
+El panel replica el del Call Reminder original:
+
+- **Detección de voz:** sensibilidad agente/cliente con **medidor de barras**
+  (menos ↔ más sensible; mapea al umbral) y el toggle de detección por loopback.
+- **Sistema:** selección del **proceso** que usa el audio (lista de procesos +
+  botón **"Detectar usando el micrófono ahora"**), selección por **ventana
+  abierta**, y **autoarranque**.
+- **Alertas 🔒 y Avisos 🔒 (solo administrador):** los tiempos de overlay y los
+  interruptores de aviso se protegen con una **contraseña de administrador**
+  (así un agente no puede desactivar el sistema). La primera vez se define la
+  contraseña desde el panel; su hash (sha256) se guarda en `config.json`.
+
 ### Enfoque por proceso
 
 `focus.GateProceso` hace que el monitor **solo escuche** mientras el software de

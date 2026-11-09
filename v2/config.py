@@ -47,6 +47,11 @@ DEFAULTS = {
     "popup_activado": True,
     "sonido_activado": True,
     "vibracion_activada": True,
+    # Sistema
+    "autoarranque": True,
+    # Contraseña de administrador (sha256) para desbloquear Alertas/Avisos.
+    # Vacío = aún no configurada (se define la primera vez desde el panel).
+    "admin_hash": "",
 }
 
 
