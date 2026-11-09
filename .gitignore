@@ -7,3 +7,8 @@ venv/
 
 # Datos locales del v2 (no deben versionarse)
 *.log
+
+# PyInstaller / build
+build/
+dist/
+*.spec
