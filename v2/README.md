@@ -26,7 +26,8 @@ desaparece.
 | `runtime.py` | Cierre autorizado (`mdy_close.flag`) + **autoarranque** en `HKCU\...\Run` apuntando al watchdog. Directorio y clave propios del v2 (`MDYCallReminderV2`), aislados del v1. |
 | `config.py` | Valores por defecto + carga/guardado en `config.json` (solo configuración, sin datos personales). |
 | `settings_panel.py` | **Panel de ajustes (tkinter)** con pestañas (Detección / VAD / Enfoque / Alertas / Avisos). Guarda en `config.json` y actualiza la app en caliente. |
-| `demo_overlay.py` | Capa de alertas + callbacks (y demo de consola). |
+| `demo_overlay.py` | Capa de alertas + callbacks (y demo de consola). Overlay con la paleta original (jade, claro), tarjeta redondeada y tipografía Archivo. |
+| `fonts.py` + `assets/` | Registro privado de la tipografía **Archivo** (los `.ttf` del proyecto original), Windows, sin admin. |
 | `requirements.txt` | Dependencias (Windows). |
 
 ## Cómo funciona la detección
