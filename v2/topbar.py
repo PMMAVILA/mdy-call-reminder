@@ -18,11 +18,12 @@ distintos. No guarda nada.
 import queue
 
 try:
-    from . import demo_overlay, settings_panel, fonts
+    from . import demo_overlay, settings_panel, fonts, brand
 except ImportError:  # ejecutado como script suelto
     import demo_overlay
     import settings_panel
     import fonts
+    import brand
 
 PAL = {
     "card":        "#FFFFFF",
@@ -190,20 +191,33 @@ class TopBar:
         tk.Frame(root, bg=PAL["border"], height=1).place(x=0, rely=1.0, anchor="sw",
                                                          relwidth=1.0)
 
-        # Marca (izquierda)
+        # Marca (izquierda): isotipo ecualizador si hay Pillow, si no un punto.
         marca = tk.Frame(cont, bg=PAL["card"])
         marca.pack(side="left", padx=(12, 8))
-        tk.Label(marca, text="●", font=("Segoe UI", 11), bg=PAL["card"],
-                 fg=PAL["accent"]).pack(side="left", padx=(0, 6))
+        self._iso_img = brand.isotipo_carga_tk([0.75, 0.95, 1.0, 0.9, 0.7], 22)
+        if self._iso_img is not None:
+            tk.Label(marca, image=self._iso_img, bg=PAL["card"]).pack(side="left", padx=(0, 7))
+        else:
+            tk.Label(marca, text="●", font=("Segoe UI", 11), bg=PAL["card"],
+                     fg=PAL["accent"]).pack(side="left", padx=(0, 6))
         tk.Label(marca, text="MDY Call Reminder", font=("Archivo SemiBold", 10),
                  bg=PAL["card"], fg=PAL["text"]).pack(side="left")
 
-        # Botón configuración (derecha)
-        tk.Button(cont, text="⚙  Configuración", font=("Archivo SemiBold", 9),
-                  bg=PAL["card_alt"], fg=PAL["text_dim"], relief="flat", cursor="hand2",
-                  activebackground=PAL["border"],
-                  command=lambda: self._cola.put(("config", ()))).pack(
-                      side="right", padx=(6, 12), pady=5)
+        # Botón configuración (derecha): ícono tabler si hay Pillow.
+        self._cfg_icon = brand.icono_tk("settings", PAL["text_dim"], 15)
+        if self._cfg_icon is not None:
+            tk.Button(cont, image=self._cfg_icon, text="  Configuración",
+                      compound="left", font=("Archivo SemiBold", 9), bg=PAL["card_alt"],
+                      fg=PAL["text_dim"], relief="flat", cursor="hand2",
+                      activebackground=PAL["border"],
+                      command=lambda: self._cola.put(("config", ()))).pack(
+                          side="right", padx=(6, 12), pady=5)
+        else:
+            tk.Button(cont, text="⚙  Configuración", font=("Archivo SemiBold", 9),
+                      bg=PAL["card_alt"], fg=PAL["text_dim"], relief="flat", cursor="hand2",
+                      activebackground=PAL["border"],
+                      command=lambda: self._cola.put(("config", ()))).pack(
+                          side="right", padx=(6, 12), pady=5)
 
         # Pill de estado (derecha)
         self.pill = tk.Label(cont, text="—", font=("Archivo SemiBold", 9),

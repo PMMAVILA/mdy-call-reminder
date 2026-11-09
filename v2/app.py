@@ -25,7 +25,7 @@ import time
 import threading
 
 try:
-    from . import audio_core, runtime, focus, config, topbar, settings_panel
+    from . import audio_core, runtime, focus, config, topbar, settings_panel, splash
     from . import demo_overlay as alert
 except ImportError:  # ejecutado como script suelto (python v2/app.py)
     import audio_core
@@ -34,6 +34,7 @@ except ImportError:  # ejecutado como script suelto (python v2/app.py)
     import config
     import topbar
     import settings_panel
+    import splash
     import demo_overlay as alert
 
 _detener = threading.Event()
@@ -93,6 +94,13 @@ def main():
             monitor.detener()
         except Exception:
             pass
+
+    # Animación de apertura (splash). Mientras se muestra, el monitor ya está
+    # iniciando en segundo plano. Si no hay Pillow, no se muestra.
+    try:
+        splash.mostrar()
+    except Exception:
+        pass
 
     ok = bar.run()   # bloquea en el hilo principal mientras viva el proceso
     if not ok:

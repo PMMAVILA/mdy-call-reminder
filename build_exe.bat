@@ -10,7 +10,7 @@ echo Carpeta de trabajo: %cd%
 echo.
 
 echo Instalando dependencias...
-pip install pyinstaller sounddevice numpy pywin32 psutil pycaw comtypes PyAudioWPatch webrtcvad-wheels
+pip install pyinstaller sounddevice numpy pywin32 psutil pycaw comtypes PyAudioWPatch webrtcvad-wheels pillow
 if errorlevel 1 (
   echo.
   echo Error instalando dependencias. Revisa pip/python y reintenta.
