@@ -332,7 +332,7 @@ class TopBar:
         root.after(80, self._tick)
 
     def _texto_tiempo(self):
-        """Contador en vivo: tiempo de mute o de espera (silencio contado)."""
+        """Contador en vivo: tiempo muteado o en silencio/espera (desde 0)."""
         m = self.monitor
         if m is None:
             return ""
@@ -340,9 +340,8 @@ class TopBar:
             if getattr(m, "en_mute", False):
                 seg = getattr(m, "segundos_mute", 0.0)
                 return f"\U0001f507 {int(seg) // 60}:{int(seg) % 60:02d}"
-            if getattr(m, "en_silencio", False) and getattr(m, "contando_activo", False):
-                gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
-                seg = max(0.0, getattr(m, "segundos_silencio_bruto", 0.0) - gracia)
+            if getattr(m, "en_silencio", False):
+                seg = getattr(m, "segundos_silencio_bruto", 0.0)
                 return f"⏱ {int(seg) // 60}:{int(seg) % 60:02d}"
         except Exception:
             pass
