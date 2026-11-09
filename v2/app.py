@@ -88,7 +88,9 @@ def main():
         bar.set_proceso(texto, activo)
         print(f"[{'ESCUCHANDO' if activo else 'en espera'}] micrófono: {texto or 'sin proceso'}")
 
-    monitor.on_procesos_mic = _on_proceso
+    # El texto del proceso en la barra lo provee el gate (on_proceso). El
+    # enumerador propio del monitor (on_procesos_mic, que entrega una LISTA) se
+    # deja en None para no mezclar firmas (ese mismatch tiraba el hilo _loop).
     gate = focus.GateProceso(monitor, alert.CFG, on_proceso=_on_proceso)
 
     monitor.iniciar()
