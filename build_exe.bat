@@ -23,6 +23,7 @@ echo === Compilando MDYCallReminderV2 (app) ===
 pyinstaller --noconfirm --clean --onefile --windowed ^
   --name "MDYCallReminderV2" ^
   --icon "v2\assets\icon.ico" ^
+  --additional-hooks-dir "hooks" ^
   --add-data "v2\assets\Archivo-Regular.ttf;v2\assets" ^
   --add-data "v2\assets\Archivo-SemiBold.ttf;v2\assets" ^
   --add-data "v2\assets\Archivo-ExtraBold.ttf;v2\assets" ^
@@ -30,8 +31,6 @@ pyinstaller --noconfirm --clean --onefile --windowed ^
   --hidden-import "webrtcvad" ^
   --collect-submodules pycaw ^
   --collect-submodules comtypes ^
-  --collect-binaries sounddevice ^
-  --collect-data sounddevice ^
   --collect-binaries pyaudiowpatch ^
   run_app.py
 if errorlevel 1 ( echo Fallo el build de la app & pause & exit /b 1 )
