@@ -20,7 +20,7 @@ desaparece.
 |---|---|
 | `audio_core.py` | `MonitorAudio` (detección bidireccional agente/cliente), detección de mute, `procesos_usando_microfono()` (qué procesos usan el micrófono). Extraído de `migracion-supabase`, sin almacenamiento, con la capa VAD opcional integrada. |
 | `vad.py` | **Fase 2: WebRTC VAD** (voz/no-voz) a 16 kHz. Decide si la señal sobre el umbral es *voz* o *ruido*; el umbral de nivel queda como pre-filtro. Opcional: sin `webrtcvad` se usa solo el nivel. |
-| `app.py` | App supervisada: corre `MonitorAudio` + overlay + icono de bandeja con **"Salir" (cierre autorizado)**. Es lo que lanza el watchdog. |
+| `app.py` | App supervisada: corre `MonitorAudio` + overlay. **Siempre activa** (sin encender/apagar ni cerrar para el agente); la bandeja solo ofrece **"Configuración"** y muestra el proceso en uso. La lanza el watchdog. |
 | `focus.py` | **Enfoque por proceso**: pausa el monitor cuando el softphone/dialer objetivo no está activo (solo escucha durante la llamada) e informa qué proceso tiene el micrófono. |
 | `watchdog.py` | Vigilante: lanza `app.py` y la **relanza** si cae sin cierre autorizado. |
 | `runtime.py` | Cierre autorizado (`mdy_close.flag`) + **autoarranque** en `HKCU\...\Run` apuntando al watchdog. Directorio y clave propios del v2 (`MDYCallReminderV2`), aislados del v1. |
@@ -64,9 +64,11 @@ python -m v2.demo_overlay    # demo de consola
 
 ### Watchdog + autoarranque
 
-- `python -m v2.watchdog` lanza la app y la **relanza** si se cierra sin
-  autorización. Cerrar desde la bandeja ("Salir") crea `mdy_close.flag` y el
-  watchdog termina; un cierre forzado/caída no deja bandera y se relanza.
+- `python -m v2.watchdog` lanza la app y la **relanza** si cae. La app está
+  **siempre activa**: el agente no puede apagarla ni cerrarla. Para
+  mantenimiento/desinstalación, un administrador crea la bandera
+  `mdy_close.flag` (ver `runtime.marcar_cierre_autorizado()`) y entonces el
+  watchdog no relanza; cualquier otro cierre se relanza.
 - Registrar el autoarranque (apunta al watchdog):
 
   ```python

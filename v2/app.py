@@ -1,11 +1,15 @@
 """
 App v2 (alertador supervisado) — MDY Call Reminder v2.
 
-Punto de entrada que LANZA el watchdog (ver `watchdog.py` / `runtime.py`).
-Corre `MonitorAudio` + overlay de alertas y ofrece un icono en la bandeja para
-cerrar de forma AUTORIZADA. Al cerrar desde la bandeja se crea la bandera de
-cierre para que el watchdog NO relance; ante una caída o cierre forzado no hay
-bandera y el watchdog relanza.
+Punto de entrada supervisado por el watchdog (ver `watchdog.py` / `runtime.py`).
+Corre `MonitorAudio` + overlay de alertas. Arranca con Windows y está SIEMPRE
+activa: NO tiene encendido/apagado ni opción de cerrar para el agente. Lo que
+decide cuándo escuchar es el enfoque por proceso (focus.py), que pausa fuera de
+la llamada. La bandeja solo ofrece "Configuración" y muestra en el tooltip qué
+proceso usa el micrófono. El watchdog relanza si el proceso cae.
+
+El cierre autorizado (bandera `mdy_close.flag`) queda solo para mantenimiento/
+desinstalación por un administrador, no se expone al agente.
 
 Sin almacenamiento de datos: reutiliza los callbacks de `demo_overlay`, que
 solo informan y alertan, nada se persiste.
@@ -32,8 +36,9 @@ except ImportError:  # ejecutado como script suelto (python v2/app.py)
 _detener = threading.Event()
 
 
-def _crear_tray(on_salir, on_config):
-    """Icono de bandeja con 'Configuración' y 'Salir'. None si no hay pystray."""
+def _crear_tray(on_config):
+    """Icono de bandeja con solo 'Configuración' (sin apagar/cerrar). None si
+    no hay pystray."""
     try:
         import pystray
         from PIL import Image, ImageDraw
@@ -45,7 +50,6 @@ def _crear_tray(on_salir, on_config):
     menu = pystray.Menu(
         pystray.MenuItem("MDY Call Reminder v2", None, enabled=False),
         pystray.MenuItem("Configuración", lambda icon, item: on_config()),
-        pystray.MenuItem("Salir", lambda icon, item: on_salir(icon)),
     )
     return pystray.Icon("mdy_v2", img, "MDY Call Reminder v2", menu)
 
@@ -102,7 +106,9 @@ def main():
     gate.iniciar()
 
     def salir_autorizado(icon=None):
-        # El watchdog verá la bandera y NO relanzará.
+        # Solo para pruebas en consola (Ctrl+C). En producción no hay cierre
+        # desde el agente; el watchdog mantiene la app viva. La bandera deja al
+        # watchdog NO relanzar (uso de mantenimiento).
         runtime.marcar_cierre_autorizado()
         _detener.set()
         try:
@@ -119,13 +125,14 @@ def main():
             except Exception:
                 pass
 
-    icon = _crear_tray(salir_autorizado, _abrir_config)
+    icon = _crear_tray(_abrir_config)
     estado["icon"] = icon
     if icon is not None:
-        # La bandeja corre en el hilo principal (bloqueante) hasta "Salir".
+        # La bandeja corre en el hilo principal (bloqueante) mientras viva el
+        # proceso. No hay opción de salir para el agente (app siempre activa).
         icon.run()
     else:
-        print("Sin bandeja (pystray no disponible). Ctrl+C = cierre autorizado.")
+        print("Sin bandeja (pystray no disponible). Ctrl+C solo para pruebas.")
         try:
             while not _detener.is_set():
                 time.sleep(0.5)
