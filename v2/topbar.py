@@ -50,6 +50,91 @@ RADAR_W = 128
 RADAR_H = ALTO - 12
 
 
+class _AppBar:
+    """Registra la barra como 'application desktop toolbar' de Windows
+    (SHAppBarMessage) para que reserve una franja arriba: las ventanas
+    maximizadas no quedan debajo. Solo Windows; si falla, queda solo topmost.
+    No requiere permisos de administrador."""
+
+    ABM_NEW, ABM_REMOVE, ABM_QUERYPOS, ABM_SETPOS = 0, 1, 2, 3
+    ABE_TOP = 1
+
+    def __init__(self, root, alto):
+        self.root = root
+        self.alto = alto
+        self.ok = False
+        self._hwnd = None
+        self._shell = None
+        self._ABD = None
+
+    def registrar(self):
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except Exception:
+            return
+        try:
+            self.root.update_idletasks()
+            user32 = ctypes.windll.user32
+            self._shell = ctypes.windll.shell32
+            GA_ROOT = 2
+            self._hwnd = user32.GetAncestor(self.root.winfo_id(), GA_ROOT)
+
+            class RECT(ctypes.Structure):
+                _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG),
+                            ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+            class APPBARDATA(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND),
+                            ("uCallbackMessage", wintypes.UINT), ("uEdge", wintypes.UINT),
+                            ("rc", RECT), ("lParam", wintypes.LPARAM)]
+
+            self._RECT = RECT
+            self._ABD = APPBARDATA
+
+            abd = APPBARDATA()
+            abd.cbSize = ctypes.sizeof(APPBARDATA)
+            abd.hWnd = self._hwnd
+            abd.uCallbackMessage = 0x0400 + 1   # WM_USER+1
+            self._shell.SHAppBarMessage(self.ABM_NEW, ctypes.byref(abd))
+
+            self._posicionar()
+            self.ok = True
+            import atexit
+            atexit.register(self.remover)
+        except Exception:
+            self.ok = False
+
+    def _posicionar(self):
+        import ctypes
+        user32 = ctypes.windll.user32
+        ancho = user32.GetSystemMetrics(0)   # SM_CXSCREEN
+        abd = self._ABD()
+        abd.cbSize = ctypes.sizeof(self._ABD)
+        abd.hWnd = self._hwnd
+        abd.uEdge = self.ABE_TOP
+        abd.rc.left, abd.rc.top, abd.rc.right, abd.rc.bottom = 0, 0, ancho, self.alto
+        # Windows puede ajustar rc para no chocar con otras appbars.
+        self._shell.SHAppBarMessage(self.ABM_QUERYPOS, ctypes.byref(abd))
+        abd.rc.bottom = abd.rc.top + self.alto
+        self._shell.SHAppBarMessage(self.ABM_SETPOS, ctypes.byref(abd))
+        user32.MoveWindow(self._hwnd, abd.rc.left, abd.rc.top,
+                          abd.rc.right - abd.rc.left, abd.rc.bottom - abd.rc.top, True)
+
+    def remover(self):
+        if not self.ok:
+            return
+        self.ok = False
+        try:
+            import ctypes
+            abd = self._ABD()
+            abd.cbSize = ctypes.sizeof(self._ABD)
+            abd.hWnd = self._hwnd
+            self._shell.SHAppBarMessage(self.ABM_REMOVE, ctypes.byref(abd))
+        except Exception:
+            pass
+
+
 class TopBar:
     def __init__(self, cfg, abrir_config_fn=None, monitor=None):
         self.cfg = cfg
@@ -137,7 +222,13 @@ class TopBar:
         self.cv_cl = self._radar(radares, "Cliente", PAL["jade_light"])
 
         self._tick()
+        self._appbar = None
+        if self.cfg.get("usar_appbar", True):
+            self._appbar = _AppBar(root, ALTO)
+            root.after(250, self._appbar.registrar)   # tras mapear la ventana
         root.mainloop()
+        if self._appbar:
+            self._appbar.remover()
         return True
 
     def _radar(self, parent, titulo, color):

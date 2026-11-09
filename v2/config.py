@@ -49,6 +49,10 @@ DEFAULTS = {
     "vibracion_activada": True,
     # Sistema
     "autoarranque": True,
+    # Barra superior: reservar espacio (AppBar) para que las ventanas
+    # maximizadas no queden debajo. Si falla o no es Windows, la barra queda
+    # solo "topmost".
+    "usar_appbar": True,
     # Contraseña de administrador (sha256) para desbloquear Alertas/Avisos.
     # Vacío = aún no configurada (se define la primera vez desde el panel).
     "admin_hash": "",
