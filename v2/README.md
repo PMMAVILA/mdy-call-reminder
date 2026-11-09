@@ -106,7 +106,15 @@ El panel replica el del Call Reminder original:
 - **Alertas 🔒 y Avisos 🔒 (solo administrador):** los tiempos de overlay y los
   interruptores de aviso se protegen con una **contraseña de administrador**
   (así un agente no puede desactivar el sistema). La primera vez se define la
-  contraseña desde el panel; su hash (sha256) se guarda en `config.json`.
+  contraseña desde el panel.
+
+  Estos ajustes de admin (tiempos, avisos y el hash sha256 de la clave) **no se
+  guardan en texto plano**: van en un único blob **cifrado y autenticado**
+  (`_admin`) dentro de `config.json`. Editar los campos a mano no tiene efecto, y
+  alterar el blob hace que al cargar se **descarte** y se usen los valores por
+  defecto (falla seguro). La clave va embebida en la app: es **ofuscación**
+  (razonable en PCs restringidas), no criptografía inquebrantable; para
+  protección impuesta por el SO está la opción de registro **HKLM** (pendiente).
 
 ### Enfoque por proceso
 

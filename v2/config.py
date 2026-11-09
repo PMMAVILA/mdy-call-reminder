@@ -3,10 +3,20 @@ Configuración del v2 — MDY Call Reminder v2.
 
 Valores por defecto + carga/guardado en un `config.json` local dentro de
 `%APPDATA%\\MDYCallReminderV2\\`. Aquí SOLO viven parámetros de configuración
-(umbrales, proceso objetivo, parámetros de VAD, interruptores de aviso). NO se
-guarda ningún dato de cliente ni de agente: eso sigue fuera del v2 a propósito.
+(umbrales, proceso objetivo, VAD, alertas, interruptores). NO se guarda ningún
+dato de cliente ni de agente.
+
+Los ajustes de ADMINISTRADOR (tiempos de overlay, avisos y el hash de la clave)
+NO se guardan en texto plano: van en un único blob **cifrado y autenticado**
+(`_admin`). Así manipularlos a mano es complicado; si el blob se altera, al
+cargar la autenticación falla y esos valores vuelven a los de por defecto (no a
+los que quisiera el agente). La clave va embebida en la app: es ofuscación —
+razonable en PCs restringidas, no criptografía a prueba de todo.
 """
 
+import base64
+import hashlib
+import hmac
 import json
 import os
 
@@ -18,75 +28,125 @@ except ImportError:  # ejecutado como script suelto
 
 CONFIG_PATH = os.path.join(runtime.DATA_DIR, "config.json")
 
-# Valores por defecto (los mismos que usaba el CFG en el código).
+# Clave embebida (derivada) para cifrar/autenticar el bloque de admin.
+_APP_SECRET = hashlib.sha256(b"MDY::CallReminder::v2::admin-block::7cf1a9d2").digest()
+
+# Claves controladas por administrador (van cifradas, no en texto plano).
+_ADMIN_KEYS = {
+    "admin_hash",
+    "primera_alerta_seg", "tiempo_critico_seg", "loop_alerta_critica_seg",
+    "mute_primera_alerta_seg", "mute_tiempo_critico_seg", "mute_loop_alerta_critica_seg",
+    "popup_activado", "sonido_activado", "vibracion_activada",
+}
+
 DEFAULTS = {
     # Detección
-    "umbral_silencio": 0.012,            # nivel bajo el cual el mic se considera en silencio
-    "umbral_silencio_cliente": 0.012,    # idem para el loopback del cliente
-    "tiempo_espera_inicio_conteo": 10,   # segundos de gracia antes de contar silencio
-    "usar_deteccion_audifono": True,     # escuchar el loopback para saber si el cliente habla
-    # Fase 2: WebRTC VAD (voz/no-voz) encima del umbral de nivel.
+    "umbral_silencio": 0.012,
+    "umbral_silencio_cliente": 0.012,
+    "tiempo_espera_inicio_conteo": 10,
+    "usar_deteccion_audifono": True,
+    # Fase 2: WebRTC VAD
     "usar_vad": True,
-    "vad_agresividad": 3,                # 0-3 (agente)
-    "vad_agresividad_cliente": 3,        # 0-3 (cliente/loopback)
-    "vad_ventana_ms": 400,               # ventana deslizante de decisión
-    "vad_ratio_agente": 0.65,            # fracción de frames con voz para "hablando"
+    "vad_agresividad": 3,
+    "vad_agresividad_cliente": 3,
+    "vad_ventana_ms": 400,
+    "vad_ratio_agente": 0.65,
     "vad_ratio_cliente": 0.6,
     # Enfoque por proceso
-    "proceso_monitoreado": "",           # ej. "dialer.exe" (vacío = escuchar siempre)
-    "url_permitida": "",                 # ej. "meet.google.com" (por título de ventana)
-    # Alertas de SILENCIO (segundos de silencio contado)
+    "proceso_monitoreado": "",
+    "url_permitida": "",
+    # Alertas de SILENCIO (admin)
     "primera_alerta_seg": 30,
     "tiempo_critico_seg": 60,
     "loop_alerta_critica_seg": 30,
-    # Alertas de MUTE (segundos muteado)
+    # Alertas de MUTE (admin)
     "mute_primera_alerta_seg": 120,
     "mute_tiempo_critico_seg": 300,
     "mute_loop_alerta_critica_seg": 15,
-    # Interruptores de aviso
+    # Interruptores de aviso (admin)
     "popup_activado": True,
     "sonido_activado": True,
     "vibracion_activada": True,
     # Sistema
     "autoarranque": True,
-    # Barra superior: reservar espacio (AppBar) para que las ventanas
-    # maximizadas no queden debajo. Si falla o no es Windows, la barra queda
-    # solo "topmost".
     "usar_appbar": True,
-    # Contraseña de administrador (sha256) para desbloquear Alertas/Avisos.
-    # Vacío = aún no configurada (se define la primera vez desde el panel).
+    # Contraseña de administrador (sha256) — va dentro del bloque cifrado.
     "admin_hash": "",
 }
 
 
-def cargar():
-    """Devuelve un dict con los DEFAULTS actualizados con lo que haya en disco.
+# --- Cifrado autenticado del bloque de admin (stdlib, sin dependencias) ------
+def _keystream(nonce, n):
+    out = b""
+    i = 0
+    while len(out) < n:
+        out += hashlib.sha256(_APP_SECRET + nonce + i.to_bytes(8, "big")).digest()
+        i += 1
+    return out[:n]
 
-    Si el archivo no existe o está corrupto, devuelve una copia de DEFAULTS sin
-    romper nada.
-    """
+
+def _cifrar(datos):
+    nonce = os.urandom(16)
+    ks = _keystream(nonce, len(datos))
+    ct = bytes(a ^ b for a, b in zip(datos, ks))
+    mac = hmac.new(_APP_SECRET, nonce + ct, hashlib.sha256).digest()
+    return base64.b64encode(nonce + ct + mac).decode("ascii")
+
+
+def _descifrar(blob):
+    try:
+        raw = base64.b64decode(blob)
+        nonce, ct, mac = raw[:16], raw[16:-32], raw[-32:]
+        esperado = hmac.new(_APP_SECRET, nonce + ct, hashlib.sha256).digest()
+        if not hmac.compare_digest(mac, esperado):
+            return None   # alterado → se ignora
+        ks = _keystream(nonce, len(ct))
+        return bytes(a ^ b for a, b in zip(ct, ks))
+    except Exception:
+        return None
+
+
+# --- Carga / guardado --------------------------------------------------------
+def cargar():
+    """DEFAULTS + lo guardado. Las claves de admin se leen solo del blob
+    cifrado; si falta o está alterado, quedan en sus valores por defecto."""
     cfg = dict(DEFAULTS)
     try:
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
-                # Solo claves conocidas, para no arrastrar basura.
-                for k, v in data.items():
-                    if k in DEFAULTS:
-                        cfg[k] = v
+                # Claves de agente (texto plano). Las de admin se ignoran aquí.
+                for k, val in data.items():
+                    if k in DEFAULTS and k not in _ADMIN_KEYS:
+                        cfg[k] = val
+                # Claves de admin (blob cifrado y autenticado).
+                blob = data.get("_admin")
+                if blob:
+                    raw = _descifrar(blob)
+                    if raw is not None:
+                        try:
+                            admin = json.loads(raw.decode("utf-8"))
+                            for k, val in admin.items():
+                                if k in _ADMIN_KEYS:
+                                    cfg[k] = val
+                        except Exception:
+                            pass
     except Exception:
         pass
     return cfg
 
 
 def guardar(cfg):
-    """Escribe en disco solo las claves conocidas. Devuelve True/False."""
+    """Escribe claves de agente en texto plano y las de admin en el blob
+    cifrado `_admin`. Devuelve True/False."""
     try:
         runtime._asegurar_data_dir()
-        limpio = {k: cfg[k] for k in DEFAULTS if k in cfg}
+        data = {k: cfg[k] for k in DEFAULTS if k not in _ADMIN_KEYS and k in cfg}
+        admin = {k: cfg[k] for k in _ADMIN_KEYS if k in cfg}
+        data["_admin"] = _cifrar(json.dumps(admin).encode("utf-8"))
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(limpio, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, indent=2)
         return True
     except Exception as e:
         print("No se pudo guardar la configuración:", e)
