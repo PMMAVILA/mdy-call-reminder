@@ -24,7 +24,9 @@ desaparece.
 | `focus.py` | **Enfoque por proceso**: pausa el monitor cuando el softphone/dialer objetivo no está activo (solo escucha durante la llamada) e informa qué proceso tiene el micrófono. |
 | `watchdog.py` | Vigilante: lanza `app.py` y la **relanza** si cae sin cierre autorizado. |
 | `runtime.py` | Cierre autorizado (`mdy_close.flag`) + **autoarranque** en `HKCU\...\Run` apuntando al watchdog. Directorio y clave propios del v2 (`MDYCallReminderV2`), aislados del v1. |
-| `demo_overlay.py` | Demo de consola (callbacks + overlay), sin supervisión ni bandeja. |
+| `config.py` | Valores por defecto + carga/guardado en `config.json` (solo configuración, sin datos personales). |
+| `settings_panel.py` | **Panel de ajustes (tkinter)** con pestañas (Detección / VAD / Enfoque / Alertas / Avisos). Guarda en `config.json` y actualiza la app en caliente. |
+| `demo_overlay.py` | Capa de alertas + callbacks (y demo de consola). |
 | `requirements.txt` | Dependencias (Windows). |
 
 ## Cómo funciona la detección
@@ -74,6 +76,21 @@ python -m v2.demo_overlay    # demo de consola
 
 - Todo el estado del v2 vive en `%APPDATA%\MDYCallReminderV2\` y en la clave
   `HKCU\...\Run\MDYCallReminderV2`, separado del v1.
+
+### Configuración
+
+Los parámetros (umbrales, VAD, proceso objetivo, alertas, interruptores) se
+editan en el **panel de ajustes** y se guardan en
+`%APPDATA%\MDYCallReminderV2\config.json`. Es **configuración, no datos
+personales**.
+
+```bash
+python -m v2.settings_panel     # abrir el panel suelto
+```
+
+Desde la app, el menú **"Configuración"** del icono de bandeja abre el mismo
+panel; al guardar, la app toma los nuevos valores **sin reiniciar**. Si no hay
+`config.json`, se usan los valores por defecto de `config.py`.
 
 ### Enfoque por proceso
 

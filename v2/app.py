@@ -20,19 +20,20 @@ import time
 import threading
 
 try:
-    from . import audio_core, runtime, focus
+    from . import audio_core, runtime, focus, config
     from . import demo_overlay as alert
 except ImportError:  # ejecutado como script suelto (python v2/app.py)
     import audio_core
     import runtime
     import focus
+    import config
     import demo_overlay as alert
 
 _detener = threading.Event()
 
 
-def _crear_tray(on_salir):
-    """Icono de bandeja con 'Salir' (cierre autorizado). None si no hay pystray."""
+def _crear_tray(on_salir, on_config):
+    """Icono de bandeja con 'Configuración' y 'Salir'. None si no hay pystray."""
     try:
         import pystray
         from PIL import Image, ImageDraw
@@ -43,15 +44,31 @@ def _crear_tray(on_salir):
     d.ellipse((16, 16, 48, 48), fill="#2FA876")
     menu = pystray.Menu(
         pystray.MenuItem("MDY Call Reminder v2", None, enabled=False),
+        pystray.MenuItem("Configuración", lambda icon, item: on_config()),
         pystray.MenuItem("Salir", lambda icon, item: on_salir(icon)),
     )
     return pystray.Icon("mdy_v2", img, "MDY Call Reminder v2", menu)
+
+
+def _abrir_config():
+    """Abre el panel de ajustes en su propio hilo; al guardar, actualiza CFG
+    en caliente para que el monitor tome los nuevos valores sin reiniciar."""
+    def _run():
+        try:
+            from . import settings_panel
+        except ImportError:
+            import settings_panel
+        settings_panel.abrir_panel(cfg=alert.CFG,
+                                   on_guardar=lambda nuevo: alert.CFG.update(nuevo))
+    threading.Thread(target=_run, daemon=True).start()
 
 
 def main():
     if audio_core.sd is None:
         print("Falta 'sounddevice' (pip install sounddevice). Es obligatorio.")
         return 1
+
+    alert.CFG.update(config.cargar())  # aplica lo guardado en config.json (si existe)
 
     monitor = audio_core.MonitorAudio(
         alert.CFG,
@@ -102,7 +119,7 @@ def main():
             except Exception:
                 pass
 
-    icon = _crear_tray(salir_autorizado)
+    icon = _crear_tray(salir_autorizado, _abrir_config)
     estado["icon"] = icon
     if icon is not None:
         # La bandeja corre en el hilo principal (bloqueante) hasta "Salir".

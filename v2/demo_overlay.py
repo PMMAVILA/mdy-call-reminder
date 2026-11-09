@@ -26,37 +26,18 @@ except ImportError:  # ejecutado como script suelto
     import audio_core
 
 
-# --- Configuración (en memoria; no se persiste) ----------------------------
-CFG = {
-    # Detección
-    "umbral_silencio": 0.012,            # nivel bajo el cual el mic se considera en silencio
-    "umbral_silencio_cliente": 0.012,    # idem para el loopback del cliente
-    "tiempo_espera_inicio_conteo": 10,   # segundos de gracia antes de contar silencio
-    "usar_deteccion_audifono": True,     # escuchar el loopback para saber si el cliente habla
-    # Fase 2: WebRTC VAD (voz/no-voz) encima del umbral de nivel. Si no está
-    # webrtcvad instalado o usar_vad=False, se usa solo el nivel (como antes).
-    "usar_vad": True,
-    "vad_agresividad": 3,                # 0-3 (agente); 3 = más estricto con ruido
-    "vad_agresividad_cliente": 3,        # 0-3 (cliente/loopback)
-    "vad_ventana_ms": 400,               # ventana deslizante de decisión
-    "vad_ratio_agente": 0.65,            # fracción de frames con voz para "hablando"
-    "vad_ratio_cliente": 0.6,
-    # Enfoque por proceso
-    "proceso_monitoreado": "",           # ej. "dialer.exe" (vacío = escuchar siempre)
-    "url_permitida": "",                 # ej. "meet.google.com" (por título de ventana)
-    # Alertas de SILENCIO (segundos de silencio contado)
-    "primera_alerta_seg": 30,            # primer pop-up
-    "tiempo_critico_seg": 60,            # pop-up crítico (con sonido fuerte + vibración)
-    "loop_alerta_critica_seg": 30,       # repetición del crítico cada N s
-    # Alertas de MUTE (segundos muteado)
-    "mute_primera_alerta_seg": 120,
-    "mute_tiempo_critico_seg": 300,
-    "mute_loop_alerta_critica_seg": 15,
-    # Interruptores de aviso
-    "popup_activado": True,
-    "sonido_activado": True,
-    "vibracion_activada": True,
-}
+# --- Configuración ---------------------------------------------------------
+# Los valores por defecto y la persistencia (config.json) viven en config.py.
+# CFG es un dict MUTABLE compartido: la app lo actualiza en caliente (p.ej. al
+# guardar en el panel de ajustes) y los callbacks / el monitor leen cfg.get(...)
+# en vivo. No guarda datos personales, solo parámetros de configuración.
+try:
+    from . import config as _config
+except ImportError:  # ejecutado como script suelto
+    import config as _config
+
+CFG = dict(_config.DEFAULTS)
+
 
 # Referencia al monitor (para silenciar la detección del cliente antes del beep,
 # así el propio beep no se detecta como "el cliente volvió a hablar").
@@ -220,6 +201,7 @@ def main():
     if audio_core.sd is None:
         print("Falta 'sounddevice' (pip install sounddevice). Es obligatorio.")
         return 1
+    CFG.update(_config.cargar())  # aplica lo guardado en config.json (si existe)
     monitor = audio_core.MonitorAudio(
         CFG,
         on_estado_cambiado=on_estado_cambiado,
