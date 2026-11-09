@@ -1,0 +1,236 @@
+"""
+Barra superior permanente (HUD) — MDY Call Reminder v2.
+
+Una barra fina anclada arriba de la pantalla, siempre visible sobre las ventanas,
+con el estilo del Call Reminder original (jade). Muestra:
+
+  - Radares de voz AGENTE y CLIENTE (onda tipo electrocardiograma, en vivo).
+  - Pill de estado: Escuchando / En silencio / En espera / Tiempo crítico /
+    Muteado / Pausado (mismo criterio que el v1).
+  - Proceso que usa el micrófono.
+  - Botón "Configuración".
+
+Es el Tk PRINCIPAL (hilo principal). Las alertas (pop-ups) y el panel de ajustes
+se abren como ventanas hijas suyas vía una cola, para no usar varios Tk en hilos
+distintos. No guarda nada.
+"""
+
+import queue
+
+try:
+    from . import demo_overlay, settings_panel, fonts
+except ImportError:  # ejecutado como script suelto
+    import demo_overlay
+    import settings_panel
+    import fonts
+
+PAL = {
+    "card":        "#FFFFFF",
+    "card_alt":    "#EDF3EE",
+    "text":        "#16301F",
+    "text_dim":    "#5C8B71",
+    "text_muted":  "#8AA898",
+    "border":      "#DCE7DE",
+    "border_light":"#C7D6CB",
+    "accent":      "#188A5C",
+    "accent_dim":  "#12704A",
+    "accent_dark": "#DCEEE3",
+    "jade_light":  "#2FA876",
+    "warning":     "#C6821E",
+    "warning_dim": "#B5791A",
+    "warning_light":"#FBF0DA",
+    "danger":      "#C0433C",
+    "danger_dark": "#8C2E27",
+    "danger_light":"#FBE7E5",
+}
+
+ALTO = 34
+N_MUESTRAS = 46        # ancho del radar en muestras
+RADAR_W = 128
+RADAR_H = ALTO - 12
+
+
+class TopBar:
+    def __init__(self, cfg, abrir_config_fn=None, monitor=None):
+        self.cfg = cfg
+        self.abrir_config_fn = abrir_config_fn
+        self.monitor = monitor
+        self._niv_ag = 0.0
+        self._niv_cl = 0.0
+        self._proceso = ""
+        self._cola = queue.Queue()
+        self._buf_ag = [0.0] * N_MUESTRAS
+        self._buf_cl = [0.0] * N_MUESTRAS
+        self.root = None
+
+    # --- API usada desde los hilos del monitor (solo guarda/encola) ---
+    def set_nivel_agente(self, n):
+        self._niv_ag = float(n)
+
+    def set_nivel_cliente(self, n):
+        self._niv_cl = float(n)
+
+    def set_proceso(self, texto, activo=None):
+        self._proceso = texto or ""
+
+    def solicitar_alerta(self, emoji, titulo, subtitulo, color, critico):
+        """Sumidero de alertas (demo_overlay.set_alert_sink): se atiende en el
+        hilo principal creando el toast como hija de la barra."""
+        self._cola.put(("alerta", (emoji, titulo, subtitulo, color, critico)))
+
+    # --- construcción y bucle (hilo principal) ---
+    def run(self):
+        try:
+            import tkinter as tk
+        except Exception:
+            return False
+        try:
+            fonts.activar()
+        except Exception:
+            pass
+
+        self.root = tk.Tk()
+        root = self.root
+        try:
+            root.overrideredirect(True)
+        except Exception:
+            pass
+        root.attributes("-topmost", True)
+        sw = root.winfo_screenwidth()
+        root.geometry(f"{sw}x{ALTO}+0+0")
+        root.configure(bg=PAL["card"])
+
+        cont = tk.Frame(root, bg=PAL["card"])
+        cont.pack(fill="both", expand=True)
+        tk.Frame(root, bg=PAL["border"], height=1).place(x=0, rely=1.0, anchor="sw",
+                                                         relwidth=1.0)
+
+        # Marca (izquierda)
+        marca = tk.Frame(cont, bg=PAL["card"])
+        marca.pack(side="left", padx=(12, 8))
+        tk.Label(marca, text="●", font=("Segoe UI", 11), bg=PAL["card"],
+                 fg=PAL["accent"]).pack(side="left", padx=(0, 6))
+        tk.Label(marca, text="MDY Call Reminder", font=("Archivo SemiBold", 10),
+                 bg=PAL["card"], fg=PAL["text"]).pack(side="left")
+
+        # Botón configuración (derecha)
+        tk.Button(cont, text="⚙  Configuración", font=("Archivo SemiBold", 9),
+                  bg=PAL["card_alt"], fg=PAL["text_dim"], relief="flat", cursor="hand2",
+                  activebackground=PAL["border"],
+                  command=lambda: self._cola.put(("config", ()))).pack(
+                      side="right", padx=(6, 12), pady=5)
+
+        # Pill de estado (derecha)
+        self.pill = tk.Label(cont, text="—", font=("Archivo SemiBold", 9),
+                             bg=PAL["accent_dark"], fg=PAL["accent_dim"], padx=12, pady=3)
+        self.pill.pack(side="right", padx=6)
+
+        # Proceso (derecha, tenue)
+        self.lbl_proc = tk.Label(cont, text="", font=("Archivo", 8),
+                                 bg=PAL["card"], fg=PAL["text_muted"])
+        self.lbl_proc.pack(side="right", padx=6)
+
+        # Radares (centro-izquierda)
+        radares = tk.Frame(cont, bg=PAL["card"])
+        radares.pack(side="left", padx=18)
+        self.cv_ag = self._radar(radares, "Agente", PAL["accent"])
+        self.cv_cl = self._radar(radares, "Cliente", PAL["jade_light"])
+
+        self._tick()
+        root.mainloop()
+        return True
+
+    def _radar(self, parent, titulo, color):
+        import tkinter as tk
+        caja = tk.Frame(parent, bg=PAL["card"])
+        caja.pack(side="left", padx=8)
+        tk.Label(caja, text=titulo, font=("Archivo", 8), bg=PAL["card"],
+                 fg=PAL["text_dim"]).pack(side="left", padx=(0, 6))
+        cv = tk.Canvas(caja, width=RADAR_W, height=RADAR_H, bg=PAL["card_alt"],
+                       highlightthickness=0, bd=0)
+        cv.pack(side="left")
+        cv._color = color
+        return cv
+
+    def _dibujar_onda(self, canvas, buffer, color):
+        """Onda tipo electrocardiograma punteada (igual que el Call Reminder)."""
+        if not canvas.winfo_exists():
+            return
+        canvas.delete("onda")
+        w = canvas.winfo_width() or RADAR_W
+        h = canvas.winfo_height() or RADAR_H
+        centro_y = h / 2
+        n = len(buffer)
+        if n < 2:
+            return
+        paso_x = w / (n - 1)
+        amplitud = (h / 2) * 0.85
+        techo = 0.06
+        pts = []
+        for i, nivel in enumerate(buffer):
+            x = i * paso_x
+            inten = max(0.0, min(nivel / techo, 1.0))
+            signo = 1 if i % 2 == 0 else -1
+            y = centro_y - inten * amplitud * signo
+            pts.extend([x, y])
+        canvas.create_line(*pts, fill=color, width=2, smooth=True, dash=(4, 3),
+                           tags="onda")
+
+    def _estado(self):
+        """(texto, bg, fg) del pill, con la misma prioridad que el v1."""
+        m = self.monitor
+        if m is None:
+            return ("—", PAL["card_alt"], PAL["text_dim"])
+        try:
+            if getattr(m, "_pausado", None) is not None and m._pausado.is_set():
+                return ("Pausado", PAL["card_alt"], PAL["text_dim"])
+            if getattr(m, "en_mute", False):
+                return ("Muteado", PAL["warning_light"], PAL["warning_dim"])
+            if getattr(m, "en_silencio", False) and getattr(m, "contando_activo", False):
+                gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
+                seg = max(0.0, getattr(m, "segundos_silencio_bruto", 0.0) - gracia)
+                if seg >= self.cfg.get("tiempo_critico_seg", 60):
+                    return ("Tiempo crítico", PAL["danger_light"], PAL["danger_dark"])
+                if seg >= self.cfg.get("primera_alerta_seg", 30):
+                    return ("En espera", PAL["warning_light"], PAL["warning_dim"])
+                return ("En silencio", PAL["card_alt"], PAL["text_dim"])
+            return ("Escuchando", PAL["accent_dark"], PAL["accent_dim"])
+        except Exception:
+            return ("—", PAL["card_alt"], PAL["text_dim"])
+
+    def _tick(self):
+        root = self.root
+        if root is None or not root.winfo_exists():
+            return
+        # Atender acciones encoladas (alertas, config) en el hilo principal.
+        try:
+            while True:
+                accion, args = self._cola.get_nowait()
+                self._atender(accion, args)
+        except queue.Empty:
+            pass
+        # Radares
+        self._buf_ag = self._buf_ag[1:] + [self._niv_ag]
+        self._buf_cl = self._buf_cl[1:] + [self._niv_cl]
+        self._dibujar_onda(self.cv_ag, self._buf_ag, self.cv_ag._color)
+        self._dibujar_onda(self.cv_cl, self._buf_cl, self.cv_cl._color)
+        # Estado + proceso
+        txt, bg, fg = self._estado()
+        self.pill.config(text=txt, bg=bg, fg=fg)
+        self.lbl_proc.config(text=(f"mic: {self._proceso}" if self._proceso else ""))
+        root.after(80, self._tick)
+
+    def _atender(self, accion, args):
+        import tkinter as tk
+        if accion == "alerta":
+            try:
+                top = tk.Toplevel(self.root)
+                demo_overlay.construir_toast(top, *args)
+            except Exception:
+                pass
+        elif accion == "config":
+            if self.abrir_config_fn:
+                try:
+                    self.abrir_config_fn(self.root)
+                except Exception:
+                    pass

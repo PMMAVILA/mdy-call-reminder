@@ -20,7 +20,8 @@ desaparece.
 |---|---|
 | `audio_core.py` | `MonitorAudio` (detección bidireccional agente/cliente), detección de mute, `procesos_usando_microfono()` (qué procesos usan el micrófono). Extraído de `migracion-supabase`, sin almacenamiento, con la capa VAD opcional integrada. |
 | `vad.py` | **Fase 2: WebRTC VAD** (voz/no-voz) a 16 kHz. Decide si la señal sobre el umbral es *voz* o *ruido*; el umbral de nivel queda como pre-filtro. Opcional: sin `webrtcvad` se usa solo el nivel. |
-| `app.py` | App supervisada: corre `MonitorAudio` + overlay. **Siempre activa** (sin encender/apagar ni cerrar para el agente); la bandeja solo ofrece **"Configuración"** y muestra el proceso en uso. La lanza el watchdog. |
+| `app.py` | App supervisada: corre `MonitorAudio` + la barra superior. **Siempre activa** (sin encender/apagar ni cerrar para el agente). La lanza el watchdog. |
+| `topbar.py` | **Barra superior permanente** (HUD): radares de voz agente/cliente, pill de estado (Escuchando/Muteado/…) y botón **Configuración**. Es el Tk principal; las alertas y el panel se abren como ventanas hijas. |
 | `focus.py` | **Enfoque por proceso**: pausa el monitor cuando el softphone/dialer objetivo no está activo (solo escucha durante la llamada) e informa qué proceso tiene el micrófono. |
 | `watchdog.py` | Vigilante: lanza `app.py` y la **relanza** si cae sin cierre autorizado. |
 | `runtime.py` | Cierre autorizado (`mdy_close.flag`) + **autoarranque** en `HKCU\...\Run` apuntando al watchdog. Directorio y clave propios del v2 (`MDYCallReminderV2`), aislados del v1. |
@@ -91,7 +92,7 @@ personales**.
 python -m v2.settings_panel     # abrir el panel suelto
 ```
 
-Desde la app, el menú **"Configuración"** del icono de bandeja abre el mismo
+Desde la app, el botón **"Configuración"** de la barra superior abre el mismo
 panel; al guardar, la app toma los nuevos valores **sin reiniciar**. Si no hay
 `config.json`, se usan los valores por defecto de `config.py`.
 
@@ -107,7 +108,7 @@ llamada está activo (igual que el v1):
 
 Cuando ese proceso/URL no está activo, el monitor se **pausa**; cuando vuelve,
 se **reanuda**. Además informa qué proceso tiene el micrófono abierto ahora
-(priorizando el que transmite audio), en el *tooltip* de la bandeja y en consola.
+(priorizando el que transmite audio), en la barra superior y en consola.
 
 ### Alertas
 

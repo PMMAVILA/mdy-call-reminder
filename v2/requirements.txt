@@ -8,3 +8,5 @@ pycaw                  # estado de mute + procesos usando el micrófono (opciona
 comtypes               # requerido por pycaw (Windows)
 psutil                 # nombres de procesos (opcional)
 pywin32                # detección por título de ventana / autoarranque (opcional, Windows)
+# La barra superior y los overlays usan tkinter (de la librería estándar); no
+# requieren dependencias extra. Ya no se usa pystray/pillow (se quitó la bandeja).

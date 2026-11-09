@@ -43,6 +43,15 @@ CFG = dict(_config.DEFAULTS)
 # así el propio beep no se detecta como "el cliente volvió a hablar").
 _monitor = {"ref": None}
 
+# Sumidero de alertas: si la barra superior lo fija, los pop-ups se crean como
+# ventanas hijas de su Tk (un solo Tk en el hilo principal). Si no, se usa el
+# overlay standalone en su propio hilo (demo / sin barra).
+_sink = {"fn": None}
+
+
+def set_alert_sink(fn):
+    _sink["fn"] = fn
+
 # Estado de escalamiento (se rearma al cambiar de estado).
 _sil_primaria = threading.Event()
 _sil_sig_critico = {"umbral": None}
@@ -111,59 +120,56 @@ def _rrect(cv, x1, y1, x2, y2, r, **kw):
     return cv.create_polygon(pts, smooth=True, **kw)
 
 
-def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
-    """Toast elegante (tkinter): tarjeta blanca redondeada con una fina franja
-    de acento jade, tipografía Archivo, aparición/cierre con fade y, en crítico,
-    tinte suave + vibración. Esquina inferior derecha. Cierra con clic/Esc."""
-    try:
-        import tkinter as tk
-    except Exception:
-        print(f"\a[ALERTA] {titulo} — {subtitulo}")
-        return
+def construir_toast(ventana, emoji, titulo, subtitulo, color="#2FA876",
+                    critico=False, on_close=None):
+    """Monta el toast dentro de `ventana` (Tk o Toplevel), centrado, con fade y
+    (en crítico) tinte + vibración. NO crea Tk ni llama mainloop: sirve para
+    reutilizarlo como hija de la barra superior (un solo Tk en el hilo principal).
+    """
+    import tkinter as tk
 
-    _activar_fuentes()
-    root = tk.Tk()
     try:
-        root.overrideredirect(True)
+        ventana.overrideredirect(True)
     except Exception:
         pass
-    root.attributes("-topmost", True)
-
-    KEY = "#0A0B0C"                 # color clave para la transparencia (Windows)
     try:
-        root.attributes("-transparentcolor", KEY)
-    except Exception:
-        KEY = _PAL["bg_fallback"]   # sin transparencia: fondo claro, esquinas rectas
-    try:
-        root.attributes("-alpha", 0.0)
+        ventana.attributes("-topmost", True)
     except Exception:
         pass
-    root.configure(bg=KEY)
+
+    KEY = "#0A0B0C"
+    try:
+        ventana.attributes("-transparentcolor", KEY)
+    except Exception:
+        KEY = _PAL["bg_fallback"]
+    try:
+        ventana.attributes("-alpha", 0.0)
+    except Exception:
+        pass
+    ventana.configure(bg=KEY)
 
     w, h = 460, 150
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    px, py = (sw - w) // 2, (sh - h) // 2     # centrado en la pantalla
-    root.geometry(f"{w}x{h}+{px}+{py}")
+    sw, sh = ventana.winfo_screenwidth(), ventana.winfo_screenheight()
+    px, py = (sw - w) // 2, (sh - h) // 2
+    ventana.geometry(f"{w}x{h}+{px}+{py}")
 
     tint = {"#C0433C": _PAL["card_danger"],
             "#C6821E": _PAL["card_warning"]}.get(color, _PAL["card"])
 
     R = 18
-    cv = tk.Canvas(root, width=w, height=h, bg=KEY, highlightthickness=0)
+    cv = tk.Canvas(ventana, width=w, height=h, bg=KEY, highlightthickness=0)
     cv.pack(fill="both", expand=True)
-    _rrect(cv, 2, 2, w - 2, h - 2, R, fill=color)                       # franja de acento
-    _rrect(cv, 2, 8, w - 2, h - 2, R, fill=tint, outline=_PAL["border"])  # tarjeta
+    _rrect(cv, 2, 2, w - 2, h - 2, R, fill=color)
+    _rrect(cv, 2, 8, w - 2, h - 2, R, fill=tint, outline=_PAL["border"])
 
-    f_tit = ("Archivo ExtraBold", 14)
-    f_sub = ("Archivo", 10)
-    f_hint = ("Archivo", 8)
     lx = 92
     etiquetas = [
         tk.Label(cv, text=emoji, font=("Segoe UI Emoji", 30), bg=tint, fg=color),
-        tk.Label(cv, text=titulo, font=f_tit, bg=tint, fg=_PAL["text"], anchor="w"),
-        tk.Label(cv, text=subtitulo, font=f_sub, bg=tint, fg=_PAL["text_dim"],
-                 anchor="w", justify="left"),
-        tk.Label(cv, text="Clic o Esc para cerrar", font=f_hint, bg=tint,
+        tk.Label(cv, text=titulo, font=("Archivo ExtraBold", 14), bg=tint,
+                 fg=_PAL["text"], anchor="w"),
+        tk.Label(cv, text=subtitulo, font=("Archivo", 10), bg=tint,
+                 fg=_PAL["text_dim"], anchor="w", justify="left"),
+        tk.Label(cv, text="Clic o Esc para cerrar", font=("Archivo", 8), bg=tint,
                  fg=_PAL["text_muted"], anchor="w"),
     ]
     etiquetas[0].place(x=26, y=46)
@@ -174,20 +180,24 @@ def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
     cerrado = {"v": False}
 
     def _fade(a, objetivo, paso):
-        if not root.winfo_exists():
+        if not ventana.winfo_exists():
             return
         a = round(a + paso, 3)
         try:
-            root.attributes("-alpha", max(0.0, min(_ALPHA_MAX, a)))
+            ventana.attributes("-alpha", max(0.0, min(_ALPHA_MAX, a)))
         except Exception:
             pass
         if (paso > 0 and a < objetivo) or (paso < 0 and a > objetivo):
-            root.after(12, lambda: _fade(a, objetivo, paso))
+            ventana.after(12, lambda: _fade(a, objetivo, paso))
         elif paso < 0:
             try:
-                root.destroy()
-            except Exception:
-                pass
+                if on_close:
+                    on_close()
+            finally:
+                try:
+                    ventana.destroy()
+                except Exception:
+                    pass
 
     def _cerrar(*_):
         if cerrado["v"]:
@@ -195,30 +205,54 @@ def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
         cerrado["v"] = True
         _fade(_ALPHA_MAX, 0.0, -0.08)
 
-    for wdg in (root, cv, *etiquetas):
+    for wdg in (cv, *etiquetas):
         wdg.bind("<Button-1>", _cerrar)
-    root.bind("<Escape>", _cerrar)
+    try:
+        ventana.bind("<Escape>", _cerrar)
+        ventana.bind("<Button-1>", _cerrar)
+    except Exception:
+        pass
 
     if critico and CFG.get("vibracion_activada", True):
         def _vibrar(i, dx):
-            if not root.winfo_exists() or cerrado["v"]:
+            if not ventana.winfo_exists() or cerrado["v"]:
                 return
-            root.geometry(f"+{px + (dx if i > 0 else 0)}+{py}")
+            ventana.geometry(f"+{px + (dx if i > 0 else 0)}+{py}")
             if i > 0:
-                root.after(35, lambda: _vibrar(i - 1, -dx))
-        root.after(160, lambda: _vibrar(10, 9))
+                ventana.after(35, lambda: _vibrar(i - 1, -dx))
+        ventana.after(160, lambda: _vibrar(10, 9))
 
-    _fade(0.0, _ALPHA_MAX, 0.08)       # fade-in
-    root.after(_HOLD_MS, _cerrar)      # auto-cierre con fade-out
+    _fade(0.0, _ALPHA_MAX, 0.08)
+    ventana.after(_HOLD_MS, _cerrar)
+
+
+def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
+    """Versión standalone: crea su propio Tk y corre mainloop (para la demo o
+    cuando no hay barra superior que aloje el toast)."""
+    try:
+        import tkinter as tk
+    except Exception:
+        print(f"\a[ALERTA] {titulo} — {subtitulo}")
+        return
+    _activar_fuentes()
+    root = tk.Tk()
+    construir_toast(root, emoji, titulo, subtitulo, color, critico)
     root.mainloop()
 
 
 def _disparar_alerta(emoji, titulo, subtitulo, color, critico):
     """Lanza el aviso completo respetando los interruptores de CFG."""
     if CFG.get("popup_activado", True):
-        threading.Thread(target=_overlay,
-                         args=(emoji, titulo, subtitulo, color, critico),
-                         daemon=True).start()
+        if _sink["fn"] is not None:
+            # La barra superior lo mostrará como hija de su Tk (hilo principal).
+            try:
+                _sink["fn"](emoji, titulo, subtitulo, color, critico)
+            except Exception:
+                pass
+        else:
+            threading.Thread(target=_overlay,
+                             args=(emoji, titulo, subtitulo, color, critico),
+                             daemon=True).start()
     if CFG.get("sonido_activado", True):
         m = _monitor.get("ref")
         if m is not None:

@@ -85,9 +85,11 @@ def _entry(tab, var):
                     highlightcolor=PAL["accent"], insertbackground=PAL["text"])
 
 
-def abrir_panel(cfg=None, on_guardar=None):
+def abrir_panel(cfg=None, on_guardar=None, parent=None):
     """Abre el panel. `cfg` es el dict a editar (si None, se carga de disco).
     `on_guardar(nuevo)` se llama tras guardar (p.ej. para refrescar la app viva).
+    `parent`: si se pasa, el panel es un Toplevel de esa ventana (mismo Tk, hilo
+    principal) y no corre su propio mainloop; si es None, crea su propio Tk.
     """
     import tkinter as tk
     from tkinter import ttk, messagebox
@@ -100,7 +102,8 @@ def abrir_panel(cfg=None, on_guardar=None):
     if cfg is None:
         cfg = config.cargar()
 
-    root = tk.Tk()
+    propio = parent is None
+    root = tk.Tk() if propio else tk.Toplevel(parent)
     root.title("MDY Call Reminder v2 — Configuración")
     root.configure(bg=PAL["bg"])
     root.resizable(False, False)
@@ -201,7 +204,12 @@ def abrir_panel(cfg=None, on_guardar=None):
     tk.Label(root, text=f"Se guarda en: {config.CONFIG_PATH}", bg=PAL["bg"],
              fg=PAL["text_muted"], font=F_SMALL).pack(padx=16, pady=(0, 10), anchor="w")
 
-    root.mainloop()
+    if propio:
+        root.mainloop()          # ventana independiente
+    else:
+        root.transient(parent)   # modal ligera sobre la barra; sin mainloop propio
+        root.lift()
+        root.focus_force()
 
 
 def main():
