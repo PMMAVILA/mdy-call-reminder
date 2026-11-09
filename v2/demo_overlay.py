@@ -67,8 +67,22 @@ def _reproducir_sonido(critico=False):
         print("\a", end="", flush=True)  # campana de terminal donde no haya winsound
 
 
+# Paleta de marca (verde jade MDY) para el overlay.
+_PAL = {
+    "bg": "#15271C",      # fondo (verde muy oscuro)
+    "card": "#1C3327",    # tarjeta
+    "texto": "#EAF6EF",   # título
+    "sub": "#8FB3A1",     # subtítulo
+    "boton_fg": "#0E1A13",
+}
+_HOLD_MS = 7000           # cuánto se mantiene antes de desvanecerse
+_ALPHA_MAX = 0.97
+
+
 def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
-    """Overlay visible (tkinter). Vibra en crítico; se cierra solo a los ~8 s."""
+    """Toast de alerta (tkinter puro): sin barra de título, esquina inferior
+    derecha, barra de acento por severidad, aparición/cierre con fade, y en
+    crítico además pulsa el borde y vibra. Se cierra con clic, Esc o solo."""
     try:
         import tkinter as tk
     except Exception:
@@ -76,34 +90,87 @@ def _overlay(emoji, titulo, subtitulo, color="#2FA876", critico=False):
         return
 
     root = tk.Tk()
-    root.title("MDY Call Reminder")
-    root.configure(bg="#16301F")
+    try:
+        root.overrideredirect(True)          # sin barra de título (estilo toast)
+    except Exception:
+        pass
     root.attributes("-topmost", True)
-    w, h = 460, 200
+    try:
+        root.attributes("-alpha", 0.0)       # para el fade-in
+    except Exception:
+        pass
+    root.configure(bg=color)                 # el bg del root hace de borde (2 px)
+
+    w, h = 440, 150
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    px, py = (sw - w) // 2, (sh - h) // 2
+    px, py = sw - w - 24, sh - h - 56        # esquina inferior derecha
     root.geometry(f"{w}x{h}+{px}+{py}")
-    tk.Label(root, text=emoji, font=("Segoe UI Emoji", 42),
-             bg="#16301F", fg=color).pack(pady=(16, 4))
-    tk.Label(root, text=titulo, font=("Segoe UI", 16, "bold"),
-             bg="#16301F", fg="#FFFFFF").pack()
-    tk.Label(root, text=subtitulo, font=("Segoe UI", 10),
-             bg="#16301F", fg="#8AA898").pack(pady=(0, 14))
-    tk.Button(root, text="  Entendido  ", bg=color, fg="white", relief="flat",
-              command=root.destroy).pack()
 
-    if critico and CFG.get("vibracion_activada", True):
-        def _vibrar(i, dx):
-            if not root.winfo_exists():
-                return
-            if i <= 0:
-                root.geometry(f"+{px}+{py}")
-                return
-            root.geometry(f"+{px + dx}+{py}")
-            root.after(35, lambda: _vibrar(i - 1, -dx))
-        root.after(120, lambda: _vibrar(10, 10))
+    cont = tk.Frame(root, bg=_PAL["card"])
+    cont.pack(fill="both", expand=True, padx=2, pady=2)
+    tk.Frame(cont, bg=color, height=6).pack(fill="x")        # barra de acento
 
-    root.after(8000, root.destroy)  # auto-cierre
+    cuerpo = tk.Frame(cont, bg=_PAL["card"])
+    cuerpo.pack(fill="both", expand=True, padx=18, pady=12)
+    tk.Label(cuerpo, text=emoji, font=("Segoe UI Emoji", 30),
+             bg=_PAL["card"], fg=color).grid(row=0, column=0, rowspan=2,
+                                             padx=(0, 14), sticky="n")
+    tk.Label(cuerpo, text=titulo, font=("Segoe UI", 15, "bold"),
+             bg=_PAL["card"], fg=_PAL["texto"], anchor="w").grid(
+                 row=0, column=1, sticky="w")
+    tk.Label(cuerpo, text=subtitulo, font=("Segoe UI", 10),
+             bg=_PAL["card"], fg=_PAL["sub"], anchor="w", justify="left").grid(
+                 row=1, column=1, sticky="w", pady=(2, 0))
+    tk.Label(cuerpo, text="Clic o Esc para cerrar", font=("Segoe UI", 8),
+             bg=_PAL["card"], fg=_PAL["sub"]).grid(
+                 row=2, column=1, sticky="w", pady=(10, 0))
+
+    cerrado = {"v": False}
+
+    def _cerrar(*_):
+        if cerrado["v"]:
+            return
+        cerrado["v"] = True
+        _fade(_ALPHA_MAX, 0.0, -0.08)
+
+    def _fade(a, objetivo, paso):
+        if not root.winfo_exists():
+            return
+        a = round(a + paso, 3)
+        try:
+            root.attributes("-alpha", max(0.0, min(_ALPHA_MAX, a)))
+        except Exception:
+            pass
+        if (paso > 0 and a < objetivo) or (paso < 0 and a > objetivo):
+            root.after(12, lambda: _fade(a, objetivo, paso))
+        elif paso < 0:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+
+    root.bind("<Escape>", _cerrar)
+    root.bind("<Button-1>", _cerrar)
+
+    if critico:
+        if CFG.get("vibracion_activada", True):
+            def _vibrar(i, dx):
+                if not root.winfo_exists() or cerrado["v"]:
+                    return
+                root.geometry(f"+{px + (dx if i > 0 else 0)}+{py}")
+                if i > 0:
+                    root.after(35, lambda: _vibrar(i - 1, -dx))
+            root.after(150, lambda: _vibrar(10, 10))
+
+        def _pulso(n):
+            if not root.winfo_exists() or cerrado["v"] or n <= 0:
+                return
+            root.configure(bg=color if n % 2 else _PAL["card"])
+            root.after(200, lambda: _pulso(n - 1))
+        root.after(150, lambda: _pulso(8))
+
+    _fade(0.0, _ALPHA_MAX, 0.08)             # fade-in
+    root.after(_HOLD_MS, _cerrar)            # auto-cierre con fade-out
     root.mainloop()
 
 
