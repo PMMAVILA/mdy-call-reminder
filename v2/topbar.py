@@ -326,16 +326,30 @@ class TopBar:
         root.after(80, self._tick)
 
     def _atender(self, accion, args):
+        import sys
         import tkinter as tk
         if accion == "alerta":
             try:
                 top = tk.Toplevel(self.root)
                 demo_overlay.construir_toast(top, *args)
             except Exception:
-                pass
+                self._log(sys.exc_info(), "alerta")
         elif accion == "config":
             if self.abrir_config_fn:
                 try:
                     self.abrir_config_fn(self.root)
                 except Exception:
-                    pass
+                    self._log(sys.exc_info(), "config")
+
+    def _log(self, exc_info, origen):
+        try:
+            from . import errores
+        except ImportError:
+            try:
+                import errores
+            except Exception:
+                return
+        try:
+            errores.registrar(*exc_info, origen="topbar:" + origen)
+        except Exception:
+            pass

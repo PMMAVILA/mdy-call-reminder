@@ -44,13 +44,13 @@ def mostrar(duracion=DURACION):
     except Exception:
         pass
     root.attributes("-topmost", True)
-    W, H = 360, 300
+    W, H = 380, 340
     sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
     root.geometry(f"{W}x{H}+{(sw - W) // 2}+{(sh - H) // 2}")
     root.configure(bg=jd)
 
     lbl_iso = tk.Label(root, bg=jd)
-    lbl_iso.pack(pady=(46, 20))
+    lbl_iso.pack(pady=(34, 16))
     tk.Label(root, text="MDY Call Reminder", bg=jd, fg="#FFFFFF",
              font=("Archivo ExtraBold", 16)).pack()
 

@@ -25,7 +25,7 @@ import time
 import threading
 
 try:
-    from . import audio_core, runtime, focus, config, topbar, settings_panel, splash
+    from . import audio_core, runtime, focus, config, topbar, settings_panel, splash, errores
     from . import demo_overlay as alert
 except ImportError:  # ejecutado como script suelto (python v2/app.py)
     import audio_core
@@ -35,6 +35,7 @@ except ImportError:  # ejecutado como script suelto (python v2/app.py)
     import topbar
     import settings_panel
     import splash
+    import errores
     import demo_overlay as alert
 
 _detener = threading.Event()
@@ -49,6 +50,18 @@ def _abrir_config_toplevel(parent):
 
 
 def main():
+    # Mitigación de access violations al liberar objetos COM (pycaw) en el hilo
+    # equivocado durante una recolección cíclica: se desactiva el GC cíclico y
+    # NO se vuelve a invocar (gc.collect/gc.enable) en ningún lado. Igual que el
+    # Call Reminder original. Debe hacerse antes de usar COM.
+    import gc
+    gc.disable()
+    # Log de errores (clave en modo --windowed, sin consola).
+    try:
+        errores.instalar()
+    except Exception:
+        pass
+
     if audio_core.sd is None:
         print("Falta 'sounddevice' (pip install sounddevice). Es obligatorio.")
         return 1
