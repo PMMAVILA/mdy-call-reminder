@@ -68,6 +68,7 @@ class Mascota:
         self.react = None                # 'caricia' | 'golpe' | 'feliz'
         self.react_fin = 0
         self.enojado = False             # se enciende cuando el mic está muteado
+        self.triste = False              # se enciende en silencio crítico (llora)
         self.look = [0.0, 0.0]
         self._golpes = []
         self._img = None                 # referencia viva al PhotoImage
@@ -98,9 +99,11 @@ class Mascota:
             if len(self._golpes) >= 3:
                 self.dizzy = 1.0
 
-    def actualizar(self, agit, muteado=False):
-        """Avanza un fotograma. `agit` 0..1; `muteado` enciende el enojo."""
+    def actualizar(self, agit, muteado=False, triste=False):
+        """Avanza un fotograma. `agit` 0..1; `muteado` enciende el enojo;
+        `triste` lo pone a llorar (silencio crítico)."""
         self.enojado = bool(muteado)
+        self.triste = bool(triste) and not bool(muteado)
         # saltito feliz cuando el agente retoma la llamada (cae de alto a casi 0)
         if self._agit_prev > 0.5 and agit < 0.12 and not muteado:
             self.react = "feliz"
@@ -175,6 +178,7 @@ class Mascota:
         worry = 1.0 if angry else max(0.0, min(1.0, (agit - 0.35) / 0.6))
         happy = self.react in ("caricia", "feliz")
         mareo = self.dizzy > 0.28
+        triste = self.triste and not happy and not mareo
 
         R = WK * 0.30
         shake = 0.0
@@ -260,11 +264,18 @@ class Mascota:
             d = ImageDraw.Draw(img)
 
         # ===== ojos + cejas =====
-        self._ojos(d, cx, cy, rx, ry, R, agit, worry, angry, happy, mareo)
+        self._ojos(d, cx, cy, rx, ry, R, agit, worry, angry, happy, mareo, triste)
 
         # marca de enojo 💢
         if angry:
             self._marca_enojo(d, cx, cy, rx, ry, R, t)
+
+        # lágrimas (triste)
+        if triste:
+            ex = rx * 0.4
+            ey = cy + ry * 0.04
+            eh = R * 0.5 * 0.9
+            self._lagrimas(d, cx, ex, ey, eh, R, t)
 
         # reducir con buena calidad
         return img.resize((self.tam, self.tam), Image.LANCZOS)
@@ -285,13 +296,16 @@ class Mascota:
                                                radius=int(rad), fill=255)
         img.paste(grad, (x0, y0), mask)
 
-    def _ojos(self, d, cx, cy, rx, ry, R, agit, worry, angry, happy, mareo):
+    def _ojos(self, d, cx, cy, rx, ry, R, agit, worry, angry, happy, mareo, triste=False):
         ex = rx * 0.4
         ey = cy + ry * 0.04
         ew = R * 0.15 * (1 + worry * 0.18)
         eh = R * 0.5 * (1 + worry * 0.22)
         if angry:
             eh *= 0.82
+        if triste:
+            ew = R * 0.16
+            eh = R * 0.42
         blinkF = 1.0
         if self.blink > 0:
             blinkF = max(0.08, 1 - math.sin((self.blink_max - self.blink) /
@@ -320,7 +334,7 @@ class Mascota:
                 continue
 
             # barra vertical con inclinación
-            tilt = -s * 0.12 if angry else s * (0.05 + worry * 0.42)
+            tilt = -s * 0.12 if angry else (s * 0.1 if triste else s * (0.05 + worry * 0.42))
             dx = math.sin(tilt) * eh * 0.5
             top = (ox + dx, oy - eh / 2 + ew / 2)
             bot = (ox - dx, oy + eh / 2 - ew / 2)
@@ -329,8 +343,13 @@ class Mascota:
                 d.ellipse([p[0] - ew / 2, p[1] - ew / 2, p[0] + ew / 2, p[1] + ew / 2],
                           fill=OJO)
             if blinkF > 0.4:
-                d.ellipse([ox - ew * 0.34, oy - eh * 0.36, ox + ew * 0.1, oy - eh * 0.2],
-                          fill=(255, 255, 255, 220))
+                # ojo lloroso = brillo acuoso grande; normal = brillo pequeño
+                if triste:
+                    d.ellipse([ox - ew * 0.46, oy - eh * 0.34, ox + ew * 0.24, oy + eh * 0.12],
+                              fill=(220, 240, 255, 230))
+                else:
+                    d.ellipse([ox - ew * 0.34, oy - eh * 0.36, ox + ew * 0.1, oy - eh * 0.2],
+                              fill=(255, 255, 255, 220))
 
             # cejas
             if blinkF > 0.3:
@@ -342,11 +361,37 @@ class Mascota:
                     for p in (outer, inner):
                         rr = R * 0.06
                         d.ellipse([p[0] - rr, p[1] - rr, p[0] + rr, p[1] + rr], fill=OJO)
+                elif triste:   # triste: interior MUY levantado, exterior caído (︶)
+                    by = oy - eh * 0.72
+                    inner = (ox - s * ew * 0.5, by - R * 0.04)   # junto al centro, alto
+                    outer = (ox + s * ew * 1.5, by + R * 0.16)   # afuera, caído
+                    d.line([inner, outer], fill=OJO, width=max(1, int(R * 0.08)))
                 elif worry > 0.15:   # preocupado: interior levantado
                     by = oy - eh * 0.62 - R * 0.05
                     o1 = (ox - s * ew * 1.1, by - R * 0.02)
                     o2 = (ox + s * ew * 1.2, by + R * 0.09 * worry + R * 0.05)
                     d.line([o1, o2], fill=OJO, width=max(1, int(R * 0.08)))
+
+    def _lagrimas(self, d, cx, ex, ey, eh, R, t):
+        LAG = (150, 196, 228)
+        HI = (232, 246, 255)
+        for s in (-1, 1):
+            ox = cx + s * ex
+            bx = ox + s * R * 0.03
+            by = ey + eh * 0.5 + R * 0.04
+            # lágrima que brota en el borde del ojo
+            self._gota(d, bx, by, R * 0.08, LAG + (235,), HI)
+            # lágrima que cae (desfasada entre ojos)
+            cyc = (t * 0.1 + (0.0 if s < 0 else 0.5)) % 1.0
+            fy = by + R * 0.12 + cyc * R * 0.62
+            a = int(230 * (1 - cyc))
+            self._gota(d, bx, fy, R * 0.09, LAG + (max(0, a),), HI)
+
+    def _gota(self, d, x, y, r, fill, hi):
+        d.polygon([(x, y - r * 1.9), (x - r * 0.72, y - r * 0.2),
+                   (x + r * 0.72, y - r * 0.2)], fill=fill)
+        d.ellipse([x - r * 0.8, y - r * 0.4, x + r * 0.8, y + r], fill=fill)
+        d.ellipse([x - r * 0.5, y - r * 0.2, x - r * 0.05, y + r * 0.25], fill=hi)
 
     def _marca_enojo(self, d, cx, cy, rx, ry, R, t):
         mx = cx + rx * 0.5

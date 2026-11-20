@@ -427,8 +427,16 @@ class TopBar:
         self.lbl_proc.config(text=(f"mic: {self._proceso}" if self._proceso else ""))
         self.lbl_tiempo.config(text=self._texto_tiempo(), fg=fg)
         try:
-            muteado = bool(getattr(self.monitor, "en_mute", False))
-            self.mascota.actualizar(self._agitacion(), muteado=muteado)
+            m = self.monitor
+            muteado = bool(getattr(m, "en_mute", False))
+            # Enaap llora cuando el silencio llega a crítico
+            triste = False
+            if m is not None and not muteado and getattr(m, "en_silencio", False) \
+                    and getattr(m, "contando_activo", False):
+                gracia = self.cfg.get("tiempo_espera_inicio_conteo", 10)
+                seg = max(0.0, getattr(m, "segundos_silencio_bruto", 0.0) - gracia)
+                triste = seg >= self.cfg.get("tiempo_critico_seg", 60)
+            self.mascota.actualizar(self._agitacion(), muteado=muteado, triste=triste)
         except Exception:
             pass
         root.after(80, self._tick)
