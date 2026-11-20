@@ -370,10 +370,53 @@ def abrir_panel(cfg=None, on_guardar=None, parent=None):
         else:
             messagebox.showerror("Configuración", "No se pudo guardar.")
 
+    def _importar():
+        from tkinter import filedialog
+        ruta = filedialog.askopenfilename(
+            parent=root, title="Importar configuración",
+            filetypes=[("Configuración JSON", "*.json"), ("Todos", "*.*")])
+        if not ruta:
+            return
+        datos = config.importar(ruta)
+        if datos is None:
+            messagebox.showerror("Importar", "No se pudo leer el archivo.")
+            return
+        nuevo = dict(cfg)
+        nuevo.update(datos)   # solo ajustes de agente; los de admin no se tocan
+        if config.guardar(nuevo):
+            cfg.update(nuevo)
+            if on_guardar:
+                try:
+                    on_guardar(nuevo)
+                except Exception:
+                    pass
+            messagebox.showinfo(
+                "Importar",
+                f"Configuración importada ({len(datos)} ajustes).\n"
+                "Los ajustes de administrador no se importan.")
+            root.destroy()
+        else:
+            messagebox.showerror("Importar", "No se pudo guardar.")
+
+    def _exportar():
+        from tkinter import filedialog
+        ruta = filedialog.asksaveasfilename(
+            parent=root, title="Exportar configuración", defaultextension=".json",
+            initialfile="mdy_call_reminder_config.json",
+            filetypes=[("Configuración JSON", "*.json")])
+        if not ruta:
+            return
+        if config.exportar(cfg, ruta):
+            messagebox.showinfo("Exportar", "Configuración exportada.")
+        else:
+            messagebox.showerror("Exportar", "No se pudo exportar.")
+
     barra = tk.Frame(root, bg=PAL["bg"]); barra.pack(fill="x", padx=16, pady=(2, 6))
     _boton(barra, "  ✔  Guardar configuración  ", _guardar, primario=True).pack(
         side="right", padx=4, ipady=3)
     _boton(barra, "  Cancelar  ", root.destroy).pack(side="right", padx=4, ipady=3)
+    _boton(barra, "  Importar…  ", _importar).pack(side="left", padx=4, ipady=3)
+    _boton(barra, "  Exportar…  ", _exportar).pack(side="left", padx=4, ipady=3)
     tk.Label(root, text=f"Se guarda en: {config.CONFIG_PATH}", bg=PAL["bg"],
              fg=PAL["text_muted"], font=F_SMALL).pack(padx=16, pady=(0, 10), anchor="w")
 
