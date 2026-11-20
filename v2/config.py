@@ -108,33 +108,42 @@ def _descifrar(blob):
 
 
 # --- Carga / guardado --------------------------------------------------------
-def cargar():
-    """DEFAULTS + lo guardado. Las claves de admin se leen solo del blob
-    cifrado; si falta o está alterado, quedan en sus valores por defecto."""
-    cfg = dict(DEFAULTS)
+def _fusionar(cfg, ruta):
+    """Mezcla en `cfg` lo que haya en `ruta` (claves de agente en texto plano y
+    claves de admin desde el blob cifrado). Ignora lo que no corresponda."""
     try:
-        if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                # Claves de agente (texto plano). Las de admin se ignoran aquí.
-                for k, val in data.items():
-                    if k in DEFAULTS and k not in _ADMIN_KEYS:
-                        cfg[k] = val
-                # Claves de admin (blob cifrado y autenticado).
-                blob = data.get("_admin")
-                if blob:
-                    raw = _descifrar(blob)
-                    if raw is not None:
-                        try:
-                            admin = json.loads(raw.decode("utf-8"))
-                            for k, val in admin.items():
-                                if k in _ADMIN_KEYS:
-                                    cfg[k] = val
-                        except Exception:
-                            pass
+        if not ruta or not os.path.exists(ruta):
+            return
+        with open(ruta, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return
+        for k, val in data.items():
+            if k in DEFAULTS and k not in _ADMIN_KEYS:
+                cfg[k] = val
+        blob = data.get("_admin")
+        if blob:
+            raw = _descifrar(blob)
+            if raw is not None:
+                try:
+                    admin = json.loads(raw.decode("utf-8"))
+                    for k, val in admin.items():
+                        if k in _ADMIN_KEYS:
+                            cfg[k] = val
+                except Exception:
+                    pass
     except Exception:
         pass
+
+
+def cargar():
+    """DEFAULTS + base COMPARTIDA (ProgramData, si IT la dejó) + lo del usuario.
+    El usuario tiene prioridad sobre la base compartida; los usuarios nuevos, al
+    no tener config propia, heredan la compartida. Las claves de admin se leen
+    solo del blob cifrado; si falta o está alterado, quedan por defecto."""
+    cfg = dict(DEFAULTS)
+    _fusionar(cfg, getattr(runtime, "SHARED_CONFIG", None))   # base para todos
+    _fusionar(cfg, CONFIG_PATH)                               # ajustes del usuario
     return cfg
 
 

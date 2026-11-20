@@ -45,6 +45,18 @@ else:
 
 CLOSE_FLAG = os.path.join(DATA_DIR, "mdy_close.flag")
 
+# Configuración COMPARTIDA (toda la máquina). Si IT deja un config.json aquí,
+# sirve de base para TODOS los usuarios, incluidos los nuevos (cada usuario puede
+# luego ajustar lo suyo, que se guarda en su propio DATA_DIR y tiene prioridad).
+# En modo portable no aplica (todo vive junto al .exe).
+if PORTABLE:
+    SHARED_CONFIG = None
+elif os.name == "nt":
+    SHARED_CONFIG = os.path.join(os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
+                                 APP_NAME, "config.json")
+else:
+    SHARED_CONFIG = os.path.join("/etc", "mdy_call_reminder_v2", "config.json")
+
 
 def _asegurar_data_dir():
     try:

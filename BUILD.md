@@ -56,6 +56,37 @@ clientes/agentes: en `.\datos` solo va configuración.
 > El autoarranque con Windows (Ajustes → Avisos, admin) **sí** escribe en el
 > registro del equipo; si quieres un portable 100% sin rastro, no lo actives.
 
+## 3c. Arranque automático para TODOS los usuarios (incluidos los nuevos)
+
+En Windows, "para toda la máquina" se **configura una vez con permiso de
+administrador** (al desplegar). Después, **cada usuario arranca con sus permisos
+normales**: ningún agente necesita ser administrador, y los usuarios que se creen
+luego también lo reciben.
+
+**Con instalador (recomendado):** `installer.iss` corre elevado y, si marcas la
+opción *"Iniciar automáticamente… (para TODOS los usuarios)"*, escribe el
+autoarranque en `HKLM\...\Run`. Eso aplica a todos los usuarios actuales y
+futuros. (El autoarranque de la app en *Ajustes → Avisos* usa `HKCU` y es **solo
+para ese usuario**.)
+
+**Con la versión portable:** copia la carpeta a una ruta **fija** del disco (ej.
+`C:\MDYCallReminder\`) y ejecuta **una vez como administrador**
+`Autoarranque TODOS (admin).bat` (lo trae la carpeta portable). Para quitarlo,
+`Quitar autoarranque TODOS (admin).bat`.
+
+### Configuración compartida (que los usuarios nuevos hereden los ajustes)
+Para que todos (incluidos los nuevos) partan de la **misma configuración**:
+
+1. En una PC, abre la app, ajusta todo (sensibilidad, tiempos, avisos…) y usa
+   **Exportar…** para generar un `config.json`.
+2. Copia ese archivo a
+   **`C:\ProgramData\MDYCallReminderV2\config.json`** (necesita admin una vez).
+   - Con el instalador: ponlo en `deploy\config.json` **antes** de compilar el
+     `.iss` y se instala solo en esa ruta.
+3. La app lo toma como **base para todos los usuarios**. Cada usuario puede
+   ajustar lo suyo después (se guarda en su `%APPDATA%` y tiene prioridad); un
+   usuario nuevo, sin config propia, hereda la compartida.
+
 ## 4. Instalador (opcional, para desplegar en las PCs)
 `installer.iss` (Inno Setup, gratis: https://jrsoftware.org/isdl.php):
 1. Corre `build_exe.bat` primero (genera `dist\*.exe`).

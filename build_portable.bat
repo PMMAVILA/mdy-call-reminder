@@ -63,13 +63,22 @@ REM Cierre para mantenimiento/pruebas (crea la bandera y detiene los procesos)
 >>"%OUT%\Cerrar (mantenimiento).bat" echo taskkill /IM %NAME%.exe /F ^>nul 2^>^&1
 >>"%OUT%\Cerrar (mantenimiento).bat" echo del "%%~dp0datos\mdy_close.flag" ^>nul 2^>^&1
 
+REM Extras de autoarranque para TODOS los usuarios (IT, una vez como admin)
+copy /y "portable_extras\Autoarranque TODOS (admin).bat"        "%OUT%\" >nul
+copy /y "portable_extras\Quitar autoarranque TODOS (admin).bat" "%OUT%\" >nul
+
 > "%OUT%\LEEME.txt" echo MDY Call Reminder v2 - Portable
 >>"%OUT%\LEEME.txt" echo.
 >>"%OUT%\LEEME.txt" echo Doble clic en "Iniciar MDY Call Reminder.bat" para arrancar.
 >>"%OUT%\LEEME.txt" echo La configuracion se guarda en la carpeta .\datos (viaja con el USB).
 >>"%OUT%\LEEME.txt" echo NO guarda audio ni datos de clientes/agentes: solo configuracion.
 >>"%OUT%\LEEME.txt" echo Para cerrar (pruebas/mantenimiento) usa "Cerrar (mantenimiento).bat".
->>"%OUT%\LEEME.txt" echo Autoarranque con Windows: se activa desde Ajustes ^> Avisos (admin).
+>>"%OUT%\LEEME.txt" echo.
+>>"%OUT%\LEEME.txt" echo Autoarranque SOLO para este usuario: Ajustes ^> Avisos (admin de la app).
+>>"%OUT%\LEEME.txt" echo Autoarranque para TODOS los usuarios (incluidos nuevos):
+>>"%OUT%\LEEME.txt" echo   copia esta carpeta a una ruta fija del disco y corre, UNA vez como
+>>"%OUT%\LEEME.txt" echo   administrador, "Autoarranque TODOS (admin).bat". Luego ningun agente
+>>"%OUT%\LEEME.txt" echo   necesita ser admin.
 
 echo.
 echo === Comprimiendo a .zip ===

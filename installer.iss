@@ -35,11 +35,19 @@ ArchitecturesInstallIn64BitMode=x64
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Tasks]
-Name: "autostart"; Description: "Iniciar automaticamente con Windows (para todos los usuarios)"; GroupDescription: "Opciones:"
+Name: "autostart"; Description: "Iniciar automaticamente con Windows (para TODOS los usuarios, incluidos los nuevos)"; GroupDescription: "Opciones:"
+
+[Dirs]
+; Carpeta de configuracion COMPARTIDA (base para todos los usuarios, incl. nuevos)
+Name: "{commonappdata}\MDYCallReminderV2"
 
 [Files]
 Source: "dist\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\{#WatchdogExe}"; DestDir: "{app}"; Flags: ignoreversion
+; Preset OPCIONAL: si dejas un deploy\config.json (exportado desde la app), se
+; instala como base para TODOS los usuarios. Si no existe, se omite sin error.
+Source: "deploy\config.json"; DestDir: "{commonappdata}\MDYCallReminderV2"; \
+  Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#WatchdogExe}"
