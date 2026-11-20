@@ -201,12 +201,13 @@ class Mascota:
         ry = R * (0.94 * breathe - sq * 0.45)
         rad = min(rx, ry) * 0.82
 
-        # sombra de contacto
-        sh = Image.new("RGBA", (WK, WK), (0, 0, 0, 0))
-        ImageDraw.Draw(sh).ellipse(
-            [cx - rx * 0.92, cy + ry * 0.98, cx + rx * 0.92, cy + ry * 0.98 + R * 0.3],
-            fill=(16, 50, 33, 70))
-        img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(WK * 0.02)))
+        # sombra de contacto (se puede omitir para exportar el avatar como logo)
+        if not getattr(self, "sin_sombra", False):
+            sh = Image.new("RGBA", (WK, WK), (0, 0, 0, 0))
+            ImageDraw.Draw(sh).ellipse(
+                [cx - rx * 0.92, cy + ry * 0.98, cx + rx * 0.92, cy + ry * 0.98 + R * 0.3],
+                fill=(16, 50, 33, 70))
+            img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(WK * 0.02)))
 
         # diadema (banda que abraza la corona, detrás del cuerpo)
         if self.con_diadema:
