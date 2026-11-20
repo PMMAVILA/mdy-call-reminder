@@ -25,31 +25,34 @@ except ImportError:  # ejecutado como script suelto
     import fonts
     import brand
 
+# Paleta OSCURA tipo Dynamic Island (pill flotante). El panel de ajustes sigue
+# claro; solo la barra/notch es oscura.
 PAL = {
-    "card":        "#FFFFFF",
-    "card_alt":    "#EDF3EE",
-    "text":        "#16301F",
-    "text_dim":    "#5C8B71",
-    "text_muted":  "#8AA898",
-    "border":      "#DCE7DE",
-    "border_light":"#C7D6CB",
-    "accent":      "#188A5C",
-    "accent_dim":  "#12704A",
-    "accent_dark": "#DCEEE3",
-    "jade_light":  "#2FA876",
-    "warning":     "#C6821E",
-    "warning_dim": "#B5791A",
-    "warning_light":"#FBF0DA",
-    "danger":      "#C0433C",
-    "danger_dark": "#8C2E27",
-    "danger_light":"#FBE7E5",
+    "card":        "#12201A",   # fondo del pill (jade casi negro)
+    "card_alt":    "#20362A",   # radares / botón
+    "text":        "#EAF6EF",
+    "text_dim":    "#9DBFAC",
+    "text_muted":  "#7E9E8C",
+    "border":      "#2C4A39",
+    "border_light":"#2C4A39",
+    "accent":      "#2FA876",
+    "accent_dim":  "#6FE0B0",
+    "accent_dark": "#1D3A2B",   # fondo del pill "Escuchando"
+    "jade_light":  "#54C891",
+    "warning":     "#E6A94A",
+    "warning_dim": "#E6A94A",
+    "warning_light":"#3A2E12",
+    "danger":      "#E25B52",
+    "danger_dark": "#E25B52",
+    "danger_light":"#3A1B18",
 }
 
-ALTO = 42              # alto del notch
+ALTO = 42              # alto del pill
+GAP_TOP = 8            # separación desde el borde superior (flotante)
 N_MUESTRAS = 40        # ancho del radar en muestras
 RADAR_W = 110
 RADAR_H = 24
-R_NOTCH = 18           # radio de las esquinas inferiores del notch
+R_NOTCH = 21           # radio de las esquinas (pill: ~alto/2)
 
 
 class _AppBar:
@@ -186,12 +189,12 @@ class TopBar:
             pass
         root.attributes("-topmost", True)
         sw = root.winfo_screenwidth()
-        w = min(980, int(sw * 0.8))        # notch centrado: no cubre las esquinas
+        w = min(980, int(sw * 0.8))        # pill centrado: no cubre las esquinas
         self._notch_w = w
         x = (sw - w) // 2
-        root.geometry(f"{w}x{ALTO}+{x}+0")
+        root.geometry(f"{w}x{ALTO}+{x}+{GAP_TOP}")   # flotante, con espacio arriba
         root.configure(bg=PAL["card"])
-        # Recorta la ventana a forma de notch (esquinas inferiores redondeadas).
+        # Recorta la ventana a un pill (todas las esquinas redondeadas).
         root.after(60, self._aplicar_region)
 
         cont = tk.Frame(root, bg=PAL["card"])
@@ -199,7 +202,7 @@ class TopBar:
 
         # Marca (izquierda): isotipo ecualizador si hay Pillow, si no un punto.
         marca = tk.Frame(cont, bg=PAL["card"])
-        marca.pack(side="left", padx=(22, 8))
+        marca.pack(side="left", padx=(30, 8))
         self._iso_img = brand.isotipo_carga_tk([0.75, 0.95, 1.0, 0.9, 0.7], 22)
         if self._iso_img is not None:
             tk.Label(marca, image=self._iso_img, bg=PAL["card"]).pack(side="left", padx=(0, 7))
@@ -217,13 +220,13 @@ class TopBar:
                       fg=PAL["text_dim"], relief="flat", cursor="hand2",
                       activebackground=PAL["border"],
                       command=lambda: self._cola.put(("config", ()))).pack(
-                          side="right", padx=(6, 20), pady=5)
+                          side="right", padx=(6, 30), pady=5)
         else:
             tk.Button(cont, text="⚙  Configuración", font=("Archivo SemiBold", 9),
                       bg=PAL["card_alt"], fg=PAL["text_dim"], relief="flat", cursor="hand2",
                       activebackground=PAL["border"],
                       command=lambda: self._cola.put(("config", ()))).pack(
-                          side="right", padx=(6, 20), pady=5)
+                          side="right", padx=(6, 30), pady=5)
 
         # Pill de estado (derecha)
         self.pill = tk.Label(cont, text="—", font=("Archivo SemiBold", 9),
@@ -253,8 +256,8 @@ class TopBar:
         return True
 
     def _aplicar_region(self):
-        """Recorta la ventana a forma de notch (esquinas inferiores redondeadas,
-        borde superior recto pegado al borde de pantalla). No-op fuera de Windows."""
+        """Recorta la ventana a un pill (todas las esquinas redondeadas, estilo
+        Dynamic Island). No-op fuera de Windows (queda rectangular)."""
         try:
             import ctypes
         except Exception:
@@ -263,8 +266,7 @@ class TopBar:
             w, h, r = self._notch_w, ALTO, R_NOTCH
             self.root.update_idletasks()
             hwnd = ctypes.windll.user32.GetAncestor(self.root.winfo_id(), 2)
-            # Empieza en -r para que arriba quede recto y solo se redondee abajo.
-            rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, -r, w + 1, h + 1, 2 * r, 2 * r)
+            rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, 2 * r, 2 * r)
             ctypes.windll.user32.SetWindowRgn(hwnd, rgn, True)
         except Exception:
             pass
