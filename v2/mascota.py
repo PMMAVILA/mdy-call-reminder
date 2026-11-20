@@ -204,11 +204,11 @@ class Mascota:
             fill=(16, 50, 33, 70))
         img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(WK * 0.02)))
 
-        # diadema (banda detrás)
+        # diadema (banda que abraza la corona, detrás del cuerpo)
         if self.con_diadema:
-            bw = int(R * 0.16)
-            d.arc([cx - rx * 1.06, cy - ry * 1.3, cx + rx * 1.06, cy + ry * 0.7],
-                  200, 340, fill=DIADEMA, width=bw)
+            bw = max(1, int(R * 0.13))
+            d.arc([cx - rx * 1.04, cy - ry * 1.04, cx + rx * 1.04, cy + ry * 1.04],
+                  186, 354, fill=DIADEMA, width=bw)
 
         # cuerpo: gradiente vertical recortado por la masita
         self._cuerpo_gradiente(img, cx, cy, rx, ry, rad, col)
@@ -223,17 +223,29 @@ class Mascota:
         # diadema: orejeras + micrófono (encima del cuerpo)
         if self.con_diadema:
             for s in (-1, 1):
-                ex = cx + s * rx * 1.02
+                ex = cx + s * rx * 1.0
                 ey = cy - ry * 0.02
-                d.ellipse([ex - R * 0.15, ey - R * 0.22, ex + R * 0.15, ey + R * 0.22],
+                d.ellipse([ex - R * 0.17, ey - R * 0.3, ex + R * 0.17, ey + R * 0.3],
                           fill=DIADEMA)
-                d.ellipse([ex - R * 0.06, ey - R * 0.12, ex + R * 0.02, ey - R * 0.02],
+                # aro interior + brillo para dar relieve a la orejera
+                d.ellipse([ex - R * 0.09, ey - R * 0.2, ex + R * 0.09, ey + R * 0.2],
+                          outline=DIAD_HI, width=max(1, int(R * 0.03)))
+                d.ellipse([ex - R * 0.07, ey - R * 0.19, ex, ey - R * 0.08],
                           fill=DIAD_HI)
-            # brazo del micrófono (lado izquierdo del rostro)
-            d.arc([cx - rx * 1.05, cy - ry * 0.2, cx + rx * 0.2, cy + ry * 1.3],
-                  70, 150, fill=DIADEMA, width=int(R * 0.06))
-            d.ellipse([cx - rx * 0.46, cy + ry * 0.5, cx - rx * 0.46 + R * 0.2,
-                       cy + ry * 0.5 + R * 0.2], fill=DIAD_HI)
+            # brazo del micrófono: curva limpia desde la orejera izquierda
+            p0 = (cx - rx * 0.9, cy + R * 0.18)
+            p1 = (cx - rx * 0.92, cy + ry * 0.7)
+            p2 = (cx - rx * 0.12, cy + ry * 0.52)
+            pts = [( (1-u)**2*p0[0] + 2*(1-u)*u*p1[0] + u*u*p2[0],
+                     (1-u)**2*p0[1] + 2*(1-u)*u*p1[1] + u*u*p2[1] )
+                   for u in [i/14 for i in range(15)]]
+            d.line(pts, fill=DIADEMA, width=max(1, int(R * 0.06)), joint="curve")
+            # espuma del micrófono
+            tip = p2
+            d.ellipse([tip[0] - R * 0.11, tip[1] - R * 0.11,
+                       tip[0] + R * 0.11, tip[1] + R * 0.11], fill=DIADEMA)
+            d.ellipse([tip[0] - R * 0.05, tip[1] - R * 0.07,
+                       tip[0] + R * 0.02, tip[1]], fill=DIAD_HI)
 
         # mejillas (en calma)
         if agit < 0.42 or self.react == "caricia":
