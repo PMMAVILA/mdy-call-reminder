@@ -18,34 +18,44 @@ distintos. No guarda nada.
 import queue
 
 try:
-    from . import demo_overlay, settings_panel, fonts, brand
+    from . import demo_overlay, settings_panel, fonts, brand, mascota
 except ImportError:  # ejecutado como script suelto
     import demo_overlay
     import settings_panel
     import fonts
     import brand
+    import mascota
 
-# Paleta OSCURA tipo Dynamic Island (pill flotante). El panel de ajustes sigue
-# claro; solo la barra/notch es oscura.
+# Paleta CLARA (jade MDY) — pill flotante redondeado, tema claro.
 PAL = {
-    "card":        "#12201A",   # fondo del pill (jade casi negro)
-    "card_alt":    "#20362A",   # radares / botón
-    "text":        "#EAF6EF",
-    "text_dim":    "#9DBFAC",
-    "text_muted":  "#7E9E8C",
-    "border":      "#2C4A39",
-    "border_light":"#2C4A39",
-    "accent":      "#2FA876",
-    "accent_dim":  "#6FE0B0",
-    "accent_dark": "#1D3A2B",   # fondo del pill "Escuchando"
-    "jade_light":  "#54C891",
-    "warning":     "#E6A94A",
-    "warning_dim": "#E6A94A",
-    "warning_light":"#3A2E12",
-    "danger":      "#E25B52",
-    "danger_dark": "#E25B52",
-    "danger_light":"#3A1B18",
+    "card":        "#FFFFFF",
+    "card_alt":    "#EDF3EE",
+    "text":        "#16301F",
+    "text_dim":    "#5C8B71",
+    "text_muted":  "#8AA898",
+    "border":      "#DCE7DE",
+    "border_light":"#C7D6CB",
+    "accent":      "#188A5C",
+    "accent_dim":  "#12704A",
+    "accent_dark": "#DCEEE3",
+    "jade_light":  "#2FA876",
+    "warning":     "#C6821E",
+    "warning_dim": "#B5791A",
+    "warning_light":"#FBF0DA",
+    "danger":      "#C0433C",
+    "danger_dark": "#8C2E27",
+    "danger_light":"#FBE7E5",
 }
+
+
+def _rampa(x, pri, crit):
+    """Nivel 0..1: calma hasta ~0, sube suave hasta 0.45 al llegar al primer
+    aviso y a 1.0 en el crítico (y más allá)."""
+    if x <= 0:
+        return 0.0
+    if x < pri:
+        return 0.45 * (x / pri)
+    return min(1.0, 0.45 + 0.55 * (x - pri) / max(1.0, crit - pri))
 
 ALTO = 42              # alto del pill
 GAP_TOP = 8            # separación desde el borde superior (flotante)
@@ -200,15 +210,11 @@ class TopBar:
         cont = tk.Frame(root, bg=PAL["card"])
         cont.pack(fill="both", expand=True)
 
-        # Marca (izquierda): isotipo ecualizador si hay Pillow, si no un punto.
+        # Marca (izquierda): mascota animada interactiva + nombre.
         marca = tk.Frame(cont, bg=PAL["card"])
-        marca.pack(side="left", padx=(30, 8))
-        self._iso_img = brand.isotipo_carga_tk([0.75, 0.95, 1.0, 0.9, 0.7], 22)
-        if self._iso_img is not None:
-            tk.Label(marca, image=self._iso_img, bg=PAL["card"]).pack(side="left", padx=(0, 7))
-        else:
-            tk.Label(marca, text="●", font=("Segoe UI", 11), bg=PAL["card"],
-                     fg=PAL["accent"]).pack(side="left", padx=(0, 6))
+        marca.pack(side="left", padx=(26, 8))
+        self.mascota = mascota.Mascota(marca, PAL, 32)
+        self.mascota.pack(side="left", padx=(0, 8))
         tk.Label(marca, text="MDY Call Reminder", font=("Archivo SemiBold", 10),
                  bg=PAL["card"], fg=PAL["text"]).pack(side="left")
 
@@ -420,7 +426,29 @@ class TopBar:
         self.pill.config(text=txt, bg=bg, fg=fg)
         self.lbl_proc.config(text=(f"mic: {self._proceso}" if self._proceso else ""))
         self.lbl_tiempo.config(text=self._texto_tiempo(), fg=fg)
+        try:
+            self.mascota.actualizar(self._agitacion())
+        except Exception:
+            pass
         root.after(80, self._tick)
+
+    def _agitacion(self):
+        """0..1 según cuánto llevan elevados los tiempos de silencio/mute."""
+        m = self.monitor
+        if m is None:
+            return 0.0
+        try:
+            if getattr(m, "en_mute", False):
+                return _rampa(getattr(m, "segundos_mute", 0.0),
+                              self.cfg.get("mute_primera_alerta_seg", 120),
+                              self.cfg.get("mute_tiempo_critico_seg", 300))
+            if getattr(m, "en_silencio", False):
+                return _rampa(getattr(m, "segundos_silencio_bruto", 0.0),
+                              self.cfg.get("primera_alerta_seg", 30),
+                              self.cfg.get("tiempo_critico_seg", 60))
+        except Exception:
+            pass
+        return 0.0
 
     def _texto_tiempo(self):
         """Contador en vivo: tiempo muteado o en silencio/espera (desde 0)."""
