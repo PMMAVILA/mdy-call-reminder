@@ -11,14 +11,19 @@ REM  Consejo: copia primero esta carpeta a una ruta FIJA del disco
 REM  local (por ej. C:\MDYCallReminder\) y corre este .bat ahi,
 REM  para que la ruta de arranque no dependa de la letra del USB.
 REM ============================================================
+REM Si no es admin, se re-lanza pidiendo permiso (UAC) automaticamente.
 net session >nul 2>&1
-if errorlevel 1 (
-  echo.
-  echo  Debes ejecutarlo como ADMINISTRADOR:
-  echo  clic derecho  ^>  "Ejecutar como administrador".
-  echo.
-  pause
-  exit /b 1
+if %errorlevel% neq 0 (
+  echo  Pidiendo permiso de administrador...
+  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs" 2>nul
+  if errorlevel 1 (
+    echo.
+    echo  No se pudo elevar. La APP igual funciona sin admin;
+    echo  solo no queda el arranque para TODOS los usuarios.
+    echo.
+    pause
+  )
+  exit /b
 )
 set "EXE=%~dp0MDYCallReminderV2Watchdog.exe"
 if not exist "%EXE%" (
