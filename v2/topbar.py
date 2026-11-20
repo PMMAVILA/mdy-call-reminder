@@ -213,7 +213,7 @@ class TopBar:
         # Marca (izquierda): mascota animada interactiva + nombre.
         marca = tk.Frame(cont, bg=PAL["card"])
         marca.pack(side="left", padx=(26, 8))
-        self.mascota = mascota.Mascota(marca, PAL, 32)
+        self.mascota = mascota.Mascota(marca, PAL, 32, con_diadema=True)
         self.mascota.pack(side="left", padx=(0, 8))
         tk.Label(marca, text="MDY Call Reminder", font=("Archivo SemiBold", 10),
                  bg=PAL["card"], fg=PAL["text"]).pack(side="left")
@@ -427,7 +427,8 @@ class TopBar:
         self.lbl_proc.config(text=(f"mic: {self._proceso}" if self._proceso else ""))
         self.lbl_tiempo.config(text=self._texto_tiempo(), fg=fg)
         try:
-            self.mascota.actualizar(self._agitacion())
+            muteado = bool(getattr(self.monitor, "en_mute", False))
+            self.mascota.actualizar(self._agitacion(), muteado=muteado)
         except Exception:
             pass
         root.after(80, self._tick)
