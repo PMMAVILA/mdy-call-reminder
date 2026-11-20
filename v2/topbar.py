@@ -45,10 +45,11 @@ PAL = {
     "danger_light":"#FBE7E5",
 }
 
-ALTO = 34
-N_MUESTRAS = 46        # ancho del radar en muestras
-RADAR_W = 128
-RADAR_H = ALTO - 12
+ALTO = 42              # alto del notch
+N_MUESTRAS = 40        # ancho del radar en muestras
+RADAR_W = 110
+RADAR_H = 24
+R_NOTCH = 18           # radio de las esquinas inferiores del notch
 
 
 class _AppBar:
@@ -185,17 +186,20 @@ class TopBar:
             pass
         root.attributes("-topmost", True)
         sw = root.winfo_screenwidth()
-        root.geometry(f"{sw}x{ALTO}+0+0")
+        w = min(980, int(sw * 0.8))        # notch centrado: no cubre las esquinas
+        self._notch_w = w
+        x = (sw - w) // 2
+        root.geometry(f"{w}x{ALTO}+{x}+0")
         root.configure(bg=PAL["card"])
+        # Recorta la ventana a forma de notch (esquinas inferiores redondeadas).
+        root.after(60, self._aplicar_region)
 
         cont = tk.Frame(root, bg=PAL["card"])
         cont.pack(fill="both", expand=True)
-        tk.Frame(root, bg=PAL["border"], height=1).place(x=0, rely=1.0, anchor="sw",
-                                                         relwidth=1.0)
 
         # Marca (izquierda): isotipo ecualizador si hay Pillow, si no un punto.
         marca = tk.Frame(cont, bg=PAL["card"])
-        marca.pack(side="left", padx=(12, 8))
+        marca.pack(side="left", padx=(22, 8))
         self._iso_img = brand.isotipo_carga_tk([0.75, 0.95, 1.0, 0.9, 0.7], 22)
         if self._iso_img is not None:
             tk.Label(marca, image=self._iso_img, bg=PAL["card"]).pack(side="left", padx=(0, 7))
@@ -213,13 +217,13 @@ class TopBar:
                       fg=PAL["text_dim"], relief="flat", cursor="hand2",
                       activebackground=PAL["border"],
                       command=lambda: self._cola.put(("config", ()))).pack(
-                          side="right", padx=(6, 12), pady=5)
+                          side="right", padx=(6, 20), pady=5)
         else:
             tk.Button(cont, text="⚙  Configuración", font=("Archivo SemiBold", 9),
                       bg=PAL["card_alt"], fg=PAL["text_dim"], relief="flat", cursor="hand2",
                       activebackground=PAL["border"],
                       command=lambda: self._cola.put(("config", ()))).pack(
-                          side="right", padx=(6, 12), pady=5)
+                          side="right", padx=(6, 20), pady=5)
 
         # Pill de estado (derecha)
         self.pill = tk.Label(cont, text="—", font=("Archivo SemiBold", 9),
@@ -243,15 +247,27 @@ class TopBar:
         self.cv_cl = self._radar(radares, "Cliente", PAL["jade_light"])
 
         self._tick()
-        self._appbar = None
-        if self.cfg.get("usar_appbar", True):
-            self._appbar = _AppBar(root, ALTO)
-            root.after(250, self._appbar.registrar)   # tras mapear la ventana
+        self._appbar = None   # el notch flota (no reserva espacio como una AppBar)
         root.after(900, self._check_pantalla_completa)  # auto-ocultar en full-screen
         root.mainloop()
-        if self._appbar:
-            self._appbar.remover()
         return True
+
+    def _aplicar_region(self):
+        """Recorta la ventana a forma de notch (esquinas inferiores redondeadas,
+        borde superior recto pegado al borde de pantalla). No-op fuera de Windows."""
+        try:
+            import ctypes
+        except Exception:
+            return
+        try:
+            w, h, r = self._notch_w, ALTO, R_NOTCH
+            self.root.update_idletasks()
+            hwnd = ctypes.windll.user32.GetAncestor(self.root.winfo_id(), 2)
+            # Empieza en -r para que arriba quede recto y solo se redondee abajo.
+            rgn = ctypes.windll.gdi32.CreateRoundRectRgn(0, -r, w + 1, h + 1, 2 * r, 2 * r)
+            ctypes.windll.user32.SetWindowRgn(hwnd, rgn, True)
+        except Exception:
+            pass
 
     # ------- Auto-ocultar ante apps en pantalla completa (RDP, juegos, video) -------
     def _check_pantalla_completa(self):
@@ -319,8 +335,7 @@ class TopBar:
         except Exception:
             pass
         try:
-            if self._appbar:
-                self._appbar.registrar()
+            self._aplicar_region()   # re-recorta el notch por si se perdió
         except Exception:
             pass
 
