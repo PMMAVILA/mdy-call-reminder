@@ -1,0 +1,94 @@
+name: Build portable (Windows)
+
+# Compila los .exe en un runner de Windows y publica el portable para descargar.
+# - En cada push al branch y de forma manual: sube un "artifact" (zip) descargable
+#   desde la pestaña Actions.
+# - Si empujas un tag  v*  (ej. v2.0.0): además crea un Release con el zip adjunto.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - claude/call-reminder-v2
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write   # para crear el Release al empujar un tag
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: 'x64'
+
+      - name: Instalar dependencias
+        run: pip install pyinstaller sounddevice numpy pywin32 psutil pycaw comtypes PyAudioWPatch webrtcvad-wheels pillow
+
+      - name: Compilar app (MDYCallReminderV2)
+        run: pyinstaller --noconfirm --clean --onefile --windowed --name MDYCallReminderV2 --icon v2/assets/icon.ico --additional-hooks-dir hooks --add-data "v2/assets/Archivo-Regular.ttf;v2/assets" --add-data "v2/assets/Archivo-SemiBold.ttf;v2/assets" --add-data "v2/assets/Archivo-ExtraBold.ttf;v2/assets" --add-data "v2/assets/icon.ico;v2/assets" --hidden-import webrtcvad --collect-submodules pycaw --collect-submodules comtypes --collect-binaries pyaudiowpatch run_app.py
+
+      - name: Compilar watchdog
+        run: pyinstaller --noconfirm --clean --onefile --windowed --name MDYCallReminderV2Watchdog --icon v2/assets/icon.ico run_watchdog.py
+
+      - name: Armar carpeta portable
+        shell: pwsh
+        run: |
+          $out = "MDYCallReminderV2_Portable"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item dist/MDYCallReminderV2.exe         $out
+          Copy-Item dist/MDYCallReminderV2Watchdog.exe $out
+          # Marca de modo portable: la config va en .\datos, no en %APPDATA%
+          Set-Content -Path "$out/portable.flag" -Value "portable" -Encoding ascii
+          # Extras de autoarranque para todos los usuarios (admin, una vez)
+          Copy-Item "portable_extras/*.bat" $out
+          # Lanzador
+          $ini = "@echo off`r`nstart `"`" `"%~dp0MDYCallReminderV2Watchdog.exe`""
+          Set-Content -Path "$out/Iniciar MDY Call Reminder.bat" -Value $ini -Encoding ascii
+          # Cerrar (mantenimiento)
+          $cerrar = @(
+            '@echo off',
+            'if not exist "%~dp0datos" mkdir "%~dp0datos"',
+            'echo cierre autorizado> "%~dp0datos\mdy_close.flag"',
+            'taskkill /IM MDYCallReminderV2Watchdog.exe /F >nul 2>&1',
+            'taskkill /IM MDYCallReminderV2.exe /F >nul 2>&1',
+            'del "%~dp0datos\mdy_close.flag" >nul 2>&1'
+          ) -join "`r`n"
+          Set-Content -Path "$out/Cerrar (mantenimiento).bat" -Value $cerrar -Encoding ascii
+          # LEEME
+          $leeme = @(
+            'MDY Call Reminder v2 - Portable (prueba)',
+            '',
+            'Doble clic en "Iniciar MDY Call Reminder.bat" para arrancar.',
+            'La configuracion se guarda en .\datos (viaja con la carpeta/USB).',
+            'No guarda audio ni datos de clientes/agentes: solo configuracion.',
+            '',
+            'Cerrar para pruebas: "Cerrar (mantenimiento).bat".',
+            'Arranque para TODOS los usuarios (incl. nuevos): copia esta carpeta a',
+            'una ruta fija del disco y ejecuta "Autoarranque TODOS (admin).bat"',
+            '(pide permiso de admin solo una vez).'
+          ) -join "`r`n"
+          Set-Content -Path "$out/LEEME.txt" -Value $leeme -Encoding ascii
+
+      - name: Subir artifact (descargable desde Actions)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MDYCallReminderV2_Portable
+          path: MDYCallReminderV2_Portable
+          if-no-files-found: error
+
+      - name: Empaquetar zip (para el Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: Compress-Archive -Path "MDYCallReminderV2_Portable/*" -DestinationPath "MDYCallReminderV2_Portable.zip" -Force
+
+      - name: Publicar Release (solo en tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: MDYCallReminderV2_Portable.zip
