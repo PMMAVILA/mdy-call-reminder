@@ -148,6 +148,8 @@ class TopBar:
         self._buf_ag = [0.0] * N_MUESTRAS
         self._buf_cl = [0.0] * N_MUESTRAS
         self.root = None
+        self._appbar = None
+        self._visible = True   # se auto-oculta ante apps en pantalla completa
 
     # --- API usada desde los hilos del monitor (solo guarda/encola) ---
     def set_nivel_agente(self, n):
@@ -245,10 +247,82 @@ class TopBar:
         if self.cfg.get("usar_appbar", True):
             self._appbar = _AppBar(root, ALTO)
             root.after(250, self._appbar.registrar)   # tras mapear la ventana
+        root.after(900, self._check_pantalla_completa)  # auto-ocultar en full-screen
         root.mainloop()
         if self._appbar:
             self._appbar.remover()
         return True
+
+    # ------- Auto-ocultar ante apps en pantalla completa (RDP, juegos, video) -------
+    def _check_pantalla_completa(self):
+        """Si una ventana en pantalla completa pasa al frente, oculta la barra
+        (como la barra de tareas de Windows) para no tapar sus controles; la
+        restaura al salir. No-op fuera de Windows."""
+        root = self.root
+        if root is None or not root.winfo_exists():
+            return
+        try:
+            fs = self._hay_pantalla_completa()
+            if fs and self._visible:
+                self._ocultar()
+            elif not fs and not self._visible:
+                self._mostrar()
+        except Exception:
+            pass
+        root.after(900, self._check_pantalla_completa)
+
+    def _hay_pantalla_completa(self):
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except Exception:
+            return False
+        u = ctypes.windll.user32
+        hwnd = u.GetForegroundWindow()
+        if not hwnd:
+            return False
+        try:
+            if hwnd == u.GetAncestor(self.root.winfo_id(), 2):  # nuestra propia barra
+                return False
+        except Exception:
+            pass
+        buf = ctypes.create_unicode_buffer(256)
+        u.GetClassNameW(hwnd, buf, 256)
+        if buf.value in ("Progman", "WorkerW", "Shell_TrayWnd", "Button"):
+            return False  # escritorio / barra de tareas
+        rect = wintypes.RECT()
+        if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return False
+        sw = u.GetSystemMetrics(0)   # SM_CXSCREEN
+        sh = u.GetSystemMetrics(1)   # SM_CYSCREEN
+        # Cubre toda la pantalla (con pequeña tolerancia por bordes).
+        return (rect.left <= 0 and rect.top <= 0
+                and rect.right >= sw and rect.bottom >= sh)
+
+    def _ocultar(self):
+        self._visible = False
+        try:
+            if self._appbar:
+                self._appbar.remover()   # libera el espacio reservado
+        except Exception:
+            pass
+        try:
+            self.root.withdraw()
+        except Exception:
+            pass
+
+    def _mostrar(self):
+        self._visible = True
+        try:
+            self.root.deiconify()
+            self.root.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            if self._appbar:
+                self._appbar.registrar()
+        except Exception:
+            pass
 
     def _radar(self, parent, titulo, color):
         import tkinter as tk
