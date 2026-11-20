@@ -8,7 +8,7 @@ Secciones:
   - Detección de voz: sensibilidad agente/cliente con medidor de barras, y el
     toggle de detección por loopback del cliente.
   - Sistema: selección del proceso que usa el audio (+ "Detectar usando el
-    micrófono ahora"), selección por ventana abierta, y autoarranque.
+    micrófono ahora") y selección por ventana abierta.
   - VAD: parámetros del WebRTC VAD.
   - Alertas (🔒 admin) y Avisos (🔒 admin): tiempos de overlay e interruptores.
     Solo un administrador puede modificarlos (evita que el agente desactive el
@@ -244,17 +244,13 @@ def abrir_panel(cfg=None, on_guardar=None, parent=None):
     fbw = tk.Frame(t_sys, bg=PAL["card"]); fbw.pack(anchor="e", padx=16, pady=(4, 8))
     _boton(fbw, " Actualizar lista ", _refrescar_ventanas).pack(side="right")
 
-    var_auto = tk.BooleanVar(value=bool(cfg.get("autoarranque", True)))
-    fila_auto = tk.Frame(t_sys, bg=PAL["card"]); fila_auto.pack(fill="x", padx=16, pady=(8, 10))
-    etiqueta(fila_auto, "Iniciar automáticamente con Windows", PAL["text"]).pack(side="left")
-    tk.Checkbutton(fila_auto, variable=var_auto, bg=PAL["card"], activebackground=PAL["card"],
-                   selectcolor=PAL["card"], highlightthickness=0, bd=0).pack(side="right")
+    etiqueta(t_sys, "\U0001f512  “Iniciar con Windows” ahora está en Avisos (solo administrador).",
+             PAL["text_muted"], F_SMALL).pack(anchor="w", padx=16, pady=(10, 8))
     _refrescar_procesos()
     _refrescar_ventanas()
 
     v["proceso_monitoreado"] = lambda: var_proc.get().strip()
     v["url_permitida"] = lambda: var_win.get().strip()
-    v["autoarranque"] = var_auto.get
 
     # ---------------- VAD ----------------
     t_vad = tab("VAD")
@@ -281,6 +277,7 @@ def abrir_panel(cfg=None, on_guardar=None, parent=None):
     # ---------------- Avisos (admin) ----------------
     t_av = tab("Avisos 🔒")
     campos_av = [
+        ("autoarranque", "Iniciar automáticamente con Windows", "bool"),
         ("popup_activado", "Mostrar pop-up", "bool"),
         ("sonido_activado", "Reproducir sonido", "bool"),
         ("vibracion_activada", "Vibrar en crítico", "bool"),

@@ -37,6 +37,7 @@ _ADMIN_KEYS = {
     "primera_alerta_seg", "tiempo_critico_seg", "loop_alerta_critica_seg",
     "mute_primera_alerta_seg", "mute_tiempo_critico_seg", "mute_loop_alerta_critica_seg",
     "popup_activado", "sonido_activado", "vibracion_activada",
+    "autoarranque",   # el autoarranque solo lo gestiona un administrador
 }
 
 DEFAULTS = {

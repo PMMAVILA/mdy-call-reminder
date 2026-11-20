@@ -102,7 +102,7 @@ El panel replica el del Call Reminder original:
   (menos ↔ más sensible; mapea al umbral) y el toggle de detección por loopback.
 - **Sistema:** selección del **proceso** que usa el audio (lista de procesos +
   botón **"Detectar usando el micrófono ahora"**), selección por **ventana
-  abierta**, y **autoarranque**.
+  abierta**. El **autoarranque** pasó a Avisos (admin).
 - **Alertas 🔒 y Avisos 🔒 (solo administrador):** los tiempos de overlay y los
   interruptores de aviso se protegen con una **contraseña de administrador**
   (así un agente no puede desactivar el sistema). La primera vez se define la
