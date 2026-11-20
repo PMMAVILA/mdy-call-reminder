@@ -16,7 +16,29 @@ import sys
 
 APP_NAME = "MDYCallReminderV2"
 
-if os.name == "nt":
+
+def _dir_ejecutable():
+    """Carpeta del .exe (empaquetado) o del proyecto (en desarrollo)."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _portable_dir():
+    """Si junto al ejecutable hay un `portable.flag`, devuelve la carpeta de
+    datos portable (`datos\\` al lado del .exe). Si no, None."""
+    base = _dir_ejecutable()
+    for marca in ("portable.flag", os.path.join("..", "portable.flag")):
+        if os.path.exists(os.path.join(base, marca)):
+            return os.path.normpath(os.path.join(base, os.path.dirname(marca), "datos"))
+    return None
+
+
+# Modo portable: todo (config + bandera) viaja junto al .exe; si no, %APPDATA%.
+PORTABLE = _portable_dir()
+if PORTABLE:
+    DATA_DIR = PORTABLE
+elif os.name == "nt":
     DATA_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), APP_NAME)
 else:
     DATA_DIR = os.path.join(os.path.expanduser("~"), ".mdy_call_reminder_v2")
@@ -50,9 +72,7 @@ def limpiar_flag():
 
 
 def _ruta_base():
-    if getattr(sys, "frozen", False):
-        return os.path.dirname(os.path.abspath(sys.executable))
-    return os.path.dirname(os.path.abspath(__file__))
+    return _dir_ejecutable()
 
 
 def configurar_autoarranque(activar: bool):

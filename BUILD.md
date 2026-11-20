@@ -33,6 +33,29 @@ Desde la barra → **Configuración → Sistema → "Iniciar automáticamente co
 Windows"** (escribe `HKCU\...\Run` apuntando al watchdog). O instálalo con el
 instalador (paso 4).
 
+## 3b. Versión PORTABLE (USB, sin instalar)
+Doble clic normal en **`build_portable.bat`**. Compila los dos `.exe` y arma:
+
+- `dist\MDYCallReminderV2_Portable\` — carpeta autocontenida, y
+- `dist\MDYCallReminderV2_Portable.zip` — la misma comprimida.
+
+La carpeta trae:
+- `MDYCallReminderV2.exe` y `MDYCallReminderV2Watchdog.exe`
+- `portable.flag` — activa el **modo portable**: la configuración y la bandera
+  de cierre se guardan en `.\datos` (al lado del `.exe`), **no** en `%APPDATA%`.
+  Así todo viaja con el USB y no deja rastro en la PC.
+- `Iniciar MDY Call Reminder.bat` — arranca el watchdog (supervisa la app).
+- `Cerrar (mantenimiento).bat` — crea la bandera de cierre y detiene los procesos
+  (para pruebas o sacar el USB).
+- `LEEME.txt`.
+
+Copia la carpeta (o descomprime el zip) donde quieras y ejecuta
+**`Iniciar MDY Call Reminder.bat`**. Sigue sin guardar audio ni datos de
+clientes/agentes: en `.\datos` solo va configuración.
+
+> El autoarranque con Windows (Ajustes → Avisos, admin) **sí** escribe en el
+> registro del equipo; si quieres un portable 100% sin rastro, no lo actives.
+
 ## 4. Instalador (opcional, para desplegar en las PCs)
 `installer.iss` (Inno Setup, gratis: https://jrsoftware.org/isdl.php):
 1. Corre `build_exe.bat` primero (genera `dist\*.exe`).
