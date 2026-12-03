@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white" alt="Python">
-  <img src="https://img.shields.io/badge/Tkinter-escritorio-0F766E" alt="Tkinter">
+  <img src="https://img.shields.io/badge/CustomTkinter-escritorio-0F766E" alt="CustomTkinter">
   <img src="https://img.shields.io/badge/Google%20Sheets-gspread-34A853?logo=googlesheets&logoColor=white" alt="Google Sheets">
   <img src="https://img.shields.io/badge/Windows-instalador%20.exe-0078D6?logo=windows&logoColor=white" alt="Windows">
   <img src="https://img.shields.io/badge/roles-Agente%20%E2%86%92%20Master-99F6E4" alt="Roles">
@@ -29,6 +29,16 @@ construyeron el resto de herramientas internas de MDY.
 - **Datos protegidos**: los teléfonos se cifran (Fernet) antes de guardarse; si una librería opcional falta, solo se apaga esa función, sin romper la app.
 - **Diagnóstico de cierres**: registro de sesiones y volcado de hilos si el proceso muere a nivel de Windows.
 
+## 📸 Capturas
+
+> Capturas tomadas con **datos de demostración inventados**; no hay información real de clientes ni de asesores.
+
+<p align="center"><img src="docs/readme/pantalla_asesor.png" alt="Pantalla del asesor: llamada en espera, cronómetro, bitácora y agenda del día" width="100%"></p>
+
+<table>
+<tr><td align="center" width="50%"><img src="docs/readme/panel_supervisor.png" alt="Panel del supervisor: pendientes, vencidos, semáforo y agentes en mute"><br><sub>Panel del supervisor: pendientes, vencidos, semáforo y agentes en mute</sub></td><td align="center" width="50%"><img src="docs/readme/alerta_mute.png" alt="Aviso al supervisor cuando un agente queda en mute"><br><sub>Aviso al supervisor cuando un agente queda en mute</sub></td></tr>
+</table>
+
 ## 🧭 Cómo funciona
 
 <p align="center"><img src="docs/readme/arquitectura.svg" alt="Cómo funciona MDY Call Reminder" width="100%"></p>
@@ -36,7 +46,7 @@ construyeron el resto de herramientas internas de MDY.
 ## 🚀 Inicio rápido
 
 ```bash
-pip install gspread google-auth sounddevice numpy pystray pillow pywin32 psutil
+pip install customtkinter gspread google-auth sounddevice numpy pystray pillow pywin32 psutil
 python mdy_watchdog.py      # arranca el vigilante, que abre y cuida la app
 ```
 
